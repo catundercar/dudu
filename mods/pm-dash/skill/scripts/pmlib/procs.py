@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import pmlib.agents.reads
 import pmlib.agents.registry
@@ -40,11 +40,30 @@ def _keep_skill_symlink(path: Path) -> Path:
 
 _LAUNCHER = _keep_skill_symlink(Path(os.path.abspath(__file__)).parent.parent / "pm.py")
 _PACKAGE = _LAUNCHER.parent / "pmlib"
+_SKILL_DATA = Path(os.path.abspath(__file__)).parent / "skill_data"
 
 
 def launcher() -> Path:
-    """The absolute path of scripts/pm.py."""
+    """The absolute path of scripts/pm.py (or installed sibling pm.py)."""
     return _LAUNCHER
+
+
+def skill_dir(launcher_path: Path | None = None) -> Path:
+    """Skill root holding SKILL.md, assets/, and references/: parent of scripts/ in a staged skill,
+    or bundled pmlib/skill_data in an installed Python package."""
+    base = (launcher_path if launcher_path is not None else _LAUNCHER).parent.parent
+    if (base / "SKILL.md").is_file() or not (_SKILL_DATA / "SKILL.md").is_file():
+        return base
+    return _SKILL_DATA
+
+
+def pi_compact_ext(launcher_path: Path | None = None) -> Path:
+    """Path to pm_pi_compact.js beside pm.py in a staged skill, else inside pmlib/skill_data/scripts/."""
+    cand = (launcher_path if launcher_path is not None else _LAUNCHER).parent / "pm_pi_compact.js"
+    bundled = _SKILL_DATA / "scripts" / "pm_pi_compact.js"
+    if cand.is_file() or not bundled.is_file():
+        return cand
+    return bundled
 
 
 def code_files() -> tuple[Path, ...]:
@@ -52,7 +71,8 @@ def code_files() -> tuple[Path, ...]:
     time so a newer version that adds or removes a module is seen."""
     scripts = _LAUNCHER.parent
     return (_LAUNCHER, *sorted(scripts.glob("pm_*.py")),
-            *sorted(p for p in _PACKAGE.rglob("*.py") if "__pycache__" not in p.relative_to(_PACKAGE).parts))
+            *sorted(p for p in _PACKAGE.rglob("*.py")
+                    if not {"__pycache__", "skill_data"}.intersection(p.relative_to(_PACKAGE).parts)))
 
 
 def code_mark() -> list[tuple[str, int, int, int]] | None:
@@ -92,7 +112,7 @@ def pm_command() -> str:
 # next PM session a clean environment without the outgoing session's own variables.
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT",
                "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
-               "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_PID", "CLAUDE_EFFORT")
+               "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_PID", "CLAUDE_EFFORT", "DUDU_QUICK_SESSION")
 
 
 _SHELL_PROGS = frozenset({"zsh", "bash", "sh", "dash", "fish", "pwsh", "powershell", "cmd"})
@@ -254,12 +274,12 @@ def _resolve_agent_root(
     return cur, kind
 
 
-def background_work(info: Mapping[str, Any] | Any) -> list[str]:
-    """What a session in this terminal still runs in the background: Claude's Bash tool shells
-    (`shell-snapshots/snapshot-`), or direct background child commands of `agy`/`codex`/`pi` (in their own
-    process group on POSIX, excluding persistent MCP/LSP/watchdog sidecars and `pm.py wait`)."""
-    if info is None:
-        return []
+def _background_candidates(
+    info: Mapping[str, Any] | Any,
+    rows: Mapping[int, tuple[int, int, str]],
+    children: Mapping[int, list[int]],
+) -> list[tuple[int, str]]:
+    """(root PID, summary) of each background job the session in this terminal still runs."""
     if isinstance(info, Mapping):
         root = info.get("pid")
         fg = info.get("foreground")
@@ -268,9 +288,6 @@ def background_work(info: Mapping[str, Any] | Any) -> list[str]:
         root = getattr(info, "pid", None)
         fg_pid = getattr(info, "foreground_pid", None)
     if not root and not fg_pid:
-        return []
-    rows, children = _process_table()
-    if not rows:
         return []
     start_pid = int(root or fg_pid)
     agent_pid, agent_kind = _resolve_agent_root(start_pid, int(fg_pid) if fg_pid else None, rows, children, info)
@@ -287,7 +304,7 @@ def background_work(info: Mapping[str, Any] | Any) -> list[str]:
                 command = rows[pid][2] if pid in rows else ""
                 if "shell-snapshots/snapshot-" in command and not re.search(r"pm\.py\S*\s+wait\b", command):
                     said = re.search(r"eval '(.*)' < /dev/null", command)
-                    found.append(osutil.clip(said.group(1) if said else command, 200))
+                    found.append((pid, osutil.clip(said.group(1) if said else command, 200)))
         return found
     # Non-Claude (`agy`, `codex`, `pi`, etc.): inspect direct children of `agent_pid`.
     agent_pgid = rows[agent_pid][1] if agent_pid in rows else -1
@@ -305,8 +322,189 @@ def background_work(info: Mapping[str, Any] | Any) -> list[str]:
         summary = _SHELL_WRAPPER_RE.sub("", command).strip()
         if summary.startswith(("'", '"')) and summary.endswith(summary[0]) and len(summary) >= 2:
             summary = summary[1:-1].strip()
-        found.append(osutil.clip(summary or command, 200))
+        found.append((child_pid, osutil.clip(summary or command, 200)))
     return found
+
+
+def background_work(info: Mapping[str, Any] | Any) -> list[str]:
+    """What a session in this terminal still runs in the background: Claude's Bash tool shells
+    (`shell-snapshots/snapshot-`), or direct background child commands of `agy`/`codex`/`pi` (in their own
+    process group on POSIX, excluding persistent MCP/LSP/watchdog sidecars and `pm.py wait`).
+
+    Every job counts, resident services included: callers that only ask whether the terminal is still busy keep
+    that answer. Rotation, which must tell a service from work, uses `background_jobs`."""
+    if info is None:
+        return []
+    rows, children = _process_table()
+    if not rows:
+        return []
+    return [summary for _, summary in _background_candidates(info, rows, children)]
+
+
+# A background job that has run this long and listens on a TCP port (or runs a file watcher) is a resident
+# service, not a turn's work that will end: a test suite's short-lived fixture server is younger than this.
+SERVICE_MIN_AGE = 60.0
+_WATCHER_RE = re.compile(r"(?:^|\s)--watch(?:[=\s]|$)|\bnodemon\b|\bwatchexec\b|\bcargo[- ]watch\b", re.I)
+# A test run ends even when it listens on a port for its fixtures, however long it takes: it is work unless it watches.
+_TEST_RUNNER_RE = re.compile(
+    r"\b(?:pytest|py\.test|vitest|jest|mocha|karma|nose2|tox|nox|rspec|phpunit|ctest|unittest|run_checks)\b"
+    r"|\b(?:playwright|cypress)\s+(?:test|run)\b"
+    r"|\b(?:go|cargo|npm|pnpm|yarn|bun|deno|dotnet|mix|gradle|mvn|swift)\s+(?:run\s+)?test\b",
+    re.I,
+)
+
+
+def _parse_etime(raw: str) -> float | None:
+    """POSIX `ps -o etime=` (`[[DD-]HH:]MM:SS`) in seconds."""
+    text = str(raw or "").strip()
+    m = re.fullmatch(r"(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)", text)
+    if not m:
+        return None
+    days, hours, mins, secs = (int(g) if g else 0 for g in m.groups())
+    return float(((days * 24 + hours) * 60 + mins) * 60 + secs)
+
+
+def _process_ages(pids: Iterable[int]) -> dict[int, float]:
+    wanted = sorted({int(p) for p in pids if int(p) > 0})
+    if not wanted or osutil.WINDOWS:
+        return {}
+    try:
+        out = subprocess.run(["ps", "-o", "pid=,etime=", "-p", ",".join(map(str, wanted))],
+                             capture_output=True, text=True, timeout=10).stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    ages: dict[int, float] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit():
+            age = _parse_etime(parts[1])
+            if age is not None:
+                ages[int(parts[0])] = age
+    return ages
+
+
+def _listening_ports() -> dict[int, set[int]] | None:
+    """PID -> TCP ports it listens on, or None when this platform gives no answer (then nothing is a service)."""
+    if osutil.WINDOWS:
+        return None
+    try:
+        res = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        res = None
+    if res is not None and (res.returncode == 0 or res.stdout):
+        ports: dict[int, set[int]] = {}
+        pid = 0
+        for line in res.stdout.splitlines():
+            if line.startswith("p") and line[1:].isdigit():
+                pid = int(line[1:])
+            elif line.startswith("n") and pid:
+                m = re.search(r":(\d+)$", line)
+                if m:
+                    ports.setdefault(pid, set()).add(int(m.group(1)))
+        return ports
+    if res is not None and res.returncode == 1 and not res.stderr.strip():
+        return {}  # lsof ran and found no listener
+    try:
+        out = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    ports = {}
+    for line in out.stdout.splitlines():
+        cols = line.split()
+        if len(cols) < 4:
+            continue
+        m = re.search(r":(\d+)$", cols[3])
+        for pid in re.findall(r"pid=(\d+)", line):
+            if m:
+                ports.setdefault(int(pid), set()).add(int(m.group(1)))
+    return ports
+
+
+def _subtree(pid: int, children: Mapping[int, list[int]]) -> set[int]:
+    seen, todo = set(), [pid]
+    while todo:
+        cur = todo.pop()
+        if cur not in seen:
+            seen.add(cur)
+            todo.extend(children.get(cur, []))
+    return seen
+
+
+def _group_orphans(
+    info: Mapping[str, Any] | Any,
+    rows: Mapping[int, tuple[int, int, str]],
+    children: Mapping[int, list[int]],
+) -> list[tuple[int, str]]:
+    """Processes left in the session's process group outside its process tree: a shell that started a server with
+    `&` and exited leaves the server re-parented (PPID 1) but still in the group that ending the session signals.
+    Each such root (one whose parent is not another of them) is a job of its own."""
+    if osutil.WINDOWS:
+        return []
+    root = info.get("pid") if isinstance(info, Mapping) else getattr(info, "pid", None)
+    if not root or int(root) not in rows:
+        return []
+    root = int(root)
+    groups = {root, rows[root][1]} - {-1, 0, 1}
+    ancestors, cur = set(), rows[root][0]
+    while cur in rows and cur not in ancestors and cur > 1:
+        ancestors.add(cur)
+        cur = rows[cur][0]
+    inside = _subtree(root, children) | ancestors
+    stray = {pid for pid, (_, pgid, cmd) in rows.items()
+             if pgid in groups and pid not in inside and cmd.strip() and not _BG_SIDECAR_RE.search(cmd)}
+    return [(pid, osutil.clip(rows[pid][2], 200)) for pid in sorted(stray) if rows[pid][0] not in stray]
+
+
+def background_jobs(
+    info: Mapping[str, Any] | Any,
+    *,
+    exclude_pids: Iterable[int] = (),
+    min_service_age: float | None = None,
+) -> list[dict[str, Any]]:
+    """The jobs of `background_work`, each told apart as `work` (will end; rotation waits for it) or `service`
+    (has run at least `min_service_age` seconds, default SERVICE_MIN_AGE, and runs a file watcher or listens on a
+    TCP port without being a test run; it never ends).
+
+    Jobs that include an excluded PID (a registered service) are left out. Where neither the age nor the listening
+    sockets can be read (Windows, no `lsof`/`ss`), every job stays `work`, as before.
+
+    Besides the jobs of `background_work`, processes left in the session's process group outside its tree count
+    (`_group_orphans`): ending the session would signal them too. A test run that listens on a port stays `work`."""
+    if info is None:
+        return []
+    if min_service_age is None:
+        min_service_age = SERVICE_MIN_AGE
+    rows, children = _process_table()
+    if not rows:
+        return []
+    excluded = {int(p) for p in exclude_pids if p}
+    jobs = []
+    for pid, summary in _background_candidates(info, rows, children) + _group_orphans(info, rows, children):
+        tree = _subtree(pid, children)
+        if tree & excluded:
+            continue
+        jobs.append({"pid": pid, "command": summary, "kind": "work", "tree": tree})
+    if not jobs:
+        return []
+    ages = _process_ages(j["pid"] for j in jobs)
+    old = {j["pid"] for j in jobs if ages.get(j["pid"], 0.0) >= min_service_age}
+    listening = _listening_ports() if old else None
+    for job in jobs:
+        job["age_s"] = int(ages[job["pid"]]) if job["pid"] in ages else None
+        tree = job.pop("tree")
+        if job["pid"] not in old:
+            continue
+        ports = sorted({port for p in tree for port in (listening or {}).get(p, ())})
+        commands = [rows[p][2] for p in tree if p in rows]
+        watcher = any(_WATCHER_RE.search(c) for c in commands)
+        test_run = any(_TEST_RUNNER_RE.search(c) for c in commands)
+        if watcher or (ports and not test_run):
+            job["kind"] = "service"
+            job["ports"] = ports
+    return jobs
 
 
 def _parse_ps_time_ms(raw: str) -> int:
@@ -624,7 +822,8 @@ class Processes:
         scripts = self._launcher.parent
         package = scripts / "pmlib"
         pkg_files = (
-            sorted(p for p in package.rglob("*.py") if "__pycache__" not in p.relative_to(package).parts)
+            sorted(p for p in package.rglob("*.py")
+                   if not {"__pycache__", "skill_data"}.intersection(p.relative_to(package).parts))
             if package.is_dir() else []
         )
         return (self._launcher, *sorted(scripts.glob("pm_*.py")), *pkg_files)
@@ -661,6 +860,9 @@ class Processes:
     def background_work(self, info: Mapping[str, Any] | Any) -> list[str]:
         return background_work(info)
 
+    def background_jobs(self, info: Mapping[str, Any] | Any, *, exclude_pids: Iterable[int] = ()) -> list[dict[str, Any]]:
+        return background_jobs(info, exclude_pids=exclude_pids)
+
     def foreground_tool_stat(self, info: Mapping[str, Any] | Any) -> dict[str, Any]:
         return foreground_tool_stat(info)
 
@@ -678,6 +880,31 @@ class Processes:
 
     def terminate_pid(self, pid: int, *, expected_substrings: Sequence[str] = ()) -> bool:
         return terminate_pid(pid, expected_substrings=expected_substrings)
+
+    def spawn_detached(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | Path,
+        env: Mapping[str, str],
+        log: Path,
+    ) -> subprocess.Popen[Any] | None:
+        """Start a resident service in a session of its own (POSIX) or a new process group with no console (Windows),
+        so no agent terminal is its controlling terminal; stdin is closed and output goes to `log`."""
+        try:
+            with open(log, "ab", buffering=0) as out:
+                return subprocess.Popen(
+                    list(argv),
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    env=dict(env),
+                    cwd=str(cwd),
+                    close_fds=True,
+                    **osutil.own_group(background=True),
+                )
+        except OSError:
+            return None
 
     def spawn_pm(
         self,
@@ -848,9 +1075,11 @@ def build_context(
                 look=lambda repo, stops, bases: deps_watch_mod.DependencyWatcher(ctx).look(repo, stops, bases),
             ))
         if agy_watch_mod is not None:
+            agy = agy_watch_mod.AgyTranscriptWatcher(ctx)
             watchers.append(context.DeliverWatcher(
                 name="agy-transcript",
-                look=lambda repo, stops, bases: agy_watch_mod.AgyTranscriptWatcher(ctx).look(repo, stops, bases),
+                look=agy.look,
+                watched_files=agy.watched_files,
             ))
         if dream_mod is not None:
             watchers.append(context.DeliverWatcher(

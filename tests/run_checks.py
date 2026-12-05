@@ -2,7 +2,7 @@
 """The full check before a merge, run in parallel: the mods' `herdr-app check`, their node model tests, every
 pm unittest file and the scripts/tests safety net, `pm.py state`, and optionally `tests/render_check.py`.
 
-    python3 tests/run_checks.py [--jobs N] [--only TEXT] [--render-check never|auto|always] [--keep] [--list]
+    python3 tests/run_checks.py [--jobs N] [--only TEXT] [--target PMLIB_REPO] [--render-check never|auto|always] [--keep] [--list]
 
 Run from the repository root (land runs the verify file there). Prints one line per check as it ends, with its
 wall time; then, for each failed check, the traceback of every failed test (or the last lines a failed command
@@ -570,7 +570,7 @@ class TestGroup(Check):
         report(self)
 
 
-def checks(root, render_check="never"):
+def checks(root, render_check="never", target=None):
     found = []
     render_skipped = False
     if render_check == "always":
@@ -583,6 +583,14 @@ def checks(root, render_check="never"):
             found.append(RenderCheck(root))
         else:
             render_skipped = True
+    if target is not None:
+        found.append(CommandCheck("export_pmlib --check", [sys.executable, "scripts/export_pmlib.py",
+                                                          "--target", str(target), "--check"]))
+    if (root / "scripts/sync_shared.py").is_file():
+        found.append(CommandCheck("sync_shared --check", [sys.executable, "scripts/sync_shared.py", "--check"], cost=60))
+    for test in sorted(root.glob("shared/tests/*.test.mjs")):
+        rel = test.relative_to(root)
+        found.append(CommandCheck(f"node --test {rel}", ["node", "--test", str(rel)], cost=60))
     for mod in sorted(root.glob("mods/pm-*")):
         if mod.is_dir():
             found.append(CommandCheck(f"herdr-app check {mod.relative_to(root)}", ["herdr-app", "check", str(mod)]))
@@ -597,6 +605,10 @@ def checks(root, render_check="never"):
     found.append(files("tests/test_render_check_win.py", "tests/test_render_check_win.py"))
     if (root / "tests/test_run_checks.py").is_file():
         found.append(files("tests/test_run_checks.py", "tests/test_run_checks.py"))
+    if (root / "tests/test_export_pmlib.py").is_file():
+        found.append(files("tests/test_export_pmlib.py", "tests/test_export_pmlib.py"))
+    if (root / "tests/test_sync_shared.py").is_file():
+        found.append(files("tests/test_sync_shared.py", "tests/test_sync_shared.py"))
     if (root / SAFETY_NET).is_dir():
         found.append(TestGroup("unittest scripts/tests (discover)",
                                {"kind": "discover", "start": SAFETY_NET, "pattern": "test_*.py"}))
@@ -627,6 +639,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--jobs", "-j", type=int, default=default_jobs(),
                    help="processes at once (default: P-cores capped at 14 on macOS, CPUs elsewhere)")
+    p.add_argument("--target", type=Path, help="also verify this standalone pmlib mirror and its core CLI")
     p.add_argument("--only", action="append", default=[], help="run only the checks whose label contains this")
     p.add_argument("--render-check", choices=("never", "auto", "always"), default="never",
                    help="also run tests/render_check.py in parallel (auto: only when staged diff touches UI mods or render_check*)")
@@ -635,7 +648,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     if Path.cwd().resolve() != ROOT:
         os.chdir(ROOT)
-    all_checks, render_skipped = checks(ROOT, render_check=a.render_check)
+    all_checks, render_skipped = checks(ROOT, render_check=a.render_check, target=a.target.resolve() if a.target else None)
     todo = [c for c in all_checks if not a.only or any(o in c.label for o in a.only)]
     render_selected = not a.only or any(o in "render-check" for o in a.only)
     if a.list or (not todo and not (render_skipped and render_selected)):

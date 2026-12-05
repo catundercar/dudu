@@ -16,7 +16,7 @@ from ..project.conversation import Conversation
 from ..project.project import ProjectRegistry
 from ..store import registration_slug, valid_task_id
 from .plan import advance_outer_plan_step
-from .task import Task, parse_task_num_ref, reconcile_task_endpoint, task_number
+from .task import ACTIVE, Task, parse_task_num_ref, reconcile_task_endpoint, task_number
 from .transition import Transition, TransitionHooks, TransitionPlan, apply_transition
 
 
@@ -281,10 +281,15 @@ class Ledger:
         else:
             Conversation(self.ctx, repo, slug=project_slug_val or None).record("thread", **fields)
 
+    def _prepare_save(self, raw):
+        raw["updated"] = self.ctx.clock.now()
+        if raw.get("status") in ACTIVE:
+            raw.pop("archived_at", None)
+        reconcile_task_endpoint(raw)
+
     def _save_impl(self, task: Task | dict[str, Any]) -> Task:
         raw = task.raw if isinstance(task, Task) else task
-        raw["updated"] = self.ctx.clock.now()
-        reconcile_task_endpoint(raw)
+        self._prepare_save(raw)
         self.ctx.store.change_task(raw["id"], lambda _cur: raw)
         self.run_after_save()
         return Task(raw)
@@ -327,8 +332,7 @@ class Ledger:
             if result is None:
                 return None
             raw = result.raw if isinstance(result, Task) else result
-            raw["updated"] = self.ctx.clock.now()
-            reconcile_task_endpoint(raw)
+            self._prepare_save(raw)
             pending.extend(ch.pending_notes)
             pending_slugs.extend(ch._pending_slugs)
             wrote = True

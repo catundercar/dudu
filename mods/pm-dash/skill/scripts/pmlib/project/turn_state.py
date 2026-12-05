@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
 import os
 from pathlib import Path
@@ -12,13 +13,15 @@ from typing import Any, Callable, Mapping
 
 from ..agents.turn_adapters import adapter_for, summarize_tool_input
 from ..context import Context
-from ..errors import NotFound, Refused
+from ..errors import NotFound, Refused, VersionConflict
 from ..home import project_slug
 from ..messaging.address import Endpoint, LogicalAddress, parse_legacy_endpoint, safe_endpoint_uid
-from ..messaging.envelope import P1_USER, Envelope, extract_env_id, new_env_id
-from ..messaging.mailbox import PENDING_TURN, MailboxStore, merge_receipts_compat
-from ..messaging.principal import Principal
+from ..messaging.envelope import P1_USER, Envelope, extract_env_id, new_env_id, user_anchors
+from ..messaging.mailbox import PENDING_TURN, MailboxItem, MailboxStore, merge_receipts_compat
+from ..messaging.principal import Principal, resolve_local_principal
+from ..messaging.transport import PM_SEND_TIMEOUT_S
 from ..messaging.transports.local_hc import LocalHcTransport
+from ..project.rotation_marker import waiting as rotation_waiting
 from ..store import (
     file_lock,
     local_tz_offset,
@@ -26,10 +29,10 @@ from ..store import (
     replace_task_file,
     unlock_file,
     valid_slug,
-    valid_task_number,
     write_atomic,
 )
 from .conversation import Conversation, read_receipts
+from .operations import Operations, input_category, seat_snapshot, submitted_intent
 from .project import ProjectRegistry
 from .turn_reducer import (
     OCCUPATION_HINT_COOLDOWN_MS,
@@ -50,13 +53,15 @@ HARD_STALL_MS = 300_000         # legacy v1 constant kept for Phase 0 callers/te
 RECENT_MSG_LIMIT = 64           # bounded idempotency table size in pm-turn.json
 UNHOOKED_UI_LIMIT = 24          # bounded list of UI-logged prompts awaiting hook/transcript consumption
 UNHOOKED_TTL_MS = 15 * 60_000   # 15 min TTL on unconsumed UI prompt markers
+DIRECT_ECHO_WINDOW_MS = 15_000  # live prompt hook; queued input may be read later at a tool boundary
+PREFIX_ECHO_WINDOW_MS = 5_000  # short-lived evidence for a terminal draft fragment before the payload
 OUTBOX_LIMIT = 40               # max queued user messages per project
 TURN_CAUSE_LIMIT = 8            # recent turn_seq -> deliver-batch cause map
 TRANSCRIPT_TAIL_BYTES = 65_536  # 64 KiB tail probe for live tool-call observability
 JOURNAL_ROTATE_BYTES = 1 << 20  # 1 MiB rotation threshold for pm-turn-journal.jsonl (§3.3)
 
 MSG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-_IMAGE_MARK_RE = re.compile(r"\[Image #\d+\]\s*")
+_IMAGE_MARK_RE = re.compile(r"(?:\[Image #\d+\]\s*)+")
 _BG_SHELL_MSG_RE = re.compile(r"(?:(\d+)\s+)?shells?\s+still\s+running\b", re.I)
 _FILES_HEADER_SET = frozenset({"Attachments:", "附件："})
 _OCCUPATION_HINT_RE = re.compile(r"^(?:〔占用提示〕|\[Occupation hint\])[^\n]*(?:\n+|$)")
@@ -85,50 +90,64 @@ def _is_path_line(line: str) -> bool:
     return s.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", s)) or s.startswith("\\\\")
 
 
-def _words_of_prompt(text: str) -> tuple[str, bool]:
-    """Return `(normalized_words, had_trailing_files)` matching `pm-project/model.js`'s `wordsOf`."""
-    cleaned = _IMAGE_MARK_RE.sub("", str(text or ""))
-    lines = cleaned.replace("\r\n", "\n").split("\n")
-    had_files = False
-    while lines and (not lines[-1].strip() or _is_path_line(lines[-1])):
-        if _is_path_line(lines[-1]):
-            had_files = True
+def _prompt_parts(text: str) -> tuple[str, tuple[str, ...]]:
+    """Keep attachment paths and image markers literal, including spaces inside filenames."""
+    lines = text.splitlines()
+    attachments = []
+    while lines:
+        line = lines[-1].strip()
+        if line and not (_is_path_line(line) or _IMAGE_MARK_RE.fullmatch(line)):
+            break
         lines.pop()
-    if lines and lines[-1].strip() in _FILES_HEADER_SET:
-        had_files = True
+        if line:
+            attachments.append(line)
+    if attachments and lines and lines[-1].strip() in _FILES_HEADER_SET:
         lines.pop()
-    words = _squash("\n".join(lines))
-    return ("" if words in _FILES_HEADER_SET else words), had_files
+    return _squash("\n".join(lines)), tuple(reversed(attachments))
 
 
 def same_user_prompt(logged_text: str, sent_text: str) -> bool:
-    """True when `logged_text` observed by an agent hook/transcript represents `sent_text` from the UI."""
-    logged_clean = _strip_occupation_hint(logged_text)
-    sent_clean = _strip_occupation_hint(sent_text)
-    a, b = _squash(logged_clean), _squash(sent_clean)
-    if not a or not b:
+    """Match an entire UI prompt, preserving the number, type and identity of its attachments."""
+    logged = _strip_occupation_hint(logged_text).strip()
+    sent = _strip_occupation_hint(sent_text).strip()
+    return bool(logged and sent) and (logged == sent or _prompt_parts(logged) == _prompt_parts(sent))
+
+
+def _has_terminal_prefix(text: str, sent: str) -> bool:
+    """A short fragment on the same input line, followed by the entire unmodified payload."""
+    text = text.replace("\r\n", "\n")
+    sent = sent.replace("\r\n", "\n")
+    extra = len(text) - len(sent)
+    if not (1 <= extra <= 2 and text[:extra].isprintable() and text.endswith(sent)):
         return False
-    if a == b:
-        return True
-    words_a, _ = _words_of_prompt(logged_clean)
-    words_b, sent_files = _words_of_prompt(sent_clean)
-    if sent_files and words_a == words_b:
-        return True
-    if _squash(_IMAGE_MARK_RE.sub("", logged_clean)) == _squash(_IMAGE_MARK_RE.sub("", sent_clean)):
-        return True
-    return False
+    # A leading "C:" before a POSIX path changes the attachment itself.
+    return _prompt_parts(text)[1] == _prompt_parts(sent)[1]
 
 
 def match_coalesced_prompt_prefix(
     raw_text: str,
     candidates: list[dict[str, Any]],
+    *,
+    prefix_candidates: tuple[int, ...] = (),
 ) -> tuple[list[int], str] | None:
-    """Match `raw_text` against an ordered subsequence of `candidates` (`[{"msg_id", "text", ...}]`)."""
+    """Match delivered segments in order. Only the first can start with an anchored draft fragment."""
     if not raw_text or not candidates:
         return None
-    for idx, item in enumerate(candidates):
-        if same_user_prompt(raw_text, str(item.get("text") or "")):
-            return [idx], ""
+    texts = [str(item.get("text") or "") for item in candidates]
+
+    def matches(segment: str, start: int, first: bool) -> list[int]:
+        hits = [i for i in range(start, len(texts)) if same_user_prompt(segment, texts[i])]
+        if hits:
+            return [i for i in hits if segment == texts[i]] or hits
+        if first:
+            noisy = [i for i in prefix_candidates if _has_terminal_prefix(segment, texts[i])]
+            if len(noisy) == 1:
+                return noisy
+        return []
+
+    whole = matches(raw_text, 0, True)
+    if whole:
+        return [whole[0]], ""
 
     norm_lines = [ln for ln in raw_text.replace("\r\n", "\n").split("\n")]
     while norm_lines and not norm_lines[0].strip():
@@ -138,6 +157,13 @@ def match_coalesced_prompt_prefix(
     n = len(norm_lines)
     if n < 2 or n > 240:
         return None
+
+    # Splitting just before a path could consume a caption and leave a different attachment as loose text.
+    boundaries = {n}
+    for idx, line in enumerate(norm_lines):
+        if (line.strip() and not _is_path_line(line) and line.strip() not in _FILES_HEADER_SET
+                and not _IMAGE_MARK_RE.match(line.strip())):
+            boundaries.add(idx)
 
     memo: dict[tuple[int, int], list[int] | None] = {}
 
@@ -153,13 +179,12 @@ def match_coalesced_prompt_prefix(
             seg = "\n".join(norm_lines[line_idx:end_line]).strip()
             if not seg:
                 continue
-            for ci in range(cand_start, len(candidates)):
-                if same_user_prompt(seg, str(candidates[ci].get("text") or "")):
-                    rest = solve_exact(end_line, ci + 1)
-                    if rest is not None:
-                        ans = [ci, *rest]
-                        memo[state] = ans
-                        return ans
+            for ci in matches(seg, cand_start, line_idx == 0):
+                rest = solve_exact(end_line, ci + 1)
+                if rest is not None:
+                    ans = [ci, *rest]
+                    memo[state] = ans
+                    return ans
         memo[state] = None
         return None
 
@@ -178,15 +203,14 @@ def match_coalesced_prompt_prefix(
             break
         matched_here = False
         for end_line in range(n, cur_line, -1):
+            if end_line not in boundaries:
+                continue
             seg = "\n".join(norm_lines[cur_line:end_line]).strip()
             if not seg:
                 continue
-            hit_ci = next(
-                (ci for ci in range(cand_from, len(candidates))
-                 if same_user_prompt(seg, str(candidates[ci].get("text") or ""))),
-                None,
-            )
-            if hit_ci is not None:
+            hits = matches(seg, cand_from, cur_line == 0)
+            if hits:
+                hit_ci = hits[0]
                 best_indices.append(hit_ci)
                 best_end_line = end_line
                 cur_line = end_line
@@ -439,10 +463,9 @@ class TurnTracker:
             self.slug = slug
             reg = ctx.store.registration(slug) or {}
             self.repo = str(reg.get("repo") or (raw if raw != slug else "") or "")
-        elif valid_slug(raw) and (ctx.store.registration(raw) is not None or ctx.home.project(raw).root.is_dir()):
+        elif valid_slug(raw) and ((reg := ctx.store.registration(raw)) is not None or ctx.home.project(raw).root.is_dir()):
             self.slug = raw
-            reg = ctx.store.registration(raw) or {}
-            self.repo = str(reg.get("repo") or "")
+            self.repo = str((reg or {}).get("repo") or "")
         else:
             self.repo = raw
             self.slug = (ctx.store.folder_project_slug(raw) or project_slug(raw)) if raw else "project"
@@ -474,10 +497,10 @@ class TurnTracker:
 
     def sync_mailbox_projection(self, now_ms: int | None = None) -> None:
         ts = self._now_ms() if now_ms is None else int(now_ms)
-        inbox = self.pm_mailbox.inbox_projection(limit=32)
-        undelivered = stored_undelivered(self.pm_mailbox.undelivered_summary(now_ms=ts))
 
         def _sync(st: dict[str, Any]) -> dict[str, Any] | None:
+            inbox, summary, _ = self.pm_mailbox.turn_projection(ts)
+            undelivered = stored_undelivered(summary)
             if st.get("inbox") == inbox and st.get("undelivered") == undelivered:
                 return None
             st["inbox"] = inbox
@@ -599,8 +622,9 @@ class TurnTracker:
         if not self.files.pm_mailbox.is_dir():
             return
         with contextlib.suppress(Exception):
-            st["inbox"] = self.pm_mailbox.inbox_projection(limit=32)
-            st["undelivered"] = stored_undelivered(self.pm_mailbox.undelivered_summary(now_ms=now_ms))
+            inbox, summary, _ = self.pm_mailbox.turn_projection(now_ms)
+            st["inbox"] = inbox
+            st["undelivered"] = stored_undelivered(summary)
 
     def _lacks_prompt_receipt(self, agent_kind: str, hook_confirmed: bool) -> bool:
         eff_kind = str(agent_kind or "").strip().lower()
@@ -967,6 +991,15 @@ class TurnTracker:
             obs = {"src": src, "kind": "step_tool_end", "t": now_ms}
         self.append_observation(obs, reduce_now=True)
 
+    @staticmethod
+    def reply_cause(st: Mapping[str, Any], seq: int, *, current: bool) -> dict[str, Any]:
+        cause = (st.get("turn_causes") or {}).get(str(seq))
+        if isinstance(cause, dict):
+            return {k: cause[k] for k in ("after", "batch") if k in cause}
+        if current and st.get("cause") == "deliver" and st.get("batch"):
+            return {"after": "deliver", "batch": list(st["batch"])}
+        return {}
+
     def end_turn(self, *, expected_seq: int | None = None, has_reply: bool | None = None) -> dict[str, Any]:
         """Close the active turn (unless a newer `turn_seq` already started) and return any `after`/`batch` cause."""
         if not self.files.pm_turn.is_file() and not self.files.pm_turn_journal.is_file():
@@ -978,11 +1011,8 @@ class TurnTracker:
             cur_seq = int(st.get("turn_seq") or 0)
             target_seq = cur_seq if expected_seq is None else int(expected_seq)
             causes = dict(st.get("turn_causes") or {})
-            popped = causes.pop(str(target_seq), None)
-            if isinstance(popped, dict):
-                cause_out = {k: popped[k] for k in ("after", "batch") if k in popped}
-            elif expected_seq is None and st.get("cause") == "deliver" and st.get("batch"):
-                cause_out = {"after": "deliver", "batch": list(st["batch"])}
+            cause_out = self.reply_cause(st, target_seq, current=expected_seq is None)
+            causes.pop(str(target_seq), None)
             st["turn_causes"] = causes
             return st
 
@@ -1023,109 +1053,194 @@ class TurnTracker:
         """True when `pm-turn.json` has explicitly observed at least one completed turn for `term` and is now `idle`."""
         return self.turn_state(term)[0] == "stopped"
 
-    def consume_ui_prompt(self, raw_text: str, *, turn_id: str = "") -> tuple[bool, list[str], str]:
-        """Deduplicate a hook/transcript user prompt against prompts already logged by `pm.py project send`."""
+    def _consume_anchored_prompts(self, text: str, turn_id: str, env_id: str, msg_id: str) -> list[tuple[str, str]]:
+        """Return (matched message ID, unmatched text) parts in transcript order, or [] for no anchors."""
+        remaining = text.replace("\r\n", "\n")
+        parts: list[tuple[str, str]] = []
+        archived = None
+        markers = user_anchors(remaining)
+        while marker := next(markers, None):
+            anchor = marker.group(1)
+            if env_id and env_id != anchor:
+                continue
+            item = self.pm_mailbox.get(anchor)
+            if item is None:
+                # Completed envelope bodies age out of the mailbox. The original conversation row is durable.
+                if archived is None:
+                    archived = {e["env_id"]: e for e in self.ctx.store.all_events(self.slug)
+                                if e.get("type") == "user" and e.get("env_id") and e.get("msg_id")}
+                body = archived.get(anchor)
+            elif item.envelope.kind == "chat.user":
+                body = item.envelope.body
+            else:
+                continue
+            if not body or not body.get("msg_id") or (msg_id and msg_id != body["msg_id"]):
+                continue
+            payload = remaining[marker.end():].strip()
+            sent = str(body["text"]).replace("\r\n", "\n")
+            # Match the complete literal body first, even when a coalesced turn spans hundreds of lines.
+            if payload.startswith(sent + "\n"):
+                rest = payload[len(sent):].strip()
+                first = rest.partition("\n")[0]
+                if _is_path_line(first) or _IMAGE_MARK_RE.fullmatch(first) or first in _FILES_HEADER_SET:
+                    continue
+            else:
+                match = match_coalesced_prompt_prefix(payload, [body])
+                if not match:
+                    continue
+                _, rest = match
+            if item and item.state in ("accepted", "typed"):
+                if item.state == "accepted" and not (item.intent or item.meta.get("user_anchor")):
+                    continue
+                self.pm_mailbox.transition(anchor, "consumed", from_states=("accepted", "typed"),
+                                           turn_id=turn_id or PENDING_TURN, clear_intent=True)
+            before = remaining[:marker.start()].strip()
+            if before:
+                parts.append(("", before))
+            parts.append((str(body["msg_id"]), ""))
+            remaining = rest
+            markers = user_anchors(remaining)
+        if parts and remaining:
+            parts.append(("", remaining))
+        return parts
+
+    def consume_ui_prompt(
+        self, raw_text: str, *, turn_id: str = "", env_id: str = "", msg_id: str = "",
+        observed_ms: int | None = None, observed_precision_ms: int = 1,
+    ) -> tuple[bool, list[str], str]:
+        """Associate a hook/transcript prompt with already logged UI sends and return any terminal remainder."""
         text = str(raw_text or "").strip()
         if not text:
             return False, [], text
+        parts = []
+        if "#env_" in text and self.files.pm_mailbox.is_dir():
+            parts = self._consume_anchored_prompts(text, turn_id, env_id, msg_id)
+        if parts:
+            # Structured IDs describe the anchored send. A neighbouring plain segment can be an older send.
+            env_id = msg_id = ""
+        ids = []
+        remainder = []
+        for anchored_id, fragment in parts or [("", text)]:
+            if anchored_id:
+                ids.append(anchored_id)
+            else:
+                matched, rest = self._consume_unmarked_prompt(
+                    fragment, turn_id, env_id, msg_id, observed_ms, observed_precision_ms,
+                )
+                ids.extend(matched)
+                if rest:
+                    remainder.append(rest)
+        return not remainder, ids, "\n".join(remainder)
 
-        fully_consumed = False
-        matched_ids: list[str] = []
-        remainder_out = text
+    def _consume_unmarked_prompt(
+        self, text: str, turn_id: str, env_id: str, msg_id: str,
+        observed_ms: int | None, observed_precision_ms: int,
+    ) -> tuple[list[str], str]:
         now_ms = self._now_ms()
+        seen_ms = now_ms if observed_ms is None else observed_ms
+        remainder = text
+        matched_ids: list[str] = []
+        mailbox = self.pm_mailbox
+        anchor_match = None
+        if not env_id and not msg_id and self.files.pm_mailbox.is_dir():
+            # A standalone terminal anchor must accompany its own payload. A reference to an envelope
+            # in an ordinary user question must still be logged.
+            anchor = extract_env_id(text)
+            token = "#" + anchor
+            if anchor and token in (text.split(maxsplit=1)[0], text.rsplit(maxsplit=1)[-1]):
+                entry = mailbox.get(anchor)
+                if entry and entry.envelope.kind == "chat.user":
+                    payload = (text[len(token):] if text.startswith(token) else text[:-len(token)]).strip()
+                    anchor_match = match_coalesced_prompt_prefix(payload, [entry.envelope.body], prefix_candidates=(0,))
+                    if anchor_match:
+                        env_id = anchor
+
+        hits = []
+        if env_id or msg_id:
+            if not self.files.pm_mailbox.is_dir():
+                return [], text
+            item = mailbox.get(env_id) if env_id else mailbox.get_by_key(f"ui:{self.slug}:{msg_id}")
+            if item is None or item.envelope.kind != "chat.user":
+                return [], text
+            mid = str(item.envelope.body.get("msg_id") or "")
+            if msg_id and mid != msg_id:
+                return [], text
+            match = anchor_match or match_coalesced_prompt_prefix(text, [item.envelope.body], prefix_candidates=(0,))
+            if match is None:
+                return [], text
+            _, remainder = match
+            if item.state in ("consumed", "answered"):
+                return [mid], remainder
+            if item.state != "typed" and not (item.state == "accepted" and item.intent):
+                return [], text
+            hits = [item]
+        elif self.files.pm_mailbox.is_dir():
+            items = []
+            recent = []
+            # An older unmarked prompt may have a timestamp truncated to a whole second.
+            latest_ms = seen_ms + observed_precision_ms - 1
+            for item in mailbox.active_items(("typed", "accepted")):
+                if item.envelope.kind != "chat.user" or item.meta.get("user_anchor"):
+                    continue
+                sent_ms = item.typed_ms or int((item.intent or {}).get("at_ms") or 0)
+                age = seen_ms - sent_ms
+                deferred = turn_id or item.intent or item.meta.get("typed_while_working")
+                window = UNHOOKED_TTL_MS if deferred else DIRECT_ECHO_WINDOW_MS
+                if (not sent_ms or latest_ms < item.accepted_ms
+                        or latest_ms < sent_ms - PREFIX_ECHO_WINDOW_MS or age > window):
+                    continue
+                # While hc is waiting on a draft the paste can occur anywhere in this send attempt.
+                # Once hc acknowledges it, measure from completion, including a hook just before the ack.
+                if item.state == "accepted":
+                    if latest_ms < sent_ms:
+                        continue
+                    near_paste = age <= PM_SEND_TIMEOUT_S * 1000
+                else:
+                    near_paste = abs(age) <= PREFIX_ECHO_WINDOW_MS
+                if near_paste:
+                    recent.append(len(items))
+                items.append(item)
+            bodies = [it.envelope.body for it in items]
+            # Only a concrete path unique to one pending message anchors a noisy echo without an ID.
+            owners: dict[str, set[int]] = {}
+            for i, body in enumerate(bodies):
+                for path in _prompt_parts(str(body.get("text") or ""))[1]:
+                    if _is_path_line(path):
+                        owners.setdefault(path, set()).add(i)
+            unique = {next(iter(indices)) for indices in owners.values() if len(indices) == 1}
+            match = match_coalesced_prompt_prefix(text, bodies, prefix_candidates=tuple(i for i in recent if i in unique))
+            if match is not None:
+                indices, remainder = match
+                hits = [items[i] for i in indices]
+
+        for item in hits:
+            mailbox.transition(item.envelope.env_id, "consumed", now_ms=now_ms,
+                               from_states=("accepted", "typed"), turn_id=turn_id or PENDING_TURN, clear_intent=True)
+            mid = item.envelope.body.get("msg_id")
+            if mid:
+                matched_ids.append(str(mid))
 
         if self.files.pm_turn.is_file():
             def _apply(st: dict[str, Any]) -> dict[str, Any] | None:
-                nonlocal fully_consumed, matched_ids, remainder_out
-                cutoff = now_ms - UNHOOKED_TTL_MS
-                pool = [
-                    p for p in (st.get("unhooked_ui_prompts") or [])
-                    if isinstance(p, dict) and int(p.get("at_ms") or 0) >= cutoff
-                ]
-                if not pool:
+                nonlocal matched_ids, remainder
+                pool = [p for p in st.get("unhooked_ui_prompts") or [] if isinstance(p, dict)
+                        and int(p.get("at_ms") or 0) >= now_ms - UNHOOKED_TTL_MS]
+                # Older installations tracked sends in pm-turn.json. Retire only the corresponding markers.
+                if hits:
+                    indices = [i for i, p in enumerate(pool) if p.get("msg_id") in matched_ids]
+                else:
+                    match = match_coalesced_prompt_prefix(text, pool)
+                    if not match:
+                        return None
+                    indices, remainder = match
+                    matched_ids = [str(pool[i]["msg_id"]) for i in indices if pool[i].get("msg_id")]
+                if not indices:
                     return None
-                hit = match_coalesced_prompt_prefix(text, pool)
-                if hit is None:
-                    return None
-                indices, remainder = hit
-                idx_set = set(indices)
-                matched_ids = [str(pool[i].get("msg_id") or "") for i in indices if pool[i].get("msg_id")]
-                st["unhooked_ui_prompts"] = [p for i, p in enumerate(pool) if i not in idx_set]
-                fully_consumed = not bool(remainder)
-                remainder_out = remainder
+                st["unhooked_ui_prompts"] = [p for i, p in enumerate(pool) if i not in indices]
                 return st
 
             self._mutate(_apply)
-
-        env_hit = extract_env_id(text)
-        id_set = set(matched_ids)
-        norm_in = _squash(text)
-        if self.files.pm_mailbox.is_dir():
-            # Only input that may be on the terminal: `typed`, or `accepted` with a send `intent` (an async
-            # `hc send` still in flight, or one that came back `timeout_uncertain` and is not reconciled yet).
-            # An `accepted` item with no intent was never sent and must never be consumed (it would be lost).
-            typed_items = [
-                item for item in self.pm_mailbox.active_items(("typed", "accepted"))
-                if item.envelope.kind == "chat.user" and (item.state == "typed" or item.intent is not None)
-            ]
-            direct_hits: list[tuple[Any, str]] = []
-            for item in typed_items:
-                body = item.envelope.body if isinstance(item.envelope.body, Mapping) else {}
-                mid = str(body.get("msg_id") or "")
-                raw_btxt = str(body.get("text") or "")
-                btxt = _squash(raw_btxt)
-                if (
-                    (env_hit and item.envelope.env_id == env_hit)
-                    or (mid and mid in id_set)
-                    or (btxt and (btxt == norm_in or same_user_prompt(text, raw_btxt)))
-                ):
-                    direct_hits.append((item, raw_btxt))
-
-            if direct_hits:
-                for item, raw_btxt in direct_hits:
-                    body = item.envelope.body if isinstance(item.envelope.body, Mapping) else {}
-                    mid = str(body.get("msg_id") or "")
-                    self.pm_mailbox.transition(
-                        item.envelope.env_id,
-                        "consumed",
-                        now_ms=now_ms,
-                        turn_id=turn_id or PENDING_TURN,
-                        clear_intent=True,
-                    )
-                    if mid and mid not in id_set:
-                        matched_ids.append(mid)
-                        id_set.add(mid)
-                    if _squash(raw_btxt) == norm_in or same_user_prompt(text, raw_btxt):
-                        fully_consumed = True
-                        remainder_out = ""
-            else:
-                typed_pool = [
-                    {
-                        "env_id": it.envelope.env_id,
-                        "msg_id": str((it.envelope.body or {}).get("msg_id") or ""),
-                        "text": str((it.envelope.body or {}).get("text") or ""),
-                    }
-                    for it in typed_items
-                ]
-                chit = match_coalesced_prompt_prefix(text, typed_pool)
-                if chit is not None:
-                    indices, remainder = chit
-                    for idx in indices:
-                        entry = typed_pool[idx]
-                        self.pm_mailbox.transition(
-                            entry["env_id"],
-                            "consumed",
-                            now_ms=now_ms,
-                            turn_id=turn_id or PENDING_TURN,
-                            clear_intent=True,
-                        )
-                        mid = entry["msg_id"]
-                        if mid and mid not in id_set:
-                            matched_ids.append(mid)
-                            id_set.add(mid)
-                    fully_consumed = not bool(remainder)
-                    remainder_out = remainder
-        return fully_consumed, matched_ids, remainder_out
+        return matched_ids, remainder
 
     def bind_turn_to_consumed(self, turn_id: str, *, turn_seq: int = 0) -> None:
         """Bind `turn_id` onto any recently `consumed` mailbox items lacking a `bound_turn_id`."""
@@ -1142,6 +1257,24 @@ class TurnTracker:
                 turn_id=turn_id,
                 meta={**item.meta, **({"turn_seq": int(turn_seq)} if turn_seq > 0 else {})},
             )
+
+    def _user_event_receipt(self, item: MailboxItem, msg_id: str, now_ms: int) -> dict[str, Any]:
+        """Publish the original envelope, or recover its event if a concurrent/retried send wrote it."""
+        accepted_ms = item.envelope.created_ms or now_ms
+        stamp = datetime.datetime.fromtimestamp(accepted_ms / 1000).astimezone()
+        fields = {
+            "at": stamp.strftime("%Y-%m-%d %H:%M:%S"), "at_ms": accepted_ms, "tz": local_tz_offset(stamp),
+            "type": "user", "source": "ui", "msg_id": msg_id, "env_id": item.envelope.env_id,
+            "text": item.envelope.body.get("text", ""),
+        }
+        if item.envelope.body.get("question"):
+            fields["question"] = item.envelope.body["question"]
+        offset, stored = self.ctx.store.append_event_receipt(
+            self.slug, fields, dedup_since=0, dedup_field="msg_id", lookup_only=bool(item.meta.get("compacted")),
+        )
+        if offset:
+            return {"offset": offset, **{k: stored[k] for k in ("seq", "at_ms") if k in stored}}
+        return {k: item.meta[k] for k in ("seq", "offset", "at_ms") if k in item.meta}
 
     def send_user_message(
         self,
@@ -1169,7 +1302,7 @@ class TurnTracker:
         ep = record_endpoint(reg)
         pane = str(reg.get("pane") or "")
         term = str((ep.hc_target if ep else "") or reg.get("terminal") or (pane[3:] if pane.startswith("hc:") else ""))
-        if expected_target and not term:
+        if expected_target and not term and reg.get("runtime") != "tui":
             term = expected_target[3:] if expected_target.startswith("hc:") else expected_target
         if ep is None and term:
             ep = parse_legacy_endpoint(term, runtime_hint="hc")
@@ -1178,109 +1311,140 @@ class TurnTracker:
         self.ensure_mailbox_migrated()
 
         should_queue_reason = ""
-        info = self.ctx.hc.get_raw(term, errors=True) if term else None
+        seat = seat_snapshot(self.ctx, self.slug, reg)
+        managed = bool(seat.get("foreground_host") and seat.get("agent_pid")
+                       and seat.get("terminal") == (term or pane) and not reg.get("machine"))
+        info = None if managed or not term else self.ctx.hc.get_raw(term, errors=True)
         term_live = isinstance(info, Mapping) and info.get("state") == "live"
         raw_status = info.get("status") if isinstance(info, Mapping) else None
         live_state = str(raw_status.get("state") or "") if isinstance(raw_status, Mapping) else str(raw_status or "")
-        seat_busy = self.files.next_session.is_file()
+        seat_busy = rotation_waiting(self.files, self.ctx.clock.time())
 
-        if not term_live:
-            if seat_busy or (term and self.files.seat_state.is_file()):
-                should_queue_reason = "starting"
-            else:
-                raise Refused("PM session is offline")
+        idem_key = f"ui:{self.slug}:{clean_id}"
+        offline_retry = None
+        if not term_live and not managed:
+            err = info.get("error") if isinstance(info, Mapping) else None
+            gone = isinstance(info, Mapping) and (
+                info.get("state") in ("finished", "exited", "removed")
+                or isinstance(err, Mapping) and err.get("kind") in ("finished", "not_found")
+            )
+            should_queue_reason = "endpoint_gone" if gone and not seat_busy else "starting"
+            if not (seat_busy or (term and self.files.seat_state.is_file())):
+                offline_retry = self.pm_mailbox.get_by_key(idem_key)
+                if offline_retry is None:
+                    raise Refused("PM session is offline")
+        elif live_state == "working" and info.get("reported") is not False:
+            should_queue_reason = "pre_working"
         elif live_state == "blocked":
             should_queue_reason = "blocked_prompt"
         elif live_state == "error":
             should_queue_reason = "pm is error"
 
-        idem_key = f"ui:{self.slug}:{clean_id}"
+        sender = Principal.user(self.slug)
+        if managed and (self.ctx.pane or self.ctx.hc_terminal):
+            sender = resolve_local_principal(self.ctx, self.slug)
         env = Envelope(
             env_id=new_env_id(now_ms),
             idempotency_key=idem_key,
             schema_version=1,
             created_ms=now_ms,
             kind="chat.user",
-            sender=Principal.user(self.slug),
+            sender=sender,
             recipient=LogicalAddress.pm(self.slug),
             project=self.slug,
-            cause={"kind": "ui_composer", "msg_id": clean_id, "question": question},
+            cause={"kind": "ui_composer", "msg_id": clean_id, "question": question,
+                   "local_user": not (self.ctx.pane or self.ctx.hc_terminal)},
             priority=P1_USER,
             body={"text": body, "msg_id": clean_id, "question": question},
             require_reply=True,
         )
-        item, created = self.pm_mailbox.enqueue(
-            env,
-            initial_state="accepted",
-            now_ms=now_ms,
-            hold_reason=should_queue_reason,
-            target_endpoint_uid=ep.uid if ep is not None else "",
-            endpoint_epoch=int(ep.epoch or 1) if ep is not None else 1,
-        )
-        queued_count = len(self.pm_mailbox.active_items(("accepted",)))
+        if offline_retry is not None:
+            item, created = offline_retry, False
+        else:
+            item, created = self.pm_mailbox.enqueue(
+                env,
+                initial_state="accepted",
+                now_ms=now_ms,
+                hold_reason=should_queue_reason,
+                target_endpoint_uid=ep.uid if ep is not None else "",
+                endpoint_epoch=int(ep.epoch or 1) if ep is not None else 1,
+                meta={"event_floor": self.files.conversation.stat().st_size if self.files.conversation.exists() else 0}
+                if managed else None,
+            )
+        if managed:
+            Operations(self.ctx, self.slug).record_ingress(clean_id, reg.get("agent"),
+                input_category(item.envelope.body.get("text", body), self.slug), item.envelope.created_ms)
 
         if not created:
-            cur_st = self.read()
-            recent_meta = (cur_st.get("recent_msg_ids") or {}).get(clean_id)
-            meta_dict = dict(recent_meta) if isinstance(recent_meta, Mapping) else {}
-            return {
-                "ok": True,
-                "status": "queued" if item.hold_reason else ("delivered" if item.state in ("typed", "consumed", "answered") else "accepted"),
-                "state": item.state,
-                "deduped": True,
-                "env_id": item.envelope.env_id,
-                "mailbox_seq": item.seq,
-                "msg_id": clean_id,
-                "reason": item.hold_reason or item.last_error,
-                "queued_count": queued_count,
-                **meta_dict,
-                "server_now_ms": now_ms,
-            }
+            if managed or (self.files.root / "operations.sqlite3").exists():
+                previous = item.envelope.body.get("text")
+                if previous != body:
+                    try:
+                        parsed = json.loads(body)
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict) and parsed.get("action") == "submit":
+                        requested = submitted_intent(parsed, clean_id)
+                        ops = Operations(self.ctx, self.slug)
+                        saved = ops.row(ops.operation_id(clean_id))
+                        if saved is not None and json.loads(saved["intent"]) != requested:
+                            raise VersionConflict("idempotency_conflict")
+                        if previous and not saved:
+                            try:
+                                equivalent = json.loads(previous) == parsed
+                            except ValueError:
+                                equivalent = False
+                            if not equivalent:
+                                raise VersionConflict("idempotency_conflict")
+                    elif previous:
+                        raise VersionConflict("idempotency_conflict")
+        # A retry can arrive between the durable enqueue and the first sender's turn commit.
+        # Publish the original envelope under turn -> event/mailbox locks. On recovery its
+        # project msg_id identifies the same user row across envelope migrations.
+        receipt = {}
+        queued_count = 0
 
-        stamp = self.ctx.clock.now_sec()
-        event_fields: dict[str, Any] = {
-            "at": stamp,
-            "at_ms": now_ms,
-            "tz": local_tz_offset(self.ctx.clock.datetime_now()),
-            "type": "user",
-            "msg_id": clean_id,
-            "env_id": item.envelope.env_id,
-            "source": "ui",
-            "text": body,
-        }
-        if question:
-            event_fields["question"] = question
-        offset = self.ctx.store.append_event(self.slug, event_fields)
-        last_events = self.ctx.store.events(self.slug, limit=1).get("events") or []
-        seq = valid_task_number(last_events[-1].get("seq")) if last_events else None
-        if repo:
-            # No receipt here: a receipt says the PM read it (its UserPromptSubmit hook / transcript writes it).
-            # Written at accept, a message that never reached the terminal looked delivered in the project view.
-            self.files.turn_cause.unlink(missing_ok=True)
-
-        rec_meta = {"seq": seq or 1, "offset": offset, "at_ms": now_ms}
-        inbox = self.pm_mailbox.inbox_projection(limit=32)
-        undelivered = stored_undelivered(self.pm_mailbox.undelivered_summary(now_ms=now_ms))
-
-        def _commit_enqueue(st: dict[str, Any]) -> dict[str, Any]:
-            recent = dict(st.get("recent_msg_ids") or {})
-            recent[clean_id] = rec_meta
-            st["recent_msg_ids"] = recent
+        def _commit_enqueue(st: dict[str, Any]) -> dict[str, Any] | None:
+            nonlocal queued_count
+            # Wake the reader now. Its turn lock acquisition orders delivery after this publication.
+            if item.state == "accepted":
+                with contextlib.suppress(OSError):
+                    self.ctx.home.deliver_wake(self.slug).touch()
+            recent = st["recent_msg_ids"]
+            previous = recent.get(clean_id)
+            if not created and isinstance(previous, dict) and previous.get("offset"):
+                receipt.update(previous)
+                queued_count = len(self.pm_mailbox.active_items(("accepted",)))
+                return None
+            receipt.update(self._user_event_receipt(item, clean_id, now_ms))
+            if receipt:
+                recent[clean_id] = receipt
+            if repo and created:
+                self.files.turn_cause.unlink(missing_ok=True)
+            inbox, summary, queued_count = self.pm_mailbox.turn_projection(now_ms)
             st["inbox"] = inbox
-            st["undelivered"] = undelivered
+            st["undelivered"] = stored_undelivered(summary)
             return st
 
         self._mutate(_commit_enqueue)
-        status_val = "queued" if should_queue_reason else "accepted"
+        reason = item.hold_reason or item.last_error
+        if item.state == "accepted" and should_queue_reason == "endpoint_gone":
+            reason = "endpoint_gone"
+        elif item.state == "accepted" and reason in ("", "typing") and (item.intent or {}).get("pre_working"):
+            reason = "pre_working"
+        elif item.state == "typed" and item.meta.get("typed_while_working"):
+            reason = "pre_working"
+        delivered = item.state in ("typed", "consumed", "answered")
         return {
             "ok": True,
-            "status": status_val,
-            "state": "accepted",
+            "status": "delivered" if delivered else ("queued" if reason else "accepted"),
+            "state": item.state,
+            **({"deduped": True} if not created else {}),
             "env_id": item.envelope.env_id,
             "mailbox_seq": item.seq,
             "msg_id": clean_id,
-            **rec_meta,
-            "reason": should_queue_reason,
+            **receipt,
+            "reason": reason,
             "queued_count": queued_count,
             "server_now_ms": now_ms,
         }
@@ -1438,7 +1602,7 @@ class TurnTracker:
 
         if live_status == "offline":
             return {
-                "phase": "starting" if self.files.next_session.is_file() else "offline",
+                "phase": "starting" if rotation_waiting(self.files, self.ctx.clock.time()) else "offline",
                 "turn_seq": int(st.get("turn_seq") or 0),
                 "queued_count": outbox_len,
             }

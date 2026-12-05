@@ -3,6 +3,7 @@ migrated from `test_pm.py` onto per-test `make_ctx` + `fakes.py` (Stage 6b1)."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import contextlib
 import inspect
 import io
@@ -27,6 +28,7 @@ if str(TESTS_DIR) not in sys.path:
 from fakes import FakeClock, FakeHc, FakeProcs, FakeTui, make_ctx  # noqa: E402
 from pmlib import cli, hooks as hooks_mod  # noqa: E402
 from pmlib.agents import base as agents_base, profiles as profiles_mod, reads as reads_mod  # noqa: E402
+from pmlib.agents.pm_shell import shell_reason  # noqa: E402
 from pmlib.agents.registry import AgentRegistry  # noqa: E402
 from pmlib.commands import dispatch as dispatch_cmd, ledger as ledger_cmd, review as review_cmd, workers as workers_cmd  # noqa: E402
 from pmlib.context import StdOutput  # noqa: E402
@@ -51,6 +53,9 @@ from pmlib.workers import (  # noqa: E402
     reattach as workers_reattach,
     sessions as workers_sessions,
 )
+from test_screen import AGY_STARTUP, CODEX_HOOK_REVIEW, CODEX_SUBDIRECTORY_TRUST  # noqa: E402
+from pmlib.workers.remote import RemotePrep, record_remote_worker  # noqa: E402
+from pmlib.workers.send import is_trusted_dir  # noqa: E402
 from pmlib.workers.service import Workers  # noqa: E402
 
 
@@ -151,7 +156,8 @@ class _FrameHc(FakeHc):
         return self._frames[min(self._look, len(self._frames) - 1)]
 
     def get_raw(self, term: str, *, errors: bool = False):
-        return {"address": term, "id": term, "state": "live", "status": self._frame()[0]}
+        status, _ = self._frame()
+        return {"address": term, "id": term, "state": "live", "status": status, "status_ms": self._look if status else 0}
 
     def _read_raw(self, term: str, *, lines=None, errors: bool = False):
         return {"text": self._frame()[1]}
@@ -532,6 +538,7 @@ class SendBrief(unittest.TestCase):
 
     tree = str(Path.home() / ".herdr" / "worktrees" / "app" / "dev-x")
     idle = {"app": "claude-code", "state": "idle"}
+    agy_idle = {"app": "agy", "state": "idle"}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="pm-send-brief-")
@@ -591,6 +598,201 @@ class SendBrief(unittest.TestCase):
         self.assertTrue(Workers(ctx).send_when_ready("t9", "brief", tries=30, pause=2, strict=True, trust=self.tree))
         self.assertEqual(seen, [["down", "enter"], "sent"])
 
+    def test_agy_checks_displayed_worktree_and_waits_for_the_menu_to_clear(self):
+        directory = str(self.root / "repo-a" / "task-1")
+        screen = AGY_STARTUP.format(directory=directory)
+        ctx, sent = self._frame_ctx([(None, screen), (None, screen), (None, screen), (self.agy_idle, "")],
+                                    git=GitRepo(worktree_base=self.root / "repo-a"))
+        ctx.store.change_task("task-1", lambda _: {
+            "id": "task-1", "status": "in_progress", "pane": "hc:t9",
+            "worktree": directory, "project_slug": "project-a",
+        })
+        self.assertEqual(screen_mod.classify_stuck_screen(screen)["kind"], "trust")
+        self.assertTrue(Workers(ctx).deliver_ready_for_task(
+            "t9", "brief", trust=directory, kind="agy", task_id="task-1"))
+        self.assertEqual(sent, [["enter"], "sent"])
+
+    def test_agy_holds_in_place_mismatched_and_modified_menus_even_when_idle(self):
+        tree = str(self.root / "worktrees" / "repo-a" / "task-1")
+        repo = str(self.root / "repo-a")
+        for trust, displayed, permission in ((repo, repo, False), (tree, repo, False), (tree, tree, True)):
+            with self.subTest(trust=trust, permission=permission):
+                screen = AGY_STARTUP.format(directory=displayed)
+                if permission:
+                    screen = screen.replace("> Yes, I trust this folder", "> Allow this command")
+                ctx, sent = self._frame_ctx([(self.agy_idle, screen)], git=GitRepo(worktree_base=self.root / "worktrees"))
+                ctx.store.change_task("task-1", lambda _: {
+                    "id": "task-1", "status": "in_progress", "pane": "hc:t9", "project_slug": "project-a",
+                    "worktree": tree if trust == tree else "", "in_place": repo if trust == repo else "",
+                })
+                self.assertFalse(Workers(ctx).deliver_ready_for_task(
+                    "t9", "brief", task_id="task-1", kind="agy", trust=trust))
+                self.assertEqual(ctx.store.task("task-1")["status"], "blocked")
+                self.assertEqual(sent, [])
+                self.assertTrue(ctx.store.all_events("project-a")[-1]["wake"])
+
+    def test_agy_blocks_wrong_legacy_folder_and_truncated_native_menu(self):
+        tree = str(self.root / "repo-a" / "task-1")
+        modern = AGY_STARTUP.format(directory=tree)
+        old = "Accessing workspace: /other/repo-a\nDo you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit"
+        for screen in (old, modern.split("↑/↓")[0], modern.replace("↑/↓ Navigate · enter Confirm", "")):
+            with self.subTest(screen=screen):
+                ctx, sent = self._frame_ctx([(self.agy_idle, screen)], git=GitRepo(worktree_base=self.root))
+                ctx.store.change_task("task-1", lambda _: {
+                    "id": "task-1", "status": "in_progress", "pane": "hc:t9",
+                    "worktree": tree, "project_slug": "project-a",
+                })
+                self.assertFalse(Workers(ctx).deliver_ready_for_task(
+                    "t9", "brief", task_id="task-1", kind="agy", trust=tree))
+                self.assertEqual(sent, [])
+                self.assertEqual(ctx.store.task("task-1")["status"], "blocked")
+                self.assertTrue(ctx.store.all_events("project-a")[-1]["wake"])
+
+    def test_agy_cannot_approve_a_replaced_workers_dialog(self):
+        directory = str(self.root / "worktrees" / "repo-a" / "task-1")
+        screen = AGY_STARTUP.format(directory=directory)
+        ctx, sent = self._frame_ctx([(self.agy_idle, screen)], git=GitRepo(worktree_base=self.root / "worktrees"))
+        ctx.store.change_task("task-1", lambda _: {
+            "id": "task-1", "status": "in_progress", "pane": "hc:t2", "worktree": directory,
+        })
+        self.assertFalse(Workers(ctx).deliver_ready_for_task(
+            "t9", "brief", task_id="task-1", kind="agy", trust=directory))
+        self.assertEqual(sent, [])
+        self.assertEqual(ctx.store.task("task-1")["status"], "in_progress")
+
+    def test_codex_brief_can_open_folder_trust_before_its_turn_starts(self):
+        ctx, seen = self._frame_ctx([
+            (None, ""), (None, "› Ask Codex"), (None, CODEX_SUBDIRECTORY_TRUST),
+            (None, "› Ask Codex"), ({"state": "working"}, "Working"),
+        ])
+        with mock.patch.object(ctx.hc, "send", return_value={"started": None, "status": None}) as send:
+            self.assertTrue(Workers(ctx).send_when_ready(
+                "t9", "brief", tries=6, kind="codex", strict=True, trust=self.tree,
+            ))
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(seen, [["enter"]])
+
+    def test_codex_retries_a_brief_consumed_by_trust_on_return_to_idle(self):
+        ctx, seen = self._frame_ctx([
+            (None, ""), (None, "› Ask Codex"), (None, CODEX_SUBDIRECTORY_TRUST), (self.idle, "› Ask Codex"),
+        ])
+        with mock.patch.object(ctx.hc, "send", side_effect=[{"started": None}, {"started": True}]) as send:
+            self.assertTrue(Workers(ctx).send_when_ready(
+                "t9", "brief", tries=6, kind="codex", strict=True, trust=self.tree,
+            ))
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(seen, [["enter"]])
+
+    def test_codex_retries_once_when_trust_returns_to_a_stateless_composer(self):
+        composer = "› Ask Codex to do anything\n  ? for shortcuts  /work"
+        for receipt, success in ((True, True), (None, False)):
+            with self.subTest(second_receipt=receipt):
+                ctx, keys = self._frame_ctx([
+                    (None, ""), (None, composer), (None, CODEX_SUBDIRECTORY_TRUST),
+                    (None, composer if success else "›\n  ? for shortcuts  /work"),
+                ])
+                with mock.patch.object(ctx.hc, "send", side_effect=[{"started": None}, {"started": receipt}]) as send:
+                    self.assertEqual(Workers(ctx).send_when_ready(
+                        "t9", "brief", tries=8, kind="codex", strict=True, trust=self.tree,
+                    ), success)
+                self.assertEqual(keys, [["enter"]])
+                self.assertEqual(send.call_count, 2)
+
+    def test_post_trust_stateless_retry_leaves_chat_history_and_drafts_alone(self):
+        for screen, has_draft in (("› Ask Codex\nLater output", False),
+                                  ("› Ask Codex about this draft", False), ("› Ask Codex", True)):
+            with self.subTest(screen=screen, draft=has_draft):
+                ctx, keys = self._frame_ctx([
+                    (None, ""), (None, "› Ask Codex"), (None, CODEX_SUBDIRECTORY_TRUST), (None, screen),
+                ])
+                raw = ctx.hc.get_raw
+                with mock.patch.object(ctx.hc, "get_raw", side_effect=lambda *a, **kw: {
+                    **raw(*a, **kw), "has_draft": has_draft,
+                }), mock.patch.object(ctx.hc, "send", return_value={"started": None}) as send:
+                    self.assertFalse(Workers(ctx).send_when_ready(
+                        "t9", "brief", tries=8, kind="codex", strict=True, trust=self.tree,
+                    ))
+                self.assertEqual(keys, [["enter"]])
+                self.assertEqual(send.call_count, 1)
+
+    def test_remote_dispatch_with_a_different_home_handles_trust_and_confirms_the_turn(self):
+        term = "dev/t9"
+        tree = "/home/dev/.herdr/worktrees/pmlib/dev-topic"
+        for customized_root, incoming_dialog, second_receipt in (
+            (False, True, True), (True, True, None), (False, False, None),
+        ):
+            with self.subTest(custom=customized_root, dialog=incoming_dialog, receipt=second_receipt):
+                cwd = "/srv/managed/pmlib/dev-topic" if customized_root else tree
+                frames = [(None, ""), (None, "› Ask Codex")]
+                if incoming_dialog:
+                    dialog = CODEX_SUBDIRECTORY_TRUST.replace(
+                        "/home/dev/.herdr/worktrees/pmlib/sync-pmlib-9fd092e", cwd,
+                    )
+                    frames += [(None, dialog), (None, "› Ask Codex")]
+                ctx, keys = self._frame_ctx(frames)
+                task_id = "remote-topic"
+                path = ctx.home.task(task_id)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"id": task_id, "status": "in_progress", "pane": f"hc:{term}"}))
+                record_remote_worker(ctx, task_id, machine="dev", terminal="t9", epoch=1, pm_command="pm.py",
+                                     prep=RemotePrep(worktree=cwd, state_dir="/home/dev/state", base_sha="base",
+                                                     repo="/home/dev/project/repos/pmlib"))
+                replies = [{"started": None}] + ([{"started": second_receipt}] if incoming_dialog else [])
+                with mock.patch.object(ctx.hc, "machines", create=True,
+                                       return_value=[{"name": "dev", "state": "connected"}]), mock.patch.object(
+                        ctx.hc, "send", side_effect=replies) as send:
+                    self.assertEqual(Workers(ctx).deliver_ready_for_task(
+                        term, "brief", kind="codex", trust=cwd, strict=True, task_id=task_id,
+                    ), second_receipt is True)
+                self.assertEqual(keys, [["enter"]] if incoming_dialog else [])
+                self.assertEqual(send.call_count, len(replies))
+
+    def test_remote_worktree_trust_is_bound_to_the_current_dispatch(self):
+        tree = "/home/dev/.herdr/worktrees/pmlib/dev-topic"
+        term = "dev/t9"
+        ctx, keys = self._frame_ctx([(None, CODEX_SUBDIRECTORY_TRUST)])
+        task_id = "remote-boundary"
+        path = ctx.home.task(task_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {"id": task_id, "status": "in_progress", "pane": f"hc:{term}",
+                  "remote": {"machine": "dev", "terminal": "t9", "worktree": tree}}
+        path.write_text(json.dumps(record))
+        self.assertTrue(is_trusted_dir(ctx, tree, term=term, task_id=task_id))
+        for worker, cwd in ((term, self.tree), (term, tree + "/subdir"), ("other/t9", tree),
+                            ("dev/t10", tree), (term, tree + "/../dev-topic")):
+            with self.subTest(worker=worker, cwd=cwd):
+                self.assertFalse(is_trusted_dir(ctx, cwd, term=worker, task_id=task_id))
+        self.assertFalse(is_trusted_dir(ctx, self.tree, term=term))  # Coordinator HOME is irrelevant.
+        record["pane"] = "hc:dev/t10"
+        path.write_text(json.dumps(record))
+        self.assertFalse(Workers(ctx).deliver_ready_for_task(
+            term, "brief", task_id=task_id, trust=tree, kind="codex", strict=True,
+        ))
+        self.assertEqual(keys, [])
+        self.assertEqual(json.loads(path.read_text()), record)
+
+    def test_explicit_codex_start_receipt_before_first_status(self):
+        ctx, seen = self._frame_ctx([(None, "› Ask Codex")])
+        self.assertTrue(Workers(ctx).send_when_ready(
+            "t9", "brief", tries=1, kind="codex", strict=True, trust=self.tree,
+        ))
+        self.assertEqual(seen, ["sent"])
+
+    def test_unconfirmed_codex_send_does_not_report_success_or_duplicate(self):
+        ctx, _ = self._frame_ctx([(None, "› Ask Codex")])
+        with mock.patch.object(ctx.hc, "send", return_value={"started": None, "status": None}) as send:
+            self.assertFalse(Workers(ctx).send_when_ready(
+                "t9", "brief", tries=4, kind="codex", strict=True, trust=self.tree,
+            ))
+        self.assertEqual(send.call_count, 1)
+
+    def test_hook_review_with_idle_status_does_not_receive_the_brief(self):
+        ctx, seen = self._frame_ctx([(self.idle, CODEX_HOOK_REVIEW)])
+        self.assertFalse(Workers(ctx).send_when_ready(
+            "t9", "brief", tries=3, kind="codex", strict=True, trust=self.tree,
+        ))
+        self.assertEqual(seen, [])
+
     def test_other_dialogs_and_other_folders_are_left_alone(self):
         ctx1, seen1 = self._frame_ctx([(None, OTHER_DIALOG)])
         self.assertFalse(Workers(ctx1).send_when_ready("t9", "brief", tries=30, pause=2, strict=True, trust=self.tree))
@@ -599,6 +801,38 @@ class SendBrief(unittest.TestCase):
         Path(other_tree).mkdir()
         self.assertFalse(Workers(ctx2).send_when_ready("t9", "brief", tries=30, pause=2, strict=True, trust=other_tree))
         self.assertEqual(seen1 + seen2, [])
+
+    def test_unverified_hooks_leave_the_worker_blocked_and_keep_the_native_menu(self):
+        repo = init_empty_repo(self.root / "repo-hooks")
+        ctx, seen = self._frame_ctx([(self.idle, CODEX_HOOK_REVIEW)],
+                                    git=GitRepo(worktree_base=self.root / "worktrees"))
+        args = argparse.Namespace(repo=str(repo), branch="dev/hooks", base="main", name="hooks",
+                                  kind="codex", model="", effort="", title="hooks", label="hooks")
+        ctx.agents.resolve_worker(args).apply_to(args)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+            dispatch_cmd.dispatch_hc(args, str(repo), "brief", ctx=ctx)
+        task_id = output.getvalue().split()[0]
+        task = ctx.store.task(task_id)
+        self.assertLessEqual(task["worker"]["started_at"], ctx.clock.time())
+        self.assertEqual(task["worker"]["prompt_sha256"], hashlib.sha256(b"brief").hexdigest())
+        self.assertEqual(task["status"], "blocked")
+        self.assertIn("Review hooks", task["log"][-1]["text"])
+        self.assertEqual(seen, [])
+
+    def test_async_hook_review_blocks_only_the_current_terminal(self):
+        ctx, seen = self._frame_ctx([(self.idle, CODEX_HOOK_REVIEW)])
+        svc = Workers(ctx)
+        for owner, expected in (("t9", "blocked"), ("replacement", "in_progress")):
+            task_id = f"review-{owner}"
+            path = ctx.home.task(task_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"id": task_id, "status": "in_progress", "pane": f"hc:{owner}"}))
+            self.assertFalse(svc.deliver_ready_for_task(
+                "t9", "brief", task_id=task_id, kind="codex", trust=self.tree, strict=True,
+            ))
+            self.assertEqual(ctx.store.task(task_id)["status"], expected)
+        self.assertEqual(seen, [])
 
     def test_dispatch_that_could_not_send_logs_the_screen_and_prints_the_resend(self):
         repo = init_empty_repo(self.root / "repo-nosend")
@@ -620,7 +854,9 @@ class SendBrief(unittest.TestCase):
         task_id = out.getvalue().split()[0]
         self.assertIn("New MCP server found", str(stop.exception.code))
         from pmlib import osutil as _osutil
-        self.assertIn(f"hc send t9 {_osutil.file_text(ctx.home.root / 'sent' / f'{task_id}.md')}", str(stop.exception.code))
+        resend = str(stop.exception.code).rsplit("by hand: ", 1)[-1]
+        self.assertEqual(resend, f"hc send t9 {_osutil.file_text(ctx.home.sent(task_id))}")
+        self.assertIsNone(shell_reason(resend, sent_dir=ctx.home.sent_dir))
         self.assertIn("New MCP server found", Ledger(ctx).load(task_id)["log"][-1]["text"])
 
 
@@ -1144,7 +1380,15 @@ class Profiles(unittest.TestCase):
         ledger = Ledger(ctx)
         task_id = dispatch(profile="standard").split()[0]
         task = ledger.load(task_id).raw
+        # The brief went out with a memory section: the escalation quotes it and must not add a second one.
+        # (A personal one: a project memory folder would change the worker's argv with native memory settings.)
+        mem_dir = ctx.home.memory_dir(None)
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        (mem_dir / "one-line-rule.md").write_text(
+            "---\nname: one-line-rule\ndescription: write one line only\nmetadata:\n  type: feedback\n---\n\nBody\n")
+        Workers(ctx).keep_sent(task_id, "Write one line.")
         first = (ctx.home.root / "sent" / f"{task_id}.md").read_text()
+        self.assertEqual(first.count("## 记忆"), 1)
         ledger.save({
             "id": f"{task_id}-review", "title": "审查：做一件事", "project": task["project"], "repo": task["repo"],
             "status": "done", "owner": "pm", "base": "main", "review_of": task_id, "created": ctx.clock.now(),
@@ -1188,8 +1432,37 @@ class Profiles(unittest.TestCase):
         ):
             self.assertIn(part, sent)
         self.assertEqual(sent.count(f"update {task_id} --status review"), 1)  # the report section, once
+        self.assertEqual(sent.count("## 记忆"), 1)  # and the memory section, once
         self.assertEqual((ctx.home.root / "sent" / f"{task_id}.escalated.md").read_text(), sent)
         self.assertEqual((ctx.home.root / "sent" / f"{task_id}.md").read_text(), first)  # what reattach sends: the first
+
+    def test_codex_escalation_uses_terminal_start_even_when_delivery_is_slow(self):
+        self.config(profiles={"profile-a": {"kind": "codex"}})
+        dispatch, _, _, ctx, _ = self.dispatching()
+        tid = dispatch(profile="standard").split()[0]
+        ctx.clock.advance(1800)
+        launched = ctx.clock.time()
+
+        def delayed_send(ctx, term, text, **kwargs):
+            task = Ledger(ctx).load(tid)
+            path = ctx.codex_sessions / "rollout-session-a.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rows = [
+                {"type": "session_meta", "timestamp": launched, "payload": {"id": "session-a", "cwd": task["worktree"]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": text}},
+            ]
+            path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+            os.utime(path, (launched, launched))
+            ctx.clock.advance(6)
+            return True
+
+        with mock.patch.object(workers_escalate, "send_when_ready_for", side_effect=delayed_send):
+            self.assertNotIn("exit:", self.escalate(ctx, tid, profile="profile-a"))
+        task = Ledger(ctx).load(tid).raw
+        session = workers_sessions.find_session_for(ctx, task)
+        self.assertIsNotNone(session)
+        self.assertEqual(session["id"], "session-a")
+        self.assertEqual(task["session_since"], launched)
 
     def test_dispatch_hands_the_brief_over_and_the_round_counts_from_then(self):
         saved = []
@@ -2248,11 +2521,20 @@ class ThinDispatchAskTests(unittest.TestCase):
             assert saved is not None
             self.assertEqual((saved["project_slug"], saved["folder_alias"], saved["repo"]),
                              ("two-git", "frontend", str(repo_b.resolve())))
+            ready_args, = [job["args"] for job in ctx.procs.spawned if job["args"][0] == "_deliver-ready"]
+            trust = ready_args[ready_args.index("--trust") + 1]
+            self.assertEqual(trust, saved["worktree"])
+            managed_git = GitRepo(worktree_base=ctx.git.worktree_base)
+            self.assertEqual(Path(trust), managed_git.worktree_home(repo_b) / "feat-ui")
+            with mock.patch.object(ctx, "git", managed_git):
+                self.assertTrue(is_trusted_dir(ctx, trust))
+                self.assertTrue(is_trusted_dir(ctx, managed_git.worktree_home(repo_a) / "feat-api"))
+                self.assertFalse(is_trusted_dir(ctx, repo_b))
             sent_text = ctx.home.sent(res_b.task_id).read_text(encoding="utf-8")
             self.assertIn("backend", sent_text)
             self.assertIn("specs", sent_text)
 
-            # 5) 0-folder project `--here` runs in `projects/<slug>/` without requiring a repo folder.
+            # 5) A folderless dry run previews the task workspace without allocating it.
             ctx.home.registration("empty-proj").write_text(json.dumps({
                 "name": "pm-empty-proj", "slug": "empty-proj", "project": "Empty",
                 "folders": [], "repo": "",
@@ -2267,7 +2549,8 @@ class ThinDispatchAskTests(unittest.TestCase):
             ).dry_run_plan
             assert plan0 is not None
             self.assertEqual(plan0["project_slug"], "empty-proj")
-            self.assertEqual(Path(plan0["cwd"]), ctx.home.project("empty-proj").root)
+            self.assertEqual(Path(plan0["cwd"]).parent, ctx.home.root.resolve() / "scratchpads")
+            self.assertFalse(Path(plan0["cwd"]).exists())
 
             # 6) `verify.<alias>` takes precedence over `verify`.
             pdir = ctx.home.project("two-git").root
@@ -2286,3 +2569,125 @@ class ThinDispatchAskTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _agy_menu_at_width(directory: str, width: int, *, cursor_on_yes: bool = True, status: str = "") -> str:
+    """Agy 1.5.24+'s workspace trust menu as a pane `width` columns wide shows it (hc read rows)."""
+    path_rows = [directory[i:i + width] for i in range(0, len(directory), width)]
+    words, rows, row = "Antigravity CLI requires permission to read, edit, and execute files here.".split(), [], ""
+    for word in words:
+        if row and len(row) + 1 + len(word) > width:
+            rows.append(row)
+            row = word
+        else:
+            row = f"{row} {word}" if row else word
+    rows.append(row)
+    yes, no = ("> ", "  ") if cursor_on_yes else ("  ", "> ")
+    return "\n".join(["Accessing workspace:", *path_rows, "Do you trust the contents of this project?", *rows,
+                      f"{yes}Yes, I trust this folder", f"{no}No, exit", "  ↑/↓ Navigate · enter Confirm",
+                      status.rjust(width) if status else ""])
+
+
+class AgyManagedWorktreeTrust(unittest.TestCase):
+    """dispatch confirms Agy's own trust menu for the worktree it just made (one repository or a --folder one),
+    even wrapped in a narrow pane and seen half-drawn first, and holds every other menu for a person."""
+
+    branch = "fix/agy-auto-trust-for-a-long-branch-name"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="pm-agy-trust-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo_a = init_empty_repo(self.root / "repos" / "repo-a")
+        self.repo_b = init_empty_repo(self.root / "repos" / "repo-b")
+        self.trees = self.root / "worktrees"
+
+    def _dispatch(self, frames_for, **given):
+        """frames_for(cwd) -> frames shown until a key is pressed; after Enter the worker is an idle Agy."""
+        test = self
+
+        class _AgyHc(_ScriptedDispatchHc):
+            looks = 0
+            pressed: list = []
+
+            def _dispatch_raw(self, *args):
+                if args[0] == "read" and not self.pressed:
+                    frames = frames_for(test.cwd)
+                    _AgyHc.looks += 1
+                    return {"text": frames[min(_AgyHc.looks - 1, len(frames) - 1)]}
+                if args[0] == "read":
+                    return {"text": "> "}
+                return super()._dispatch_raw(*args)
+
+            def run(self, argv, *, cwd="", **kw):
+                test.cwd = str(cwd)
+                return super().run(argv, cwd=cwd, **kw)
+
+            def keys(self, term, *keys, errors=False):
+                self.pressed.append(list(keys))
+                return {"ok": True}
+
+        hc = _AgyHc(clock=FakeClock())
+        hc.pressed = []
+        git = GitRepo(worktree_base=self.trees, worktree_home_fn=lambda r: self.trees / Path(r).name)
+        ctx = make_ctx(self.root / "ledger", pane="hc:t48", hc=hc, tui=FakeTui(server_ok=False), git=git,
+                       clock=FakeClock(), out=StdOutput())
+        ctx.agents.outside_reads = lambda *a, **kw: []
+        ctx.home.registrations.mkdir(parents=True, exist_ok=True)
+        ctx.home.project("project-a").root.mkdir(parents=True, exist_ok=True)
+        ctx.home.registration("project-a").write_text(json.dumps({
+            "name": "pm-project-a", "slug": "project-a", "project": "project-a", "repo": str(self.repo_a),
+            "folders": [{"path": str(self.repo_a), "alias": "repo-a", "git": True},
+                        {"path": str(self.repo_b), "alias": "repo-b", "git": True}],
+        }), encoding="utf-8")
+        brief = self.root / "brief.md"
+        brief.write_text("Write one line.")
+        a = argparse.Namespace(**{
+            "repo": "project-a", "brief": str(brief), "branch": self.branch, "base": None, "prep": None,
+            "name": "w", "title": "agy trust", "label": "p", "kind": "agy", "model": None, "effort": None,
+            "profile": None, "advisor": None, "confirmed": False, **given,
+        })
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                dispatch_cmd.cmd_dispatch(a, ctx=ctx)
+            except SystemExit as stop:
+                out.write(f"\nexit: {stop.code}")
+        sent = [c for c in hc.raw_calls if c[0] == "send"]
+        task = next(iter(Ledger(ctx).all_tasks()))
+        return out.getvalue(), hc.pressed, sent, task
+
+    def test_new_worktree_in_either_folder_is_confirmed_through_wrapping_and_a_half_drawn_frame(self):
+        for folder, width in (("repo-a", 120), ("repo-b", 60), ("repo-b", 44)):
+            with self.subTest(folder=folder, width=width):
+                self.setUp()
+
+                def frames(cwd, width=width):
+                    full = _agy_menu_at_width(cwd, width, status="Gemini 4 Neon · medium")
+                    return ["Accessing workspace:\n" + cwd[:width], full, full]
+
+                out, pressed, sent, task = self._dispatch(frames, folder=folder)
+                expected = self.trees / folder / self.branch.replace("/", "-")
+                self.assertEqual(task["worktree"], str(expected), out)
+                self.assertEqual(pressed, [["enter"]], out)
+                self.assertEqual(len(sent), 1, out)
+                self.assertEqual(task["status"], "in_progress", out)
+
+    def test_in_place_other_folder_no_cursor_and_permission_menus_are_held(self):
+        own = lambda folder: str(self.trees / folder / self.branch.replace("/", "-"))  # noqa: E731
+        cases = (
+            ("--here in a linked folder", {"folder": "repo-b", "here": True}, lambda cwd: _agy_menu_at_width(cwd, 60)),
+            ("the other folder's worktree", {"folder": "repo-b"}, lambda cwd: _agy_menu_at_width(own("repo-a"), 60)),
+            ("cursor moved to No", {"folder": "repo-b"}, lambda cwd: _agy_menu_at_width(cwd, 60, cursor_on_yes=False)),
+            ("a permission menu", {"folder": "repo-b"},
+             lambda cwd: _agy_menu_at_width(cwd, 60).replace("> Yes, I trust this folder", "> Allow this command")),
+            ("never finishes drawing", {"folder": "repo-b"}, lambda cwd: "Accessing workspace:\n" + cwd[:60]),
+        )
+        for name, given, screen in cases:
+            with self.subTest(name):
+                self.setUp()
+                out, pressed, sent, task = self._dispatch(lambda cwd: [screen(cwd)], **given)
+                self.assertEqual(pressed, [], out)
+                self.assertEqual(sent, [], out)
+                self.assertEqual(task["status"], "blocked", out)
+                self.assertIn("Agy", out)

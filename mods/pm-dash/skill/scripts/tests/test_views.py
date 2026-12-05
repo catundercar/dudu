@@ -377,7 +377,7 @@ class ProjectView(ViewCase):
     def test_a_question_of_its_own_is_a_blocked_entry_with_quick_answers(self):
         repo = self.project_root(self.folder())
         blank = {f: None for f in ("owner", "workspace", "pane", "agent", "branch", "worktree", "base", "brief", "slug")}
-        args = type("A", (), {**blank, "title": "推到 GitHub 并装到 MBP", "repo": repo, "status": "blocked",
+        args = type("A", (), {**blank, "title": "推到 GitHub 并装到远端机", "repo": repo, "status": "blocked",
                               "note": "这一轮的改动还没推，现在做吗？", "option": ["推并装", " 先不 "]})
         task_id = quiet(ledger_cmd.cmd_new, args, ctx=self.ctx)
         self.assertEqual(load(self.ctx, task_id)["options"], ["推并装", "先不"])
@@ -745,6 +745,29 @@ class StoreAndProjectTests(LedgerCase):
         for bad in (lambda: projects.thread_log("dudu-fix", before=-1), lambda: projects.thread_log("dudu-fix", limit=0)):
             with self.assertRaises(ValueError):
                 bad()
+
+    def test_thread_log_resolves_retired_and_cross_repo_depends_on(self):
+        self.write_task("dudu-ios", number=399, title="iOS 动效", status="merged",
+                        repo="/tmp/dudu-app", retired="2026-11-28 23:08")
+        self.write_task("dudu-ios-2", number=402, title="iOS 附件修复", status="done",
+                        repo="/tmp/dudu-app", retired="2026-11-28 23:10")
+        self.write_task("dudu-deploy", number=403, title="构建并安装 iOS", status="done",
+                        repo="/tmp/dudu-app", retired="2026-11-28 23:13",
+                        depends_on=["dudu-ios", "dudu-ios-2", "ghost-dep"],
+                        log=[{"at": "2026-11-28 23:13", "by": "hc:t1", "text": "status=done"}])
+
+        projects = readmodel.Projects(self.store)
+        page = projects.thread_log("dudu-deploy", limit=60)
+        self.assertIn("deps", page)
+        by_id = {d["id"]: d for d in page["deps"]}
+        self.assertEqual(by_id["dudu-ios"]["state"], "met")
+        self.assertEqual(by_id["dudu-ios"]["status"], "merged")
+        self.assertEqual(by_id["dudu-ios"]["number"], 399)
+        self.assertEqual(by_id["dudu-ios"]["title"], "iOS 动效")
+        self.assertEqual(by_id["dudu-ios-2"]["state"], "met")
+        self.assertEqual(by_id["dudu-ios-2"]["status"], "done")
+        self.assertEqual(by_id["dudu-ios-2"]["number"], 402)
+        self.assertEqual(by_id["ghost-dep"]["state"], "missing")
 
     def test_cli_project_events_and_log_and_missing_pm_store_error(self):
         self.write_reg("demo", project="Demo")
@@ -2097,7 +2120,7 @@ class LibraryAndMemoryTests(unittest.TestCase):
         self.assertEqual(set(research), {"docs/research/alpha.md", "docs/research/beta.md"})
         self.assertNotIn("published", research["docs/research/alpha.md"])
 
-    def test_repo_files_and_preview_allow_only_git_tracked_files(self):
+    def test_repo_files_and_preview_allow_tracked_and_unignored_untracked_files(self):
         self.put(self.repo, "README.md", "# Demo Repo\n")
         self.put(self.repo, "src/app.py", "print('hello')\n")
         self.put(self.repo, ".gitignore", "ignored.log\n.env\n.claude/settings.local.json\n")
@@ -2105,6 +2128,7 @@ class LibraryAndMemoryTests(unittest.TestCase):
         self.put(self.repo, ".env", "API_KEY=secret-value\n")
         self.put(self.repo, ".claude/settings.local.json", '{"permissions":{"allow":["Bash(*)"]}}\n')
         self.put(self.repo, "untracked.md", "# Untracked\n")
+        self.put(self.repo, "docs/design/shared-domain-and-ui-system.md", "# Shared Domain\n")
         self.put(self.repo, "docs/中文 note.md", "# 中文笔记\n")
         self.put(self.repo, "bin.dat", b"\x00\x01\x02\x03")
         outside = Path(self.tmp.name) / "outside.txt"
@@ -2127,10 +2151,11 @@ class LibraryAndMemoryTests(unittest.TestCase):
         self.assertIn("src/app.py", got["files"])
         self.assertIn(".gitignore", got["files"])
         self.assertIn("docs/中文 note.md", got["files"])
+        self.assertIn("untracked.md", got["files"])
+        self.assertIn("docs/design/shared-domain-and-ui-system.md", got["files"])
         self.assertNotIn("ignored.log", got["files"])
         self.assertNotIn(".env", got["files"])
         self.assertNotIn(".claude/settings.local.json", got["files"])
-        self.assertNotIn("untracked.md", got["files"])
         self.assertFalse(any(p == ".git" or p.startswith(".git/") or "/.git/" in p for p in got["files"]))
 
         limited = self.pm("files", "proj", "--limit", "2")
@@ -2140,12 +2165,16 @@ class LibraryAndMemoryTests(unittest.TestCase):
         self.assertIn("hello", self.pm("file", "proj", "--root", "repo", "--", "src/app.py")["text"])
         self.assertIn(".env", self.pm("file", "proj", "--root", "repo", "--", ".gitignore")["text"])
         self.assertIn("中文笔记", self.pm("file", "proj", "--root", "repo", "--", "docs/中文 note.md")["text"])
+        self.assertIn("# Untracked", self.pm("file", "proj", "--root", "repo", "--", "untracked.md")["text"])
+        self.assertIn(
+            "# Shared Domain",
+            self.pm("file", "proj", "--root", "repo", "--", "docs/design/shared-domain-and-ui-system.md")["text"],
+        )
 
         for bad in (
             ["file", "proj", "--root", "repo", "--", ".env"],
             ["file", "proj", "--root", "repo", "--", ".claude/settings.local.json"],
             ["file", "proj", "--root", "repo", "--", "ignored.log"],
-            ["file", "proj", "--root", "repo", "--", "untracked.md"],
             ["file", "proj", "--root", "repo", "--", "*.py"],
             ["file", "proj", "--root", "repo", "--", "src"],
             ["file", "proj", "--root", "repo", "--", ".git/HEAD"],
@@ -2178,6 +2207,55 @@ class LibraryAndMemoryTests(unittest.TestCase):
         self.assertIn("export default 1", self.pm("file", "proj", "--root", "repo", "--", "keep/hello.js")["text"])
         self.assertNotEqual(self.pm("file", "proj", "--root", "repo", "--", ".env", ok=False).returncode, 0)
         self.assertNotEqual(self.pm("file", "proj", "--root", "repo", "--", "node_modules/pkg/index.js", ok=False).returncode, 0)
+
+    def test_repo_preview_chinese_untracked_in_nested_git_subdir_and_nongit_dir(self):
+        # Mirror dev/pm-issues: parent directory is a git repo, project folder is a non-.git subdir containing untracked Chinese docs.
+        parent = Path(self.tmp.name) / "parent-git"
+        subdir = parent / "issues"
+        subdir.mkdir(parents=True)
+        self.put(parent, ".gitignore", "*.log\n")
+        self._init_git(parent)
+        # Keep Chinese docs untracked inside the nested subdir (matching dev/pm-issues)
+        self.put(subdir, "案例A/1128负载高/问题报告.md", "# 案例A master 负载升高\n")
+        self.put(subdir, "案例A/1128 负载高/附 件.md", "# 含空格中文附件\n")
+        self.put(subdir, "案例A/1128负载高/debug.log", "ignored log\n")
+
+        # Register project pointing at the nested subdir
+        reg_path = self.root / "pms" / "issues.json"
+        reg_path.parent.mkdir(parents=True, exist_ok=True)
+        reg_path.write_text(json.dumps({
+            "name": "pm-issues",
+            "project": "issues",
+            "repo": str(subdir),
+            "folders": [{"alias": "issues", "path": str(subdir)}],
+        }), encoding="utf-8")
+
+        got_files = self.pm("files", "issues")
+        self.assertIn("案例A/1128负载高/问题报告.md", got_files["files"])
+        self.assertIn("案例A/1128 负载高/附 件.md", got_files["files"])
+        self.assertNotIn("案例A/1128负载高/debug.log", got_files["files"])
+
+        doc = self.pm("file", "issues", "--root", "repo", "--", "案例A/1128负载高/问题报告.md")
+        self.assertIn("案例A master 负载升高", doc["text"])
+        spaced = self.pm("file", "issues", "--root", "repo", "--", "案例A/1128 负载高/附 件.md")
+        self.assertIn("含空格中文附件", spaced["text"])
+        self.assertNotEqual(self.pm("file", "issues", "--root", "repo", "--", "案例A/1128负载高/debug.log", ok=False).returncode, 0)
+        self.assertNotEqual(self.pm("file", "issues", "--root", "repo", "--", "../.gitignore", ok=False).returncode, 0)
+
+        # Also verify a completely non-git plain directory with Chinese + spaces
+        plain = Path(self.tmp.name) / "plain-issues"
+        plain.mkdir(parents=True)
+        self.put(plain, "案例A/1128负载高/问题报告.md", "# 非 Git 目录报告\n")
+        self.put(plain, ".secret.md", "hidden\n")
+        (self.root / "pms" / "plain.json").write_text(json.dumps({
+            "name": "pm-plain",
+            "project": "plain",
+            "repo": str(plain),
+            "folders": [{"alias": "plain", "path": str(plain)}],
+        }), encoding="utf-8")
+        plain_doc = self.pm("file", "plain", "--root", "repo", "--", "案例A/1128负载高/问题报告.md")
+        self.assertIn("非 Git 目录报告", plain_doc["text"])
+        self.assertNotEqual(self.pm("file", "plain", "--root", "repo", "--", ".secret.md", ok=False).returncode, 0)
 
     def _init_git(self, repo: Path) -> None:
         for cmd in (["git", "-C", str(repo), "init"],
@@ -2275,6 +2353,29 @@ class LibraryAndMemoryTests(unittest.TestCase):
         self.assertIn("print('v2')", self.pm("file", "app-multi", "--root", "repo", "--", "v2-api/main.py")["text"])
         self.assertIn("Architecture Notes", self.pm("file", "app-multi", "--root", "repo", "--", "design-notes/arch.md")["text"])
 
+        # Untracked non-ignored files in multi-folder git repos are indexed & readable; gitignored secrets are rejected.
+        self.put(api_v1, ".gitignore", ".env\n")
+        self.put(api_v1, ".env", "SECRET=1\n")
+        self.put(api_v1, "docs/design/shared-domain-and-ui-system.md", "# Shared Domain\n")
+        self.put(api_v2, "draft.md", "# V2 Draft\n")
+        multi_files_2 = self.pm("files", "app-multi")["files"]
+        self.assertIn("api/docs/design/shared-domain-and-ui-system.md", multi_files_2)
+        self.assertIn("v2-api/draft.md", multi_files_2)
+        self.assertNotIn("api/.env", multi_files_2)
+        self.assertIn(
+            "# Shared Domain",
+            self.pm("file", "app-multi", "--root", "repo", "--", "api/docs/design/shared-domain-and-ui-system.md")["text"],
+        )
+        self.assertIn("# V2 Draft", self.pm("file", "app-multi", "--root", "repo", "--", "v2-api/draft.md")["text"])
+        for bad_multi in (
+            ["file", "app-multi", "--root", "repo", "--", "api/.env"],
+            ["file", "app-multi", "--root", "repo", "--", "docs/design/shared-domain-and-ui-system.md"],
+            ["file", "app-multi", "--root", "repo", "--", "unknown/app.py"],
+            ["file", "app-multi", "--root", "repo", "--", "api/../v2-api/main.py"],
+            ["file", "app-multi", "--root", "repo", "--", "api/.git/HEAD"],
+        ):
+            self.assertNotEqual(self.pm(*bad_multi, ok=False).returncode, 0, bad_multi)
+
         # Rename alias and verify updated namespace.
         renamed = self.pm("folders", "rename-alias", "app-multi", "api", "core-api")
         self.assertEqual([f["alias"] for f in renamed["folders"]], ["core-api", "v2-api", "design-notes"])
@@ -2347,6 +2448,72 @@ class DashTurnWireEventsTests(unittest.TestCase):
             self.assertFalse(any("2026-11-20" in e.get("at", "") for e in alpha_wires))
             beta_wires = [e for e in st["events"] if e.get("pm") == "pm-beta" and e.get("kind") in ("prompt", "reply")]
             self.assertEqual([(e["kind"], e["at"]) for e in beta_wires], [("reply", "2026-11-26 21:59")])
+
+    def test_state_exposes_global_advisor_profiles_and_per_pm_effective_advisor(self):
+        from pmlib.views.state import dash_state
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_a, repo_b, repo_c = root / "alpha", root / "beta", root / "gamma"
+            for r in (repo_a, repo_b, repo_c):
+                r.mkdir()
+
+            cfg = {
+                "lang": "en",
+                "advisor": {"profile": "fable-adv", "max_calls": 3},
+                "profiles": {
+                    "fable-adv": {"kind": "claude", "model": "fable", "effort": "high"},
+                    "neon": {"kind": "agy", "model": "gemini-4-neon", "effort": "high"},
+                },
+            }
+            ctx = make_ctx(root / "ledger", config=cfg)
+            ctx.home.registrations.mkdir(parents=True, exist_ok=True)
+            ctx.home.registration("alpha").write_text(json.dumps({
+                "name": "pm-alpha", "slug": "alpha", "project": "alpha", "repo": str(repo_a),
+                "advisor": {"profile": "neon", "max_calls": 5},
+            }), encoding="utf-8")
+            ctx.home.registration("beta").write_text(json.dumps({
+                "name": "pm-beta", "slug": "beta", "project": "beta", "repo": str(repo_b),
+            }), encoding="utf-8")
+            ctx.home.registration("gamma").write_text(json.dumps({
+                "name": "pm-gamma", "slug": "gamma", "project": "gamma", "repo": str(repo_c),
+                "advisor": {"profile": ""},
+            }), encoding="utf-8")
+
+            st = dash_state(ctx)
+            self.assertEqual(st["advisor"], {"profile": "fable-adv", "max_calls": 3})
+            by_prof = {p["name"]: p for p in st["profiles"]}
+            self.assertEqual(
+                by_prof["neon"],
+                {"name": "neon", "kind": "agy", "model": "gemini-4-neon", "effort": "high"},
+            )
+            self.assertIn("deep", by_prof)
+            self.assertIn("fable-adv", by_prof)
+
+            by_pm = {p["name"]: p for p in st["pms"]}
+            self.assertEqual(
+                by_pm["pm-alpha"]["advisor"],
+                {"profile": "neon", "max_calls": 5, "source": "project", "override": {"profile": "neon", "max_calls": 5}},
+            )
+            self.assertEqual(
+                by_pm["pm-beta"]["advisor"],
+                {"profile": "fable-adv", "max_calls": 3, "source": "global", "override": None},
+            )
+            self.assertEqual(
+                by_pm["pm-gamma"]["advisor"],
+                {"profile": "", "max_calls": 3, "source": "none", "override": {"profile": "", "max_calls": None}},
+            )
+
+            # Without global advisor and with fable=false: source="none" for unoverridden PM and deep is omitted.
+            ctx.config.path().write_text(json.dumps({"lang": "en", "fable": False}), encoding="utf-8")
+            st2 = dash_state(ctx)
+            self.assertEqual(st2["advisor"], {"profile": "", "max_calls": 2})
+            self.assertNotIn("deep", [p["name"] for p in st2["profiles"]])
+            by_pm2 = {p["name"]: p for p in st2["pms"]}
+            self.assertEqual(
+                by_pm2["pm-beta"]["advisor"],
+                {"profile": "", "max_calls": 2, "source": "none", "override": None},
+            )
 
 
 if __name__ == "__main__":

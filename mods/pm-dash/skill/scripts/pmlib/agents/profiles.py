@@ -183,6 +183,22 @@ def profiles(cfg: Mapping[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     return {**builtin_profiles(cfg_map), **{k: v for k, v in mine.items() if isinstance(v, dict)}}
 
 
+def profile_summaries(cfg: Mapping[str, Any] | None = None) -> list[dict[str, str]]:
+    """Compact summary list of available profiles (`[{name, kind, model, effort}]`) for state and config views."""
+    table = profiles(cfg)
+    out: list[dict[str, str]] = []
+    for name, raw in table.items():
+        if not isinstance(raw, Mapping):
+            continue
+        out.append({
+            "name": str(name),
+            "kind": str(raw.get("kind") or "claude"),
+            "model": str(raw.get("model") or ""),
+            "effort": str(raw.get("effort") or ""),
+        })
+    return out
+
+
 def review_models(cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
     cfg_map = config_mod.config() if cfg is None else cfg
     table = REVIEW_MODELS if fable_on(cfg_map) else {

@@ -7,8 +7,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 
+from ..project import task_diff
+from ..agents.foreground import POLICY, READ_ONLY, TURN_SECONDS, selected_policy, set_policy
+from ..project.operations import (PROJECT_CONCURRENCY, QUEUE_LIMIT, Operations, allowed_target, claims_paused,
+                                  set_claims_paused, submitted_intent)
+from ..messaging.principal import resolve_local_principal
 from ..context import Context
 from ..errors import IdentityError, NotFound, Refused
 from ..events.deliver import Delivery
@@ -397,7 +403,8 @@ def cmd_project(a, ctx=None):
     ctx = Context.from_env() if ctx is None else ctx
     if a.project_cmd == "session":
         return views_project.cmd_project_session(a, ctx=ctx)
-    projects = Projects(ctx.store)
+    v1 = getattr(a, "format", None) == "task-diff-v1"
+    projects = Projects(ctx.store, sessions=ctx.agents.sessions_reader()) if v1 else Projects(ctx.store)
     reg = ProjectRegistry(ctx)
     ledger = Ledger(ctx)
     try:
@@ -436,6 +443,46 @@ def cmd_project(a, ctx=None):
                     out["turn"] = turn_view["turn"]
                     out["turn2"] = turn_view["turn2"]
                     out["supervised"] = turn_view["supervised"]
+        elif a.project_cmd in ("operation-claims", "foreground-policy"):
+            if a.mode != "status":
+                if ctx.pane or ctx.hc_terminal or resolve_local_principal(ctx).role != "user":
+                    raise Refused("scope_denied")
+                if a.project_cmd == "foreground-policy":
+                    set_policy(ctx.home, a.mode)
+                else:
+                    set_claims_paused(ctx.home, a.mode == "pause")
+            out = {"operation_claims": "paused" if claims_paused(ctx.home) else "enabled",
+                   "launch_policy": selected_policy(ctx.home), "turn_seconds": TURN_SECONDS,
+                   "project_concurrency": PROJECT_CONCURRENCY, "queue_limit": QUEUE_LIMIT}
+        elif a.project_cmd == "submit":
+            slug = reg.resolve_project_slug(a.slug)
+            if ctx.pane or ctx.hc_terminal or resolve_local_principal(ctx, slug).role != "user":
+                raise Refused("scope_denied")
+            received_ms = int(ctx.clock.time() * 1000)
+            intent = submitted_intent(json.loads(a.intent), a.msg_id)
+            if intent["operation"] not in ("pm.set_agent", "operation.cancel"):
+                raise Refused("invalid_action")
+            out = {}
+
+            def admit(record):
+                if not allowed_target(record, slug, intent["target"]) or record.get("machine"):
+                    raise Refused("scope_denied")
+                queue = Operations(ctx, slug)
+                queue.record_ingress(a.msg_id, record.get("agent"), "ui-submit", received_ms)
+                log = ctx.home.project(slug).conversation
+                out.update(queue.accept(a.msg_id, 0, intent, log.stat().st_size if log.exists() else 0))
+                queue.mark_message(a.msg_id, "t1")
+
+            try:
+                ctx.store.change_registration(slug, admit, timeout=0.45)
+            except sqlite3.Error as error:
+                raise Refused("store_unavailable") from error
+            # Acceptance is durable. Publish now; the existing outbox retries an interrupted publication.
+            queue = Operations(ctx, slug)
+            with contextlib.suppress(StoreError, OSError, sqlite3.Error):
+                queue.publish(queue.row(out["operation_id"]), receipt=True)
+            record = ctx.store.registration(slug) or {}
+            unfailing(Delivery(ctx, record.get("repo") or "", slug=slug).ensure_running)
         elif a.project_cmd == "send":
             slug = reg.resolve_project_slug(a.slug)
             pm_reg = ctx.store.registration(slug)
@@ -443,7 +490,7 @@ def cmd_project(a, ctx=None):
                 raise NotFoundError(f"no project {a.slug}")
             repo = str(pm_reg.get("repo") or "")
             if repo:
-                unfailing(Delivery(ctx, repo).ensure_running)
+                unfailing(Delivery(ctx, repo, slug=slug).ensure_running)
             pos = list(a.words or ())
             expected_target = ""
             if a.from_file is not None:
@@ -521,8 +568,9 @@ def cmd_project(a, ctx=None):
                 commit=a.commit,
                 file=a.file,
                 offset=a.offset,
-                limit=a.limit,
+                limit=a.limit if a.limit is not None else (200 if v1 else 400),
                 commits_limit=a.commits_limit,
+                **({"format": a.format, **task_diff.selectors(a)} if v1 else {}),
             )
         elif a.project_cmd == "file":
             root, rel = split_context_path(a.path, a.root)
@@ -542,8 +590,13 @@ def cmd_project(a, ctx=None):
     except (StoreError, IdentityError):
         raise
     except (NotFound, Refused, NotFoundError, ValueError, MemoryRefused, FileNotFoundError) as e:
+        if v1:
+            ctx.out.json(task_diff.error(getattr(e, "code", "not_found") if isinstance(e, ValueError) else "not_found"))
+            raise SystemExit(1)
         sys.exit(str(e).strip("'\""))
-    if a.project_cmd == "files":
+    if v1:
+        ctx.out.line(json.dumps(out, ensure_ascii=True, separators=(",", ":")))
+    elif a.project_cmd == "files":
         ctx.out.line(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
     else:
         ctx.out.line(json.dumps(out, ensure_ascii=False))
@@ -572,10 +625,12 @@ def register_project_command(sub):
     pch = within.add_parser("change", help="branch commits, changed files and paginated single-file diff as JSON")
     pch.add_argument("slug", help="project slug, PM name or folder")
     pch.add_argument("task", help="task id")
+    task_diff.options(pch)
+    pch.add_argument("--format", choices=("task-diff-v1",))
     pch.add_argument("--commit", help="inspect one commit (files or single-file diff)")
     pch.add_argument("--file", help="inspect one changed file's diff (paginated)")
     pch.add_argument("--offset", type=int, default=0, help="0-based diff line offset (default 0)")
-    pch.add_argument("--limit", type=int, default=400, help="max diff lines per page (default 400)")
+    pch.add_argument("--limit", type=int, default=None, help="max diff lines per page (default 400)")
     pch.add_argument("--commits-limit", type=int, default=200, help="max branch commits listed (default 200)")
     pc = within.add_parser("context", help="(the old Context panel) a project's decisions, docs, memories and research "
                                            "as JSON")
@@ -644,6 +699,14 @@ def register_project_command(sub):
     prm.add_argument("slug", help="project slug, PM name or folder")
     prm.add_argument("--topic", action="append", help="only this topic (repeat for more)")
     prm.add_argument("--apply", action="store_true", help="copy them (default: print what would be done)")
+    policy = within.add_parser("foreground-policy", help="select the restricted foreground policy for this ledger")
+    policy.add_argument("mode", choices=("status", POLICY, READ_ONLY))
+    claims = within.add_parser("operation-claims", help="read or change new operation claims across this ledger")
+    claims.add_argument("mode", choices=("status", "pause", "resume"))
+    submit = within.add_parser("submit", help="submit an explicit UI switch or cancellation to the project journal")
+    submit.add_argument("slug")
+    submit.add_argument("--msg-id", required=True)
+    submit.add_argument("--intent", required=True, help="typed submit action as JSON")
     psend = within.add_parser("send", help="idempotently deliver a UI user message to the project's PM and log it")
     psend.add_argument("slug", help="project slug, PM name or folder")
     psend.add_argument("--msg-id", required=True, help="client-generated unique message id for idempotency")
@@ -778,6 +841,10 @@ def cmd_turns(a, ctx=None):
         now_ms = int(ctx.clock.time() * 1000)
         since_raw = a.since if a.since is not None else "24h"
         since_ms = _parse_since_ms(since_raw, now_ms)
+        if getattr(a, "foreground", False):
+            groups = Operations(ctx, slug).latency_report(since_ms)
+            ctx.out.line(json.dumps({"groups": groups}, ensure_ascii=False, indent=2))
+            return
         tracker = TurnTracker(ctx, slug)
         raw_entries = tracker.read_journal_entries(since_ms=since_ms, limit=10_000)
         sanitized = sanitize_journal_entries(
@@ -833,4 +900,5 @@ def register_turns_command(sub):
     t = sub.add_parser("turns", help="show coordinator turn duration distribution and top time-consuming actions")
     t.add_argument("slug", help="project slug, PM name or folder")
     t.add_argument("--since", default="24h", help="window duration (e.g. 24h, 7d, 30m), ISO timestamp, or epoch ms (default: 24h)")
+    t.add_argument("--foreground", action="store_true", help="report grouped foreground message latencies as JSON")
     t.add_argument("--json", action="store_true", help="print turn metrics summary as JSON")

@@ -8,6 +8,7 @@ from typing import Any
 from .. import home as home_mod
 from ..config import tr
 from ..errors import NotFound, Refused
+from ..store import valid_task_number
 
 DEP_MET_STATUSES = ("merged", "released", "done")
 _DEP_STATUS_ZH = {
@@ -135,11 +136,15 @@ def evaluate_depends_on(task: Any, tasks_by_id: dict[str, Any]) -> dict[str, Any
             if st in DEP_MET_STATUSES or bool(target.get("landed")):
                 state = "met"
                 reason = st if st in DEP_MET_STATUSES else "landed"
-            elif st == "abandoned":
-                state, reason = "abandoned", "abandoned"
+            elif st in ("abandoned", "cancelled"):
+                state, reason = "abandoned", st
             else:
                 state, reason = "waiting", st
-            items.append({"id": dep_id, "title": title, "state": state, "status": st, "reason": reason})
+            item = {"id": dep_id, "title": title, "state": state, "status": st, "reason": reason}
+            num = valid_task_number(target.get("number"))
+            if num:
+                item["number"] = num
+            items.append(item)
         else:
             items.append({"id": dep_id, "title": dep_id, "state": "missing", "status": "missing", "reason": "missing"})
     met = [d for d in items if d["state"] == "met"]

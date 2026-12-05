@@ -4,19 +4,30 @@ its workers, and injected watchers/holds, and sends the batch once the PM is idl
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import sys
 import re
 from typing import Any, Callable, Iterable
 
+from ..agents.foreground import entrypoint
 from ..context import Context
 from ..home import project_slug
+from ..ledger.archive import sweep_archive
 from ..ledger.task import hc_terminal_of
-from ..messaging.address import LogicalAddress, parse_legacy_endpoint
+from ..project.rotation import Rotation
+from ..messaging.address import LogicalAddress
 from ..messaging.envelope import P4_BATCH, Envelope, extract_env_id, new_env_id
 from ..messaging.principal import Principal
 from ..messaging.router import DELIVER_UNKNOWN_WAIT, EndpointSnapshot, evaluate_batch_readiness
-from ..osutil import unfailing
-from ..procs import code_mark
+from ..osutil import own_group, unfailing
+from ..procs import code_mark, supervisor_env
 from ..project.conversation import Conversation
+from ..project.operations import Operations, seat_snapshot
+from ..project import dormancy as dormancy_mod
+from ..project import stale
+from ..project.approvals import Approvals
+from ..project.outbox import Outbox
+from ..project.timers import SystemTimers, Timers, enqueue_timer_event
 from ..project.turn_reducer import incident_holds_batch, record_endpoint
 from ..project.turn_state import TurnTracker
 from ..terminals.screen import classify_stuck_screen
@@ -68,6 +79,9 @@ class Deliverer(Delivery):
         self._warn_seconds_override = warn_seconds
         self._unknown_wait_override = unknown_wait
         self._script_mark_fn = script_mark_fn
+        self._pump = None
+        self._next_pump_check = 0.0
+        self._next_archive_sweep = 0.0
         self._stalls = StallWatcher(ctx)
         sup_target = self.slug or self.repo
         self._supervisor = ProjectSupervisor(ctx, sup_target)
@@ -76,6 +90,9 @@ class Deliverer(Delivery):
         self._stall_warned: bool = False
         self._bg_sent_stop_offset: int | None = None
         self._bg_sent_stop_seq: int | None = None
+        self._quiet_looks = 0                      # P4: quiet looks in a row towards a dormancy sleep
+        self._quiet_since_ms: int | None = None    # P4: since when the PM has been seen quiet (wall clock)
+        self._quiet_mark: tuple[Any, ...] | None = None
 
     def _warn_seconds(self) -> float:
         if self._warn_seconds_override is not None:
@@ -225,16 +242,68 @@ class Deliverer(Delivery):
             remaining = deadline - self.ctx.clock.monotonic()
         return False
 
+    def timers_look(self) -> float | None:
+        """Fire the project's due timers and dispatch its user outbox; return how long the loop may wait before the
+        next timer or held notice is due (at most `timers.RECHECK_S`), or None when nothing waits. A PM timer becomes
+        one `event.timer` in the PM's mailbox (see `project.timers`); a `system` timer runs its job here, with no
+        model (the hourly stale scan, `project.stale`), and the outbox sends what its policy lets go now. Deferred
+        approvals (`project.approvals`) expire on time here, and an answer or request card still owed is finished. The
+        stale scan is armed once per deliverer. Never raises: a table it cannot read costs one pause."""
+        try:
+            # The project folder the PM's mailbox lives in is the one that keeps its timers and outbox.
+            tracker = TurnTracker(self.ctx, self.slug or self.repo, slug=self.slug or None)
+            timers = Timers(self.ctx, tracker.slug)
+            if not getattr(self, "_system_armed", False):
+                try:
+                    stale.ensure_scan_timer(self.ctx, tracker.slug)
+                    self._system_armed = True  # once per deliverer
+                except Exception:  # noqa: BLE001 - a busy table (another deliverer arming it): try again next round
+                    pass
+            now_ms = int(float(self.ctx.clock.time()) * 1000)
+            migrated: list[bool] = []
+
+            def run_job(row: dict[str, Any], occurrence_ms: int, missed: int) -> None:
+                stale.run_system_job(self.ctx, tracker.slug, row, now_ms)  # an unknown job is skipped
+
+            def emit(row: dict[str, Any], occurrence_ms: int, missed: int) -> None:
+                if row.get("kind") == "system":
+                    return  # never the PM's: system timers belong in their own file
+                if not migrated:
+                    tracker.ensure_mailbox_migrated()
+                    migrated.append(True)
+                enqueue_timer_event(self.ctx, tracker.pm_mailbox, tracker.slug, row, occurrence_ms, missed,
+                                    now_ms=now_ms)
+
+            timers.fire_due(emit, now_ms=now_ms)
+            system = SystemTimers(self.ctx, tracker.slug)
+            system.fire_due(run_job, now_ms=now_ms)
+            outbox = Outbox(self.ctx, tracker.slug)
+            approvals = Approvals(self.ctx, tracker.slug, outbox=outbox)
+            if approvals.exists():
+                # Expire what ran out; finish request cards and answers a crash or a failed delivery left owed.
+                if not migrated:
+                    tracker.ensure_mailbox_migrated()
+                    migrated.append(True)
+                approvals.sweep(pm_mailbox=tracker.pm_mailbox)
+            outbox.dispatch(now_ms=now_ms)
+            waits = [w for w in (timers.wait_seconds(), system.wait_seconds(), outbox.wait_seconds(),
+                                 approvals.wait_seconds()) if w is not None]
+            return min(waits) if waits else None
+        except Exception:  # noqa: BLE001 - a locked or half-written table: look again after a pause
+            return float(self._pause)
+
     def run(self) -> bool:
         """Deliver and watch until the PM is gone (returns False) or an install replaced this script (True).
 
+        It also fires the project's due timers and dispatches its user outbox each round, and never waits past the
+        next one due (`timers_look`).
         It wakes on what can change the answer: a line appended to the log, the registration rewritten (a rotation,
         a claim, an archive), and hc facts about the PM's terminal and the open tasks' workers; a reconciliation
         every RECONCILE s covers missed notifications. While the PM works it waits for its turn to end; hc holds a
         send back while the user has an unsent draft in that terminal."""
         script, seen, d = self.current_script_mark(), None, self._project_dir()
         rec_path = self.ctx.home.registration(self.slug or project_slug(self.repo))
-        self.start_mark(self._projects.app_pm(self.slug or self.repo))
+        self.start_mark(self._projects.app_pm(self.slug or self.repo) or self.managed_tui())
         stops: dict[Any, Any] = {}
         bases: dict[Any, Any] = {}
         gone: float | None = None
@@ -248,9 +317,16 @@ class Deliverer(Delivery):
             terminals=set(),
             folders=[self.ctx.home.tasks],
         ) as changes:
+            wake = self.ctx.home.deliver_wake(self.slug or project_slug(self.repo))
+            follow_urgent = getattr(changes, "set_urgent_files", None)
+            if follow_urgent:
+                wake.parent.mkdir(parents=True, exist_ok=True)
+                follow_urgent([wake])
             while True:
                 pause = max(0.0, self._gap - (self.ctx.clock.monotonic() - looked))
-                if pause:
+                if follow_urgent:
+                    changes.wait_urgent(pause)
+                elif pause:
                     self.ctx.clock.sleep(pause)
                 looked = self.ctx.clock.monotonic()
                 now_mark = self.current_script_mark()
@@ -264,8 +340,12 @@ class Deliverer(Delivery):
                     seen = None
                 if not self.ctx.home.root.is_dir():
                     return False  # the ledger home is gone
+                # Due timers go into the mailbox before the look, which then delivers them like any event.
+                timer_wait = self.timers_look()
                 try:
                     timeout = self.look(changes, stops, bases)
+                    if follow_urgent:
+                        follow_urgent([wake, *self.watched_files()])
                     failed = 0
                 except Exception:  # noqa: BLE001 - a half-written file, a removed task (PmError/NotFound), or
                     # an hc that does not answer costs one look
@@ -280,35 +360,168 @@ class Deliverer(Delivery):
                     timeout = self._pause
                 else:
                     gone = None
+                if timer_wait is not None:
+                    timeout = min(timeout, timer_wait)  # sleep until the next timer is due, not past it
                 if timeout > 0:
                     self._wait_with_heartbeat(changes, timeout)
                 else:
                     changes.wait(timeout)
+
+    def dormant_look(self, dorm: Any, tasks: list[dict[str, Any]], stops: dict[Any, Any],
+                     bases: dict[Any, Any] | None) -> float:
+        """A look at a sleeping PM (Always-on PM P4): type nothing into its terminal; when anything is owed to it (a
+        batch of events, an envelope in its mailbox: a user message, a worker report, an `event.timer`, an
+        `event.approval`) ask its seat for one wake, which `Dormancy.request_wake` makes single-flight. Workers are
+        still watched and timers still fire (`run` stays up while the seat lives), so they too can wake it."""
+        self._quiet_looks, self._quiet_since_ms = 0, None
+        due = self._stalls.watch_workers(tasks, stops, {} if bases is None else bases)
+        due = self.watchers_look(stops, bases, due)
+        tracker = TurnTracker(self.ctx, self.slug or self.repo, slug=self.slug or None)
+        _start, _end, items = self.pending_batch(settle=False)
+        waiting = tracker.pm_mailbox.pending_for_endpoint() if tracker.files.pm_mailbox.is_dir() else []
+        if items or waiting or dorm.state() == "waking":
+            if dorm.state() == "sleeping":
+                try:
+                    dorm.request_wake(dormancy_mod.wake_kinds(items, waiting), by="deliverer",
+                                      timeout=dormancy_mod.WAKE_LOCK_TIMEOUT_S)
+                except Exception:  # noqa: BLE001 - dormancy.lock busy: asked again on the next look
+                    pass
+            return min(due, 1.0)  # look again soon: deliver the merged batch as soon as the seat has resumed it
+        return min(due, float(self._pause) * 12)
+
+    def sleep_look(self, due: float, *, dorm: Any, rec: dict[str, Any], ep: Any, info: dict[str, Any], term: str,
+                   tracker: Any, seat_state: dict[str, Any], rotation_hold: Any, rotation: Any,
+                   tasks: list[dict[str, Any]], end: int) -> float:
+        """With nothing to deliver, decide whether the PM may sleep now (Always-on PM P4, see `project.dormancy`).
+        On by default: a project without a setting is checked too; one the user turned off stops at the first check."""
+        now_ms = int(float(self.ctx.clock.time()) * 1000)
+        tr_state, tr_seq = tracker.turn_state(term)
+        mailbox_busy = bool(tracker.files.pm_mailbox.is_dir()
+                            and tracker.pm_mailbox.active_items(("accepted", "queued", "typed")))
+        why = dormancy_mod.sleep_blocker(
+            self.ctx, dorm=dorm, rec=rec, ep=ep, info=info, seat=seat_state, term=term, rotation_hold=rotation_hold,
+            rotation_files=(rotation.pending, rotation.marker, rotation.candidate), tasks=tasks,
+            mailbox_busy=mailbox_busy or self._driver.has_inflight(), turn_state=tr_state, now_ms=now_ms)
+        if why:
+            self._quiet_looks, self._quiet_since_ms = 0, None
+            if why == "keep_warm":
+                left = (int(dorm.read().get("keep_warm_until_ms") or 0) - now_ms) / 1000.0
+                return min(due, max(1.0, left))
+            return due
+        status_ms = int(info.get("status_ms") or 0)
+        mark = (end, tr_seq, seat_state.get("agent_pid"))
+        if self._quiet_since_ms is None or mark != self._quiet_mark:
+            self._quiet_since_ms, self._quiet_looks, self._quiet_mark = now_ms, 0, mark
+        if status_ms > self._quiet_since_ms:
+            self._quiet_since_ms = min(now_ms, status_ms)  # the PM's own last change of state
+        self._quiet_looks += 1
+        left = dorm.idle_s() - (now_ms - self._quiet_since_ms) / 1000.0
+        if left > 0 or self._quiet_looks < dormancy_mod.QUIET_LOOKS:
+            return min(due, max(left, float(self._gap), 1.0))
+        files = tracker.files
+        slept, _why = dormancy_mod.put_to_sleep(
+            self.ctx, dorm, mailbox=tracker.pm_mailbox, ep=ep, rec=rec, seat=seat_state,
+            read_seat=lambda: seat_snapshot(self.ctx, tracker.slug, rec),
+            still_idle=lambda: self._pm_still_idle(tracker, term),
+            checkpoint={"conversation_offset": end, "turn_seq": tr_seq, "slept_at": self.ctx.clock.now(),
+                        "pm_mailbox": str(files.pm_mailbox)})
+        self._quiet_looks, self._quiet_since_ms = 0, None
+        return min(due, float(self._pause)) if slept else due
+
+    def _pm_still_idle(self, tracker: Any, term: str) -> bool:
+        """Asked again under the typist lease right before a sleep: the PM's turn has ended and its terminal reports
+        it idle now (not the look's sample from before)."""
+        if tracker.turn_state(term)[0] == "working":
+            return False
+        info = self.ctx.hc.get_raw(term) or {}
+        status = info.get("status") if isinstance(info.get("status"), dict) else {}
+        return info.get("state") == "live" and status.get("state") in ("idle", "done")
+
+    def deliver_managed_batch(self, tracker, ep, due):
+        tracker.ensure_mailbox_migrated()
+        now_ms = int(self.ctx.clock.time() * 1000)
+        tracker.sync_mailbox_projection(now_ms)
+        start, end, items = self.pending_batch(settle=True)
+        if items:
+            env_id = new_env_id(now_ms)
+            slug = tracker.slug
+            batch = Envelope(env_id=env_id, idempotency_key=f"batch:{slug}:{start}-{end}", schema_version=1,
+                             created_ms=now_ms, kind="event.batch", sender=Principal.supervisor(slug),
+                             recipient=LogicalAddress.pm(slug), project=slug, cause={"kind": "deliver_batch"},
+                             priority=P4_BATCH, body={"text": self.batch_text(start, end, items, env_id=env_id),
+                                                      "start": start, "end": end}, require_reply=True)
+            tracker.pm_mailbox.enqueue(batch, now_ms=now_ms, target_endpoint_uid=ep.uid, endpoint_epoch=ep.epoch)
+        self.advance_delivered(end)
+        return min(due, 2)
 
     def look(self, changes: Any, stops: dict[Any, Any], bases: dict[Any, Any] | None = None) -> float | None:
         """One look: the PM, the workers, then the batch. Returns how long to wait for a change before the next
         look, or None when there is no PM to deliver to (no registration, archived, not a desktop-app terminal,
         not live)."""
         rec = self._projects.app_pm(self.slug or self.repo)
-        if not rec:
+        tui = self.managed_tui() if not rec else None
+        if not rec and not tui:
+            self._driver.cancel_stale_sends(None)
             return None
-        term = rec["terminal"]
+        folder = self._project_dir()
+        if (folder / "operations.sqlite3").is_file():
+            now = self.ctx.clock.monotonic()
+            if now >= self._next_pump_check and (self._pump is None or self._pump.poll() is not None):
+                self._next_pump_check = now + 2
+                if Operations(self.ctx, folder.name).has_work():
+                    self._pump = subprocess.Popen(
+                        [sys.executable, "-I", str(entrypoint()), "drain", str(self.ctx.home.root), folder.name],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        env=supervisor_env(self.ctx.procs.clean_session_env()), **own_group(background=True))
+        registration = rec or tui
+        rotation = Rotation(self.ctx, folder.name, registration.get("repo") or folder.name)
+        rotation_hold = rotation.reconcile()
+        if rotation_hold == "changed":
+            return 0  # Read back the registration and endpoint together before typing.
+        if tui:
+            if rotation_hold:
+                return self._pause
+            ep = record_endpoint(tui)
+            live = seat_snapshot(self.ctx, folder.name, tui)
+            if (ep and ep.runtime == "tui" and not ep.machine and ep.terminal == tui.get("pane")
+                    and live.get("foreground_host") and live.get("agent_pid") and live.get("terminal") == ep.terminal):
+                tracker = TurnTracker(self.ctx, self.slug or self.repo, slug=self.slug or None)
+                return self.deliver_managed_batch(tracker, ep, self._pause)
+            return self._pause
+        records = self._ledger.project_tasks(self.slug or self.repo)
+        now = self.ctx.clock.monotonic()
+        if now >= self._next_archive_sweep:
+            self._next_archive_sweep = now + 3600
+            unfailing(sweep_archive, self.ctx, project=self.slug or project_slug(self.repo),
+                      candidates=(t.raw for t in records))
+        ep = record_endpoint(rec)
+        if ep is None or not ep.hc_target:
+            self._driver.cancel_stale_sends(None)
+            return None
+        if not self._driver.cancel_stale_sends(ep):
+            return 0.5
+        term = ep.hc_target
         tasks = [
             t.raw
-            for t in self._ledger.project_tasks(self.slug or self.repo)
+            for t in records
             if self._stalls.watched_worker(t.raw)
         ]
         # Follow the terminals before looking at them: a change between the look and the follow would wake nobody.
         changes.terminals = {term, *(hc_terminal_of(t) for t in tasks), *self.watched_terminals()}
-        extra_files = self.watched_files()
-        if extra_files and hasattr(changes, "files") and isinstance(getattr(changes, "files", None), (list, set)):
-            d = self._project_dir()
-            rec_path = self.ctx.home.registration(self.slug or project_slug(self.repo))
-            base_files = [d / "conversation.jsonl", d / "pm-turn.json", d / "pm-turn-journal.jsonl", rec_path, *extra_files]
-            changes.files = list(dict.fromkeys(base_files))
         info = self.ctx.hc.get_raw(term, errors=True)
         if not info:
-            return None
+            return self._pause if rotation_hold else None
+        error = info.get("error")
+        if error:
+            if not isinstance(error, dict) or error.get("kind") not in ("not_found", "finished"):
+                return None
+            info = {"state": "offline"}
+        if info.get("address") and info["address"] not in (term, ep.terminal):
+            self._driver.cancel_stale_sends(None)
+            return None  # A sample from another terminal must never authorize a mailbox intent.
+        if info.get("state") == "live" and not self._projects.owns_pm_label(rec, info.get("labels")):
+            self._driver.cancel_stale_sends(None)
+            return self._pause  # Wait for the claim/label change without adopting the terminal or touching its queue.
         seat_dead = info.get("state") == "live" and not self._projects.seat_says_alive(self.repo or self.slug, rec, info)
         if info.get("state") != "live" or seat_dead:
             eff_info = {**info, "state": "exited"} if seat_dead else info
@@ -316,15 +529,27 @@ class Deliverer(Delivery):
             if (st_off.get("incident") or {}).get("status") in ("open", "recovering"):
                 return sup_due or self._pause
             return None
+        dorm = dormancy_mod.for_registration(self.ctx, folder.name, rec)
+        if dorm.path.exists():
+            dorm.reconcile()  # a sleep stored but never carried out (the stop never came): awake again
+        if dorm.dormant():
+            return self.dormant_look(dorm, tasks, stops, bases)
         tracker = TurnTracker(self.ctx, self.slug or self.repo, slug=self.slug or None)
         due = self._stalls.watch_workers(tasks, stops, {} if bases is None else bases)
-        due = self.watchers_look(stops, bases, due)  # helpers, agy transcript, then dependencies (injected watchers)
-        st_sup, sup_due = self._supervisor.observe_and_reduce(rec, info)
-        if sup_due is not None:
-            due = min(due, sup_due)
-        outbox_due = tracker.drain_outbox_and_check_stall(term, info)
-        if outbox_due is not None:
-            due = min(due, outbox_due)
+        due = self.watchers_look(stops, bases, due)
+        seat_state = seat_snapshot(self.ctx, tracker.slug, rec)
+        managed = seat_state.get("foreground_host") and seat_state.get("terminal") == term
+        if not managed:
+            st_sup, sup_due = self._supervisor.observe_and_reduce(rec, info)
+            if sup_due is not None:
+                due = min(due, sup_due)
+            outbox_due = tracker.drain_outbox_and_check_stall(term, info)
+            if outbox_due is not None:
+                due = min(due, outbox_due)
+        if managed:
+            if rotation_hold:
+                return self._pause
+            return self.deliver_managed_batch(tracker, ep, due)
         start, end, items = self.pending_batch(settle=True)
         log = self._project_dir() / "conversation.jsonl"
         if log.exists() and log.stat().st_size > end:
@@ -337,7 +562,10 @@ class Deliverer(Delivery):
             self._waiting_since = None
             self._stall_warned = False
             self.advance_delivered(end)
-            return due
+            return self.sleep_look(due, dorm=dorm, rec=rec, ep=ep, info=info, term=term, tracker=tracker,
+                                   seat_state=seat_state, rotation_hold=rotation_hold, rotation=rotation,
+                                   tasks=[t.raw for t in records], end=end)
+        self._quiet_looks, self._quiet_since_ms = 0, None
 
         state = str((info.get("status") or {}).get("state") or "")
         if state in ("idle", "done"):
@@ -390,7 +618,6 @@ class Deliverer(Delivery):
 
         t_state, a_state, s_msg, _, _, reported = _status_parts(info)
         v2_phase = str(((st_sup or {}).get("turn") or {}).get("phase") or "")
-        ep = record_endpoint(rec) or parse_legacy_endpoint(term, runtime_hint="hc")
         ep_snap = EndpointSnapshot(
             endpoint=ep,
             live_state=t_state or "live",
@@ -407,7 +634,8 @@ class Deliverer(Delivery):
             last_turn_stopped=turn_stopped,
             bg_work=has_bg_work,
             blocking_dialog=bool(blocking_dialog or a_state == "blocked"),
-            seat_starting=tracker.files.next_session.is_file(),
+            seat_starting=rotation_hold == "starting",
+            rotation_hold=rotation_hold,
             recovery_hold=incident_holds_batch(st_sup),
             waited_ms=int(waited * 1000),
         )
@@ -470,8 +698,8 @@ class Deliverer(Delivery):
                     batch_env,
                     initial_state="accepted",
                     now_ms=now_ms,
-                    target_endpoint_uid=ep.uid if ep is not None else "",
-                    endpoint_epoch=int(ep.epoch or 1) if ep is not None else 1,
+                    target_endpoint_uid=ep.uid,
+                    endpoint_epoch=ep.epoch,
                 )
 
         typed_events: list[tuple[Any, Any]] = []

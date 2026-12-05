@@ -1,0 +1,270 @@
+---
+- en: Overview
+  zh: 概览
+  chapters:
+  - path: guide.md
+    source: docs/guide.md
+    en: User guide
+    zh: 使用指南
+  - path: reference/project-overview-en.md
+    source: README.md
+    en: Project overview (EN)
+    zh: 项目介绍（英文）
+  - path: reference/project-overview-zh.md
+    source: README.zh-CN.md
+    en: Project overview (中文)
+    zh: 项目介绍（中文）
+    lang: zh-CN
+  - path: reference/workspace-recipe.md
+    source: RECIPE.md
+    en: Workspace recipe
+    zh: 工作区使用手册
+  - path: README.md
+    source: docs/README.md
+    en: Document index
+    zh: 文档索引
+  - path: reference/changelog.md
+    source: CHANGELOG.md
+    en: Changelog
+    zh: 版本记录
+  - path: reference/contributing.md
+    source: CONTRIBUTING.md
+    en: Contributing
+    zh: 贡献指南
+  - path: reference/pull-request-template.md
+    source: ".github/pull_request_template.md"
+    en: Pull request template
+    zh: 合并请求模板
+  - path: reference/mit-license.md
+    source: LICENSE
+    en: MIT license
+    zh: MIT 许可证
+- en: Architecture
+  zh: 架构
+  chapters:
+  - path: design/project-interfaces.md
+    source: docs/design/project-interfaces.md
+    en: Project interfaces
+    zh: 项目接口
+  - path: design/project-multi-folder-remote.md
+    source: docs/design/project-multi-folder-remote.md
+    en: Projects and remote folders
+    zh: 项目与远端文件夹
+    lang: zh-CN
+  - path: design/repo-discussion-sessions.md
+    source: docs/design/repo-discussion-sessions.md
+    en: Repository discussions
+    zh: 仓库讨论与立项
+    lang: zh-CN
+  - path: design/prototypes/repo-discussion/README.md
+    source: docs/design/prototypes/repo-discussion/README.md
+    en: Discussion prototype guide
+    zh: 讨论原型说明
+    lang: zh-CN
+  - path: design/prototypes/repo-discussion/index.html
+    source: docs/design/prototypes/repo-discussion/index.html
+    en: Interactive prototype
+    zh: 交互原型
+  - path: design/no-workspace-agent.md
+    source: docs/design/no-workspace-agent.md
+    en: Quick sessions
+    zh: 无工作区会话
+    lang: zh-CN
+  - path: design/pm-py-refactor.md
+    source: docs/design/pm-py-refactor.md
+    en: CLI architecture
+    zh: CLI 分层重构
+  - path: design/pm-py-pass-two.md
+    source: docs/design/pm-py-pass-two.md
+    en: Domain objects and ports
+    zh: 领域对象与接口
+- en: Orchestration
+  zh: PM 编排
+  chapters:
+  - path: design/pm-orchestration-architecture.md
+    source: docs/design/pm-orchestration-architecture.md
+    en: PM orchestration
+    zh: PM 工具权限与异步派发
+    lang: zh-CN
+  - path: design/always-on-pm-research.md
+    source: docs/design/always-on-pm-research.md
+    en: Always-on PM architecture
+    zh: Always-on PM 调研与演进
+    lang: zh-CN
+  - path: design/pm-message-routing.md
+    source: docs/design/pm-message-routing.md
+    en: Message routing
+    zh: 消息调度与路由
+    lang: zh-CN
+  - path: design/pm-turn-and-delivery-reliability.md
+    source: docs/design/pm-turn-and-delivery-reliability.md
+    en: Turn and delivery reliability
+    zh: 轮次与投递可靠性
+    lang: zh-CN
+  - path: design/pm-stuck-root-fix.md
+    source: docs/design/pm-stuck-root-fix.md
+    en: Coordinator recovery
+    zh: 协调者卡住与恢复
+    lang: zh-CN
+  - path: research/deliver-vs-wait.md
+    source: docs/research/deliver-vs-wait.md
+    en: Deliver or wait
+    zh: 主动投递与等待
+  - path: research/agents-helpers.md
+    source: docs/research/agents-helpers.md
+    en: Agents and helpers
+    zh: 任务线程与临时助手
+  - path: research/rotation-vs-compaction.md
+    source: docs/research/rotation-vs-compaction.md
+    en: Rotation and compaction
+    zh: 轮换与上下文压缩
+- en: Models and Advisor
+  zh: 模型与顾问
+  chapters:
+  - path: design/model-selection.md
+    source: docs/design/model-selection.md
+    en: Model selection
+    zh: 模型选择
+  - path: design/cross-model-advisor.md
+    source: docs/design/cross-model-advisor.md
+    en: Cross-model Advisor
+    zh: 跨模型顾问
+    lang: zh-CN
+  - path: design/board-token-analytics.md
+    source: docs/design/board-token-analytics.md
+    en: Token analytics
+    zh: 看板用量统计
+  - path: research/pm-token-7d-analysis.md
+    source: docs/research/pm-token-7d-analysis.md
+    en: Seven-day usage analysis
+    zh: 七天用量分析
+    lang: zh-CN
+  - path: research/pm-token-7d-analysis-review.md
+    source: docs/research/pm-token-7d-analysis-review.md
+    en: Usage analysis review
+    zh: 用量分析复核
+    lang: zh-CN
+- en: Interface and shared domain
+  zh: 界面与共享域
+  chapters:
+  - path: design/shared-domain-and-ui-system.md
+    source: docs/design/shared-domain-and-ui-system.md
+    en: Shared domain and UI
+    zh: 共享领域层与 UI 体系
+    lang: zh-CN
+  - path: reference/shared-domain-modules.md
+    source: shared/README.md
+    en: Shared domain modules
+    zh: 共享领域模块
+  - path: reference/shared-gpui-components.md
+    source: mods/_shared/README.md
+    en: Shared GPUI components
+    zh: 共享 GPUI 组件
+  - path: design/sidebar-claude-desktop-split.md
+    source: docs/design/sidebar-claude-desktop-split.md
+    en: Desktop sidebar
+    zh: 桌面分栏
+    lang: zh-CN
+  - path: design/sidebar-multi-tabs.md
+    source: docs/design/sidebar-multi-tabs.md
+    en: Sidebar tabs
+    zh: 侧栏多标签
+    lang: zh-CN
+  - path: header-chrome-redesign-research.md
+    source: docs/header-chrome-redesign-research.md
+    en: Header design research
+    zh: 顶栏设计研究
+    lang: zh-CN
+  - path: research/at-mention.md
+    source: docs/research/at-mention.md
+    en: Mention interactions
+    zh: 提及与引用
+  - path: research/library-design.md
+    source: docs/research/library-design.md
+    en: Library and memory
+    zh: 文档与记忆
+  - path: design/library-repo-docs.md
+    source: docs/design/library-repo-docs.md
+    en: Repository documents
+    zh: 仓库文档接入
+    lang: zh-CN
+  - path: design/auto-dream.md
+    source: docs/design/auto-dream.md
+    en: Memory consolidation
+    zh: 后台记忆整理
+    lang: zh-CN
+- en: Operations and protocols
+  zh: 运维与协议
+  chapters:
+  - path: reference/coordinator-skill.md
+    source: mods/pm-dash/skill/SKILL.md
+    en: Coordinator skill
+    zh: 协调技能
+  - path: reference/configuration.md
+    source: mods/pm-dash/skill/references/config.md
+    en: Configuration
+    zh: 配置参考
+  - path: reference/coordinator-playbook.md
+    source: mods/pm-dash/skill/references/pm-playbook.md
+    en: Coordinator playbook
+    zh: 协调者手册
+  - path: reference/runtime-recipes.md
+    source: mods/pm-dash/skill/references/herdr-recipes.md
+    en: Runtime recipes
+    zh: 运行时操作
+  - path: reference/terminal-interface.md
+    source: mods/pm-dash/skill/references/herdr-tui.md
+    en: Terminal interface
+    zh: 终端界面
+  - path: reference/hub-and-dashboard.md
+    source: mods/pm-dash/skill/references/hub.md
+    en: Hub and dashboard
+    zh: 中枢与看板
+  - path: reference/cross-language-contracts.md
+    source: mods/pm-dash/skill/scripts/pmlib/contracts/README.md
+    en: Cross-language contracts
+    zh: 跨语言协议
+  - path: design/render-check.md
+    source: docs/design/render-check.md
+    en: Rendering checks
+    zh: 渲染检查
+  - path: research/render-check-locked.md
+    source: docs/research/render-check-locked.md
+    en: Rendering under screen lock
+    zh: 锁屏渲染研究
+- en: Templates and research methods
+  zh: 模板与调研方法
+  chapters:
+  - path: reference/task-brief-en.md
+    source: mods/pm-dash/skill/assets/brief-template.md
+    en: Task brief (EN)
+    zh: 任务书（英文）
+  - path: reference/task-brief-zh.md
+    source: mods/pm-dash/skill/assets/brief-template.zh.md
+    en: Task brief (中文)
+    zh: 任务书（中文）
+    lang: zh-CN
+  - path: reference/short-brief-en.md
+    source: mods/pm-dash/skill/references/thin-brief-template.md
+    en: Short brief (EN)
+    zh: 简版任务书（英文）
+  - path: reference/short-brief-zh.md
+    source: mods/pm-dash/skill/references/thin-brief-template.zh.md
+    en: Short brief (中文)
+    zh: 简版任务书（中文）
+    lang: zh-CN
+  - path: reference/ui-research-skill.md
+    source: skills/ui-design-research/SKILL.md
+    en: UI research skill
+    zh: 界面调研技能
+    lang: zh-CN
+  - path: reference/interface-diagnosis.md
+    source: skills/ui-design-research/references/first-principles-diagnosis.md
+    en: Interface diagnosis
+    zh: 界面诊断方法
+    lang: zh-CN
+  - path: reference/design-research-playbook.md
+    source: skills/ui-design-research/references/x-research-playbook.md
+    en: Design research playbook
+    zh: 设计研究手册
+    lang: zh-CN

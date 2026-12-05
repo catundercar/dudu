@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 if str(SCRIPTS) not in sys.path:
@@ -23,12 +24,16 @@ from pmlib.helpers.records import (
     helper_entries,
     helper_wait_guard_for,
     kill_helper_terminal_for,
+    reconcile_project_helpers_for,
 )
 from pmlib.helpers.service import HelperStartRequest, Helpers
 from pmlib.helpers.watch import HelperWatcher
+from pmlib.messaging.typist import TypistLease
 from pmlib.home import project_slug
 from pmlib.project.conversation import Conversation
 from pmlib.store import lock_file, unlock_file
+from tests.test_screen import AGY_STARTUP
+from pmlib.landing import Landing, TriageRequest
 from tests.fakes import FakeClock, FakeHc, FakeProcs, make_ctx
 
 
@@ -158,6 +163,119 @@ class HelpersServiceTest(unittest.TestCase):
         cmds = [call["args"][0] for call in self.procs.spawned]
         self.assertIn("_deliver-ready", cmds)
         self.assertIn("deliver", cmds)
+
+    def test_in_place_triage_reports_to_registered_project_without_a_helper(self) -> None:
+        self.ctx.store.change_registration(self.slug, lambda r: dict(r, slug="project-a"))
+        self.ctx.store.change_task(self.task_id, lambda t: dict(t, worktree="", project_slug="project-a"))
+        self.hc.terminals[self.worker_term].update(
+            status={"state": "blocked"}, screen=AGY_STARTUP.format(directory=self.repo))
+        result = Landing(self.ctx).triage(TriageRequest(id=self.task_id))
+        self.assertIn("blocked", result.said[-1][1])
+        self.assertEqual(self.ctx.store.task(self.task_id)["status"], "blocked")
+        self.assertTrue(self.ctx.store.all_events("project-a")[-1]["wake"])
+        self.assertEqual(helper_entries(self.ctx.store.registration("project-a")), [])
+        self.assertFalse(self.hc.terminals[self.worker_term].get("keys"))
+
+    def test_triage_helper_startup_failure_finalizes_and_wakes_canonical_project_once(self) -> None:
+        self.ctx.store.change_registration(self.slug, lambda r: dict(r, slug="project-a"))
+        self.ctx.store.change_task(self.task_id, lambda t: dict(t, worktree="", project_slug="project-a"))
+        Landing(self.ctx).triage(TriageRequest(id=self.task_id))
+        entry, = helper_entries(self.ctx.store.registration("project-a"))
+        term = entry["terminal"]
+        self.hc.terminals[term].update(status={"state": "blocked"}, screen=AGY_STARTUP.format(directory=self.repo))
+        svc = Helpers(self.ctx)
+        for _ in range(2):
+            svc.deliver_ready(term, "brief", kind="agy", trust=str(self.repo), owner_kind="pm",
+                              owner_id="pm-project-a", slug=entry["project"], name=entry["name"], repo=str(self.repo))
+        finished, = helper_entries(self.ctx.store.registration("project-a"))
+        self.assertEqual(finished["status"], "blocked")
+        self.assertFalse(finished["handed"])
+        events = [e for e in self.ctx.store.all_events("project-a") if e["type"] == "helper"]
+        self.assertEqual([(e["status"], e["wake"]) for e in events], [("blocked", True)])
+        self.assertIn(self.task_id, events[0]["text"])
+        _, _, pending = Delivery(self.ctx, str(self.repo), slug="project-a").pending_batch(0)
+        self.assertIn(events[0], [item["event"] for item in pending])
+        self.assertEqual(self.ctx.store.all_events(self.slug), [])
+        self.assertFalse(self.hc.terminals[self.worker_term].get("keys"))
+        self.assertFalse(self.hc.terminals[term].get("keys"))
+        self.assertFalse(self.hc.terminals[term].get("received"))
+        self.assertEqual(self.hc.terminals[term]["state"], "exited")
+        self.assertEqual(self.hc.terminals[self.worker_term]["state"], "live")
+
+    def test_triage_without_a_conclusion_reports_blocked_in_one_minute(self) -> None:
+        self.ctx.store.change_registration(self.slug, lambda r: dict(r, slug="project-a"))
+        Landing(self.ctx).triage(TriageRequest(id=self.task_id))
+        entry, = helper_entries(self.ctx.store.registration("project-a"))
+        self.hc.terminals[entry["terminal"]].update(status={"state": "working"}, screen="Still investigating")
+        self.clock.advance(60)
+        HelperWatcher(self.ctx).look(self.repo, {})
+        self.assertEqual(helper_entries(self.ctx.store.registration("project-a"))[0]["status"], "blocked")
+        _, _, pending = Delivery(self.ctx, str(self.repo), slug="project-a").pending_batch(0)
+        alert, = [item["event"] for item in pending if item["event"]["type"] == "helper"]
+        self.assertIn("unconfirmed", alert["text"])
+        self.assertEqual(alert["status"], "blocked")
+
+    def test_expired_triage_wait_returns_result_and_wakes_pm_once(self) -> None:
+        self.ctx.store.change_registration(self.slug, lambda r: dict(r, slug="project-a"))
+        Landing(self.ctx).triage(TriageRequest(id=self.task_id))
+        self.clock.advance(61)
+        result = Helpers(self.ctx).wait(repo=str(self.repo), pm=True)
+        HelperWatcher(self.ctx).look(self.repo, {})
+        _, _, pending = Delivery(self.ctx, str(self.repo), slug="project-a").pending_batch(0)
+        self.assertEqual([i["event"]["status"] for i in pending if i["event"]["type"] == "helper"], ["blocked"])
+        self.assertEqual([i["status"] for i in result.items], ["blocked"])
+
+    def test_silent_project_reconciliation_preserves_triage_alert(self) -> None:
+        self.ctx.store.change_registration(self.slug, lambda r: dict(r, slug="project-a"))
+        Landing(self.ctx).triage(TriageRequest(id=self.task_id))
+        self.clock.advance(61)
+        reconcile_project_helpers_for(self.ctx, self.repo, notify=False)
+        Helpers(self.ctx).wait(repo=str(self.repo), pm=True)
+        _, _, pending = Delivery(self.ctx, str(self.repo), slug="project-a").pending_batch(0)
+        self.assertEqual([i["event"]["status"] for i in pending if i["event"]["type"] == "helper"], ["blocked"])
+
+    def test_triage_stop_accepts_written_conclusion(self) -> None:
+        Landing(self.ctx).triage(TriageRequest(id=self.task_id, kind="codex"))
+        entry, = helper_entries(self.ctx.store.registration(self.slug))
+        Path(entry["result"]).write_text("Worker received the brief.")
+        self.assertTrue(Helpers(self._ctx_for(entry["terminal"])).handle_stop_hook({}).finalized)
+        events = [e for e in self.ctx.store.all_events(self.slug) if e["type"] == "helper"]
+        self.assertEqual([e["status"] for e in events], ["done"])
+        self.assertIn("Worker received the brief.", events[0]["text"])
+
+    def test_codex_triage_stop_waits_for_explicit_result(self) -> None:
+        Landing(self.ctx).triage(TriageRequest(id=self.task_id, kind="codex"))
+        entry, = helper_entries(self.ctx.store.registration(self.slug))
+        term = entry["terminal"]
+        self.hc.terminals[term].update(screen="Waiting for confirmation", status={"state": "blocked"})
+        helper = Helpers(self._ctx_for(term))
+        for data in ({}, {"last_assistant_message": "Still waiting for confirmation."}):
+            self.assertFalse(helper.handle_stop_hook(data).finalized)
+            self.assertFalse(Path(entry["result"]).exists())
+        self.clock.advance(61)
+        HelperWatcher(self.ctx).look(self.repo, {})
+        events = [e for e in self.ctx.store.all_events(self.slug) if e["type"] == "helper"]
+        self.assertEqual([e["status"] for e in events], ["blocked"])
+
+    def test_helper_watcher_rechecks_menu_after_acquiring_lease(self) -> None:
+        res = Helpers(self.ctx).start(HelperStartRequest(prompt="Inspect", cwd=str(self.repo),
+                                                        repo=str(self.repo), async_=True))
+        self.ctx.git.owned_worktrees.add(str(self.repo))
+        row = self.hc.terminals[res.terminal]
+        row.update(screen=AGY_STARTUP.format(directory=self.repo), status={"state": "blocked"})
+        take = TypistLease.try_acquire
+
+        def switch(lease, **kw):
+            acquired = take(lease, **kw)
+            row["screen"] = "Allow this command?"
+            return acquired
+
+        watcher, stops = HelperWatcher(self.ctx), {}
+        watcher.look(self.repo, stops)
+        self.clock.advance(8)
+        with mock.patch.object(TypistLease, "try_acquire", switch):
+            watcher.look(self.repo, stops)
+        self.assertFalse(row.get("keys"))
 
     def test_depth_guard_exec_guard_and_limits(self) -> None:
         wctx = self._ctx_for(self.worker_term)

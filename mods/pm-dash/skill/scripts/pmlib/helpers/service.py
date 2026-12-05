@@ -15,7 +15,7 @@ from ..agents.profiles import WorkerSpec
 from ..agents.reads import docs_line
 from ..caller import Caller
 from ..context import Context
-from ..errors import NotFound, Refused
+from ..errors import CapacityFull, NotFound, Refused
 from ..events import stalls as stalls_mod
 from ..events.deliver import Delivery
 from ..home import project_slug
@@ -25,7 +25,7 @@ from ..memory.layer import MemoryLayer
 from ..osutil import clip, file_text
 from ..project.conversation import Conversation
 from ..project.project import ProjectRegistry
-from ..store import file_lock, lock_file, replace_task_file, unlock_file, valid_task_id, write_atomic
+from ..store import file_lock, lock_file, registration_slug, replace_task_file, unlock_file, valid_task_id, write_atomic
 from ..terminals.screen import classify_stuck_screen
 from ..workers.service import Workers
 from .config import (
@@ -87,6 +87,7 @@ class HelperStartRequest:
     dry_run: bool = False
     quiet: bool = False
     parent_pm: bool = False
+    triage: bool = False
 
     @classmethod
     def from_args(cls, a: Any) -> HelperStartRequest:
@@ -215,7 +216,7 @@ class Helpers:
         rpath = str(result_path)
         docs = docs_line(herdr_docs=self.ctx.herdr_docs, tr_fn=self.ctx.config.tr)
         if exec_mode:
-            mem = MemoryLayer(self.ctx, repo, slug=slug or None).memory_part() if (repo or slug) else ""
+            mem = MemoryLayer(self.ctx, repo, slug=slug or None).memory_part(prompt_text) if (repo or slug) else ""
             return self.ctx.config.tr(
                 f"[Execution Helper {name} for {owner_id}]\n\n"
                 f"Working directory: {cwd}\n"
@@ -277,6 +278,7 @@ class Helpers:
                 items = helper_entries(reg)
                 idx = _match_helper(items, term=term, name=name)
                 if idx >= 0:
+                    slug = registration_slug(reg)
                     return "pm", f"pm-{slug}", slug, reg.get("repo") or "", items[idx]
         # 2. Task-owned helper: helper.of = <task_id>
         if of and valid_task_id(of):
@@ -286,7 +288,7 @@ class Helpers:
                 idx = _match_helper(items, term=term, name=name)
                 if idx >= 0:
                     repo = task.get("repo") or ""
-                    slug = proj or (project_slug(repo) if repo else "")
+                    slug = self.ctx.store.task_project_slug(task)
                     return "task", task["id"], slug, repo, items[idx]
         # 3. Fallback scan by terminal across registrations and tasks
         if term:
@@ -295,14 +297,14 @@ class Helpers:
                 idx = _match_helper(items, term=term)
                 if idx >= 0:
                     repo = reg.get("repo") or ""
-                    slug = project_slug(repo) if repo else (reg.get("name") or "")[3:]
+                    slug = registration_slug(reg)
                     return "pm", f"pm-{slug}", slug, repo, items[idx]
             for task in self._ledger.raw_tasks():
                 items = helper_entries(task)
                 idx = _match_helper(items, term=term)
                 if idx >= 0:
                     repo = task.get("repo") or ""
-                    return "task", task["id"], project_slug(repo) if repo else proj, repo, items[idx]
+                    return "task", task["id"], self.ctx.store.task_project_slug(task), repo, items[idx]
         return None
 
     def session_start_message(self) -> str | None:
@@ -316,6 +318,18 @@ class Helpers:
         entry = found[4] if found else {}
         result = entry.get("result") or ""
         cmd = self.ctx.procs.pm_command()
+        if entry.get("mode") == "advisor":
+            return self.ctx.config.tr(
+                f"You are read-only advisor helper {info.get('name') or 'advisor'} for {info.get('of') or '?'}. "
+                "Provide analysis, architecture trade-offs, and debugging guidance ONLY. "
+                "Do NOT edit repository files, run mutating commands, commit, create branches, register tasks, or start nested helpers. "
+                + (f"Write your advice to {result} and run `{cmd} helper done` (or reply directly), and stay open for follow-up questions."
+                   if result else f"Reply directly with your advice (or run `{cmd} helper done`), and stay open for follow-up questions."),
+                f"你是 {info.get('of') or '?'} 的只读顾问 helper {info.get('name') or 'advisor'}。"
+                "只做分析、架构权衡与排错指导，严禁修改仓库文件、执行写操作、提交代码、建分支、登记任务或再开子 helper。"
+                + (f"请把建议写进 {result} 并运行 `{cmd} helper done`（或直接回复），并保持会话等待可能的追问。"
+                   if result else f"请直接回复建议（或运行 `{cmd} helper done`），并保持会话等待可能的追问。"),
+            )
         if entry.get("mode") == "exec":
             return self.ctx.config.tr(
                 f"You are execution helper {info.get('name') or '?'} for {info.get('of') or '?'}. "
@@ -354,6 +368,40 @@ class Helpers:
         if entry.get("status") != "running":
             return HelperStopHookResult()
         result = Path(entry.get("result") or "")
+        if entry.get("mode") == "advisor":
+            cur_round = int(entry.get("advisor_round") or 1)
+            done_round = int(entry.get("advisor_done_round") or 0)
+            if done_round >= cur_round:
+                return HelperStopHookResult(finalized=False)
+            text = helper_result_text(result) if entry.get("result") else ""
+            if not text and entry.get("result"):
+                reply = str(data.get("last_assistant_message") or "").strip()
+                if reply:
+                    write_atomic(result, (reply.rstrip("\n") + "\n").encode("utf-8"), replace_fn=replace_task_file)
+                    text = reply
+                else:
+                    captured = capture_helper_screen_for(
+                        self.ctx, self.ctx.hc_terminal, result, reason="unreported",
+                    )
+                    if captured:
+                        text = captured
+            summary = helper_excerpt(text) if text else ""
+            term_id = self.ctx.hc_terminal
+            now_ts = self.ctx.clock.time()
+
+            def _mark_advisor_round(items: list[dict[str, Any]]) -> bool:
+                idx = _match_helper(items, term=term_id, running_only=True)
+                if idx < 0:
+                    return False
+                items[idx]["advisor_done_round"] = max(cur_round, int(items[idx].get("advisor_done_round") or 0))
+                items[idx]["advisor_busy"] = False
+                items[idx]["last_used_ts"] = now_ts
+                if summary:
+                    items[idx]["summary"] = summary
+                return True
+
+            update_helper_owner_for(self.ctx, owner_kind, owner_id, slug, _mark_advisor_round)
+            return HelperStopHookResult(finalized=False)
         cmd = self.ctx.procs.pm_command()
         if self.ctx.env.get("CLAUDE_CODE_SESSION_ID") and not data.get("stop_hook_active"):
             return HelperStopHookResult(
@@ -366,6 +414,9 @@ class Helpers:
                 },
             )
         text = helper_result_text(result) if entry.get("result") else ""
+        if entry.get("triage") and not text:
+            # Triage writes an explicit conclusion or calls helper done. Stop alone can mean it is waiting.
+            return HelperStopHookResult(finalized=False)
         fallback = ""
         if not text and entry.get("result"):
             reply = str(data.get("last_assistant_message") or "").strip()
@@ -447,7 +498,7 @@ class Helpers:
                     f"任务 {task} 状态是 {t.get('status')}：只能在未关闭的任务下开 helper",
                 ))
             resolved_repo = t.get("repo") or self.ctx.git.project_root(repo_arg)
-            return "task", t["id"], t["id"], resolved_repo, project_slug(resolved_repo)
+            return "task", t["id"], t["id"], resolved_repo, self.ctx.store.task_project_slug(t)
         if pm:
             resolved_repo = self.ctx.git.project_root(repo_arg)
             rec = self._projects.pm_record(resolved_repo) if resolved_repo else None
@@ -457,7 +508,7 @@ class Helpers:
                     f"没有找到 {resolved_repo or repo_arg} 的 PM 登记",
                 ))
             actual_repo = rec.get("repo") or resolved_repo
-            slug = project_slug(actual_repo)
+            slug = registration_slug(rec)
             return "pm", f"pm-{slug}", "pm", actual_repo, slug
         # Auto-detect from caller terminal.
         if self.ctx.pane:
@@ -467,7 +518,7 @@ class Helpers:
             )
             if rec and not rec.get("archived"):
                 resolved_repo = rec.get("repo") or self.ctx.git.project_root(repo_arg)
-                slug = project_slug(resolved_repo)
+                slug = registration_slug(rec)
                 return "pm", f"pm-{slug}", "pm", resolved_repo, slug
             mine = caller.own_task
             if not mine:
@@ -479,7 +530,7 @@ class Helpers:
                     mine = matches[0]
             if mine:
                 resolved_repo = mine.get("repo") or self.ctx.git.project_root(repo_arg)
-                return "task", mine["id"], mine["id"], resolved_repo, project_slug(resolved_repo)
+                return "task", mine["id"], mine["id"], resolved_repo, self.ctx.store.task_project_slug(mine)
         if require_owner:
             raise Refused(self.ctx.config.tr(
                 "cannot identify caller as a PM or task worker: run from a PM or task terminal, or pass --task <id>",
@@ -639,7 +690,7 @@ class Helpers:
             running_owner = [h for h in existing if h.get("status") == "running"]
             if len(running_owner) >= max_owner:
                 who = ", ".join(f"{h['name']} (hc:{h.get('terminal') or '?'})" for h in running_owner)
-                raise Refused(self.ctx.config.tr(
+                raise CapacityFull(self.ctx.config.tr(
                     f"refused: {owner_id} already has {len(running_owner)}/{max_owner} running helpers: {who}. "
                     "Wait for or stop one first (`pm.py helper wait` / `pm.py helper stop <name>`).",
                     f"已拒绝：{owner_id} 已有 {len(running_owner)}/{max_owner} 个运行中的 helper：{who}。"
@@ -653,7 +704,7 @@ class Helpers:
                     f"{h['name']}({h.get('owner') or '?'}, hc:{h.get('terminal') or '?'})"
                     for h in running_proj
                 ) or self.ctx.config.tr("(none)", "（无）")
-                raise Refused(self.ctx.config.tr(
+                raise CapacityFull(self.ctx.config.tr(
                     f"refused: project {slug} is at capacity ({active_threads} active thread(s) + "
                     f"{len(running_proj)} running helper(s) = {total_proj}/{max_proj}); running helpers: {who}",
                     f"已拒绝：项目 {slug} 已达并发上限（{active_threads} 个在跑线程 + {len(running_proj)} 个在跑 helper "
@@ -747,6 +798,8 @@ class Helpers:
                 "turn_base": None,
                 "summary": "",
             }
+            if req.triage:
+                entry["triage"] = True
             if req.quiet:
                 entry["quiet"] = True
             if for_task:
@@ -844,6 +897,14 @@ class Helpers:
         name: str = "",
     ) -> None:
         """Background brief delivery for `helper start --async` (`_deliver-ready`)."""
+        owner = self.ctx.store.registration(slug) if owner_kind == "pm" else self.ctx.store.task(owner_id)
+        if owner_kind == "pm" and owner:
+            slug = registration_slug(owner)
+        entries = helper_entries(owner)
+        index = _match_helper(entries, term=term, running_only=True)
+        if index < 0 or entries[index].get("handed"):
+            return
+        entry = entries[index]
         seen: dict[str, Any] = {}
         handed = self._workers.send_when_ready(
             term, text, tries=30, pause=2, strict=strict,
@@ -858,17 +919,30 @@ class Helpers:
             if idx < 0:
                 return False
             is_quiet[0] = bool(items[idx].get("quiet"))
-            if items[idx].get("status") != "running":
+            if items[idx].get("status") != "running" or items[idx].get("handed"):
                 return False
             items[idx]["handed"] = bool(handed)
             items[idx]["turn_base"] = turn_base
             return True
 
-        update_helper_owner_for(self.ctx, owner_kind, owner_id, slug, _mark_handed)
+        _, updated = update_helper_owner_for(self.ctx, owner_kind, owner_id, slug, _mark_handed)
+        if not updated:
+            return
         if not handed:
             diag = classify_stuck_screen(self.ctx.hc.read(term))
             summary = diag["summary"] or self.ctx.hc.screen_line(term, width=200)
-            if self.ctx.hc.worker_state(term) in ("exited", "removed"):
+            if entry.get("triage"):
+                task_id = entry["for_task"]
+                explanation = self.ctx.config.tr(
+                    f"Triage of {task_id} could not start ({diag['kind']}). The helper did not receive its brief "
+                    f"or inspect the worker. {summary}",
+                    f"{task_id} 的排查助手未能启动（{diag['kind']}），未收到任务书，也未检查 worker。{summary}",
+                )
+                finalize_helper_for(
+                    self.ctx, owner_kind, owner_id, slug, repo, term=term, name=name, status="blocked",
+                    summary=explanation, kill_term=True, notify=True,
+                )
+            elif self.ctx.hc.worker_state(term) in ("exited", "removed"):
                 finalize_helper_for(
                     self.ctx, owner_kind, owner_id, slug, repo,
                     term=term, name=name, status="failed", summary=summary,
@@ -980,7 +1054,7 @@ class Helpers:
         conclusion = helper_result_text(result_path)
         fallback = ""
         if not conclusion:
-            if is_self:
+            if is_self or entry.get("triage"):
                 cmd = self.ctx.procs.pm_command()
                 raise Refused(self.ctx.config.tr(
                     f"result file {result_path} is missing or empty; write your conclusion there first "
@@ -1000,6 +1074,32 @@ class Helpers:
             fallback = "screen"
 
         summary_val = (summary or "").strip() or helper_excerpt(conclusion)
+        if entry.get("mode") == "advisor" and is_self:
+            term_id = entry.get("terminal") or ""
+            cur_round = int(entry.get("advisor_round") or 1)
+            now_ts = self.ctx.clock.time()
+            marked = [False]
+
+            def _mark_done_round(items: list[dict[str, Any]]) -> bool:
+                idx = _match_helper(items, term=term_id, name=entry.get("name") or "", running_only=True)
+                if idx < 0:
+                    return False
+                prev_done = int(items[idx].get("advisor_done_round") or 0)
+                items[idx]["advisor_done_round"] = max(cur_round, prev_done)
+                items[idx]["advisor_busy"] = False
+                items[idx]["last_used_ts"] = now_ts
+                if summary_val:
+                    items[idx]["summary"] = summary_val
+                marked[0] = prev_done < cur_round
+                return True
+
+            update_helper_owner_for(self.ctx, owner_kind, owner_id, slug, _mark_done_round)
+            final_name = entry.get("name") or "advisor"
+            line = self.ctx.config.tr(
+                f"advisor {final_name} round #{cur_round} ready -> {result_path}",
+                f"顾问 {final_name} 第 {cur_round} 轮建议已就绪 -> {result_path}",
+            )
+            return HelperDoneResult(name=final_name, result=str(result_path), transitioned=marked[0], line=line)
         updated, transitioned = finalize_helper_for(
             self.ctx, owner_kind, owner_id, slug, resolved_repo,
             term=entry.get("terminal") or "", name=entry.get("name") or "",
@@ -1042,7 +1142,7 @@ class Helpers:
         resolved_repo = resolved_repo or ""
         if caller_role != "cli":
             self.authorize_target("wait", caller_role, caller_obj, owner_kind, owner_id)
-        reconcile_owner_helpers_for(self.ctx, owner_kind, owner_id, slug, resolved_repo, notify=False)
+        reconciled = reconcile_owner_helpers_for(self.ctx, owner_kind, owner_id, slug, resolved_repo, notify=False)
 
         def read_helpers() -> list[dict[str, Any]]:
             rec = self.ctx.store.registration(slug) if owner_kind == "pm" else self.ctx.store.task(owner_id)
@@ -1063,11 +1163,12 @@ class Helpers:
                     ))
                 targets.append((items[idx].get("terminal") or "", items[idx].get("name") or n))
         else:
-            running = [h for h in items if h.get("status") == "running"]
-            if not running:
+            newly_blocked = {h["terminal"] for h in reconciled if h.get("triage") and h.get("status") == "blocked"}
+            selected = [h for h in items if h.get("status") == "running" or h.get("terminal") in newly_blocked]
+            if not selected:
                 empty_line = "[]" if as_json else self.ctx.config.tr("no running helpers", "没有运行中的 helper")
                 return HelperWaitResult(items=[], lines=(empty_line,), exit_code=0)
-            targets = [(h.get("terminal") or "", h.get("name") or "") for h in running]
+            targets = [(h.get("terminal") or "", h.get("name") or "") for h in selected]
 
         # Overall wait timeout: explicit --timeout, else max remaining helper timeout + small margin.
         if timeout is not None:

@@ -35,6 +35,10 @@ class Refused(PmError):
     code: int = 1
 
 
+class CapacityFull(Refused):
+    """A helper could not start because its owner or project has reached capacity."""
+
+
 class NotFound(PmError, LookupError):
     """The requested task, project, session, or resource does not exist."""
 

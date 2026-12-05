@@ -316,7 +316,7 @@ class Offline(unittest.TestCase):
             for k, status, pane in (
                 ("live", "in_progress", "hc:t1"), ("gone", "in_progress", "hc:t2"), ("review", "review", "hc:t3"),
                 ("asks", "blocked", "hc:t4"), ("paused", "paused", "hc:t5"), ("merged", "merged", "hc:t6"),
-                ("nopane", "in_progress", ""), ("remote", "in_progress", "hc:mbp/t7"), ("tui", "in_progress", "w1:p2"),
+                ("nopane", "in_progress", ""), ("remote", "in_progress", "hc:remote-a/t7"), ("tui", "in_progress", "w1:p2"),
             )
         }
         self.tui._agents = [{"pane_id": "w9:p1", "name": "x"}]  # herdr answers, and no agent runs in w1:p2
@@ -463,7 +463,8 @@ class Offline(unittest.TestCase):
         path = self.codex / "2026" / "11" / "14" / "rollout-1.jsonl"
         path.parent.mkdir(parents=True)
         path.write_text(
-            json.dumps({"type": "session_meta", "payload": {"id": "c-123", "cwd": self.repo}}) + "\n"
+            json.dumps({"type": "session_meta", "timestamp": "2026-11-14T01:00:01",
+                        "payload": {"id": "c-123", "cwd": self.repo}}) + "\n"
             + json.dumps({"type": "message", "text": f"pm.py update {tid} --status review"}) + "\n"
         )
         self.reattach(tid)

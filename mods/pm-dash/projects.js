@@ -4,7 +4,7 @@ import { div, svg } from 'gpui-kit';
 import { v_flex, h_flex, InputState, Input, Scrollbar } from 'gpui-base';
 import { home, appHome, exec, run, props, closeOverlay, layout, shared, setShared, spaces, panes, terminals, knownAgents, pickFolder, readTextFile, notify, window as appWindow } from 'herdr';
 import {
-  word, withAlpha, solidText, countChips, projectCards, pageTotals, unclaimedBlocked, archiveThreads, archivedDay, age, folderName,
+  dashWord as word, withAlpha, solidText, countChips, projectCards, pageTotals, unclaimedBlocked, archiveThreads, archivedDay, age, folderName,
   ledgerOpen, startArgv, renameArgv, validateProjectName, projectName, agentName, KINDS, lastPmLine, lostSummary, undeliveredSummary, formatTaskNumber, windowControlButtons,
   remotePmArgv, REMOTE_PROBE_SH, REMOTE_LIST_DIRS_SH, REMOTE_MKDIR_SH, LOCAL_GIT_PROBE_SH,
   parseRemoteProbe, parseRemoteDirs, normalizeMachines, initialMachineForDialog, addFolderEntry, removeFolderEntry,
@@ -176,7 +176,7 @@ function line(card, lang, t) {
 function card(v, c, t, now) {
   const lang = v.state.lang, hovered = v.hoverCard === c.key, local = !c.machine;
   const chips = countChips(c.counts);
-  const lostText = lostSummary(lang, c.lost);
+  const lostText = lostSummary(lang, c.lost, { compact: true });
   const undelText = undeliveredSummary(lang, c.undelivered);
   const meta = h_flex().gap(12).items_center().text_size(12).text_color(t.dim)
     .when(Boolean(c.agent), el => el.child(div().child(c.agent)))

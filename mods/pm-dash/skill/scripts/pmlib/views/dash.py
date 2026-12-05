@@ -4,10 +4,10 @@ The HTTP server and browser modules are imported lazily inside `cmd_dash` so ord
 them; they are whitelisted in `tests/test_layers.py` (`LATE_IMPORTS`)."""
 import json
 
-from ..procs import launcher
+from ..procs import skill_dir
 from .state import dash_state
 
-DASH_HTML = launcher().parent.parent / "assets" / "dash.html"
+DASH_HTML = skill_dir() / "assets" / "dash.html"
 
 
 def cmd_dash(a, ctx=None):

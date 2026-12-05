@@ -4,11 +4,14 @@ through its own mailbox and typist lease (`messaging.typist`). Layer 3."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 
 from ..agents.base import READY_MARKS
+from ..agents.sessions import pi_folder, pm_sessions
 from ..caller import Caller
 from ..context import Context
 from ..errors import Refused
@@ -17,11 +20,12 @@ from ..events.stalls import REPORTED_STATUSES, StallWatcher
 from ..events.supervisor import supervisor_env
 from ..home import project_slug
 from ..ledger.ledger import Change, Ledger
-from ..ledger.task import Task, hc_terminal_of
+from ..ledger.task import ATTACHED, Task, hc_terminal_of
 from ..osutil import shell_quote
+from ..messaging.authz import authorize_envelope
 from ..messaging.address import Endpoint, LogicalAddress, parse_legacy_endpoint
-from ..messaging.envelope import P3_DIRECT, Envelope, new_env_id
-from ..messaging.mailbox import MailboxItem
+from ..messaging.envelope import P3_DIRECT, Envelope, extract_env_id, format_deliver_text, new_env_id
+from ..messaging.mailbox import MailboxItem, MailboxStore
 from ..messaging.principal import Principal, resolve_local_principal
 from ..messaging.transport import DeliverOutcome
 from ..project.conversation import Conversation
@@ -38,9 +42,12 @@ from ..messaging.typist import (
     type_item_locked,
     unblock_endpoint,
 )
-from ..terminals.screen import classify_stuck_screen, known_prompt_action
+from ..terminals.screen import (
+    agy_confirmation_menu, agy_workspace_dialog, agy_workspace_drawing, codex_empty_input, is_hook_review_dialog,
+    known_prompt_action,
+)
 from .self_hosted import is_self_hosted_task, send_to_self_hosted, self_hosted_endpoint
-from .sessions import _worker_caller
+from .sessions import _worker_caller, dispatched_with, find_session_for, worker_task_for_hook_for
 
 
 @dataclass(frozen=True)
@@ -94,6 +101,111 @@ def worker_endpoint(term: str, *, kind: str = "") -> Endpoint | None:
     return parse_legacy_endpoint(t if t.startswith("hc:") else f"hc:{t}", agent_kind=kind, runtime_hint="hc")
 
 
+def tui_worker_endpoint(ctx, task, reg):
+    """Resolve a formal worker in the owner's TUI session before handing it a scoped command."""
+    session = reg.get("session")
+    pane, workspace, agent = (task.get(key) for key in ("pane", "workspace", "agent"))
+    if (not session or not pane or pane == reg.get("pane") or not workspace or not agent
+            or not any(a.get("pane_id") == pane and a.get("name") == agent
+                       for a in ctx.tui.agents(session=session))
+            or (ctx.tui.pane_get(pane, session=session) or {}).get("workspace_id") != workspace):
+        raise Refused("worker_identity_unverified")
+    return Endpoint(runtime="tui", terminal=agent, workspace=session)
+
+
+def tui_operation_mailbox(ctx, task, reg):
+    scope = [ctx.store.task_project_slug(task), reg["session"], task["workspace"], task["pane"], task["id"]]
+    key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+    return MailboxStore(ctx.home.endpoint_mailbox("tui-" + key), clock=ctx.clock, typist_dir=ctx.home.typists)
+
+
+def acknowledge_tui_prompt(ctx, prompt, cwd):
+    """Match a native UserPromptSubmit to one in-flight send at the same worker endpoint."""
+    header = prompt.partition("\n")[0]
+    env_id = extract_env_id(header)
+    if not ctx.pane or not env_id or header != "#" + env_id or not ctx.caller.in_tui():
+        return
+    task, _ = worker_task_for_hook_for(ctx, cwd)
+    if not task or task.get("workspace") != ctx.workspace:
+        return
+    reg = ctx.store.registration(ctx.store.task_project_slug(task)) or {}
+    if reg.get("runtime") != "tui" or ctx.tui.socket_session() != reg.get("session"):
+        return
+    ep = tui_worker_endpoint(ctx, task, reg)
+    mailbox = tui_operation_mailbox(ctx, task, reg)
+    item = mailbox.get(env_id)
+    if (item and item.envelope.kind == "cmd.send" and item.envelope.cause.get("task_id") == task["id"]
+            and item.target_endpoint_uid == ep.uid and (item.intent or item.state == "typed")
+            and format_deliver_text(item.envelope) == prompt):
+        mailbox.transition(env_id, "consumed", from_states=("accepted", "typed"), clear_intent=True)
+
+
+def tui_send_receipt(ctx, task, reg, op):
+    mailbox = tui_operation_mailbox(ctx, task, reg)
+    item = mailbox.get_by_key(op)
+    if (not item or item.envelope.kind != "cmd.send" or item.envelope.cause.get("task_id") != task["id"]
+            or not (item.state == "typed" or item.state == "accepted" and item.intent)):
+        return item
+    # Workers without a prompt hook can prove consumption from their persisted user turn.
+    kind = dispatched_with(task)[0]
+    reader = ctx.agents.sessions_reader()
+    if reader is None or pm_sessions is None:
+        return item
+    try:
+        if kind == "pi":
+            cwd = task.get("worktree") or task.get("in_place") or task.get("repo")
+            if not cwd:
+                return item
+            folder = ctx.agents.pi_sessions / pi_folder(Path(cwd).resolve())
+            paths = sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+            sessions = []
+            for path in paths[:4]:
+                if path.is_symlink() or not path.resolve().is_relative_to(ctx.agents.pi_sessions.resolve()):
+                    continue
+                sid, where = pm_sessions.pi_read_meta_head(path)
+                if sid and where and Path(where).resolve() == Path(cwd).resolve():
+                    sessions.append({"kind": kind, "id": sid, "path": str(path)})
+        else:
+            session = find_session_for(ctx, task)
+            sessions = [session] if session else []
+        anchor = "#" + item.envelope.env_id
+        rendered = format_deliver_text(item.envelope)
+        for session in sessions:
+            for entry in reader.turns(session, limit=40).items:
+                text = entry.get("text", "")
+                if (entry.get("type") == "user" and isinstance(text, str)
+                        and (text.partition("\n")[0] == anchor or (anchor in rendered and text == rendered))):
+                    return mailbox.transition(item.envelope.env_id, "consumed", from_states=("accepted", "typed"),
+                                              clear_intent=True)
+    except (pm_sessions.SessionError, OSError):
+        pass
+    return item
+
+
+def send_tui_operation(ctx, task, reg, text, op, kind, *, before_type=None):
+    ep = tui_worker_endpoint(ctx, task, reg)
+    slug = ctx.store.task_project_slug(task)
+    envelope = terminal_envelope(ctx, text, kind=kind, task_id=task["id"], target=ep.terminal,
+                                 idempotency_key=op, sender=Principal.pm(slug, epoch=reg.get("epoch") or 1),
+                                 cause={"tui_operation": True})
+    mailbox = tui_operation_mailbox(ctx, task, reg)
+    lease = TypistLease(ctx, ep, mailbox)
+    if not lease.try_acquire():
+        raise Refused("worker_busy")
+    try:
+        item, fresh = mailbox.enqueue(envelope, endpoint_epoch=ep.epoch, target_endpoint_uid=ep.uid)
+        if not fresh:
+            raise Refused("previous_effect_unverified")
+        tui_worker_endpoint(ctx, task, reg)
+        if before_type:
+            before_type()
+        _, outcome = type_item_locked(ctx, mailbox, ep, item, transport_for(ctx, ep), timeout_s=70, close=False)
+        if outcome.status != "typed":
+            raise Refused("worker_delivery_unverified")
+    finally:
+        lease.release()
+
+
 def terminal_envelope(
     ctx: Context,
     text: str,
@@ -110,10 +222,10 @@ def terminal_envelope(
     """An envelope for a worker / reviewer / helper terminal: `text` as the body, who sends it, and the task and
     project it is about (`cause`, read by whoever types it to run that send's reactions)."""
     now = now_ms_of(ctx)
-    project = project_slug(repo) if repo else ""
+    project = sender.project if sender and sender.role == "pm" else project_slug(repo) if repo else ""
     who = sender if sender is not None else resolve_local_principal(ctx, project)
     why = {"kind": kind.split(".", 1)[-1], "task_id": task_id, "repo": repo, **dict(cause or {})}
-    return Envelope(
+    env = Envelope(
         env_id=new_env_id(now),
         idempotency_key=idempotency_key,
         schema_version=1,
@@ -126,6 +238,9 @@ def terminal_envelope(
         priority=priority,
         body={"text": text},
     )
+    if sender and not authorize_envelope(sender, env).allowed:
+        raise Refused("scope_denied")
+    return env
 
 
 def took_in(ctx: Context, ep: Endpoint, item: MailboxItem, out: DeliverOutcome) -> bool:
@@ -276,6 +391,37 @@ def _round_handed_for(ctx: Context, task_id: str, term: str, turn: int | None = 
     Ledger(ctx).change(task_id, _set_round)
 
 
+def _remote_worktree_matches(ctx: Context, task_id: str, term: str, trust: str | Path | None) -> bool:
+    """RemoteWorkspace.prepare chose this exact path on this machine, including custom worktree roots."""
+    path = PurePosixPath(str(trust or ""))
+    if not path.is_absolute() or ".." in path.parts or not task_id:
+        return False
+    task = ctx.store.task(task_id) or {}
+    remote = task.get("remote")
+    machine, _, terminal = term.partition("/")
+    return (isinstance(remote, Mapping) and task.get("status") in ATTACHED and not task.get("retired")
+            and hc_terminal_of(task) == term and task.get("pane") in (None, "", f"hc:{term}")
+            and remote.get("machine") == machine and remote.get("terminal") == terminal
+            and remote.get("worktree") == str(trust))
+
+
+def _trusted_dir_kind(ctx: Context, trust: str | Path | None, term: str, task_id: str) -> str:
+    if not trust:
+        return ""
+    target = term.removeprefix("hc:")
+    remote = "/" in target
+    if remote and task_id:
+        return "worktree" if _remote_worktree_matches(ctx, task_id, target, trust) else ""
+    if not remote and ctx.git.is_owned_worktree(trust):
+        return "worktree"
+    return "quick" if ctx.home.is_owned_quick_work(trust, remote=remote) else ""
+
+
+def is_trusted_dir(ctx: Context, trust: str | Path | None, *, term: str = "", task_id: str = "") -> bool:
+    """True for a managed worker worktree or QuickSession sandbox on the selected machine."""
+    return bool(_trusted_dir_kind(ctx, trust, term, task_id))
+
+
 def send_when_ready_for(
     ctx: Context,
     term: str,
@@ -288,16 +434,19 @@ def send_when_ready_for(
     stop_on_exit: bool = False,
     kind: str = "",
     seen: dict[str, Any] | None = None,
+    task_id: str = "",
+    checkpoint: Callable[[], None] | None = None,
+    sender: Principal | None = None,
 ) -> bool:
     """Type text into an agent once its input is ready; a send that comes too early is refused."""
-    if getattr(ctx, "_legacy", False) and send_when_ready is not _DEFAULT_SEND_WHEN_READY:
+    if not checkpoint and getattr(ctx, "_legacy", False) and send_when_ready is not _DEFAULT_SEND_WHEN_READY:
         return bool(send_when_ready(
             term, text, tries=tries, pause=pause, strict=strict, trust=trust,
-            stop_on_exit=stop_on_exit, kind=kind, seen=seen,
+            stop_on_exit=stop_on_exit, kind=kind, seen=seen, **({"task_id": task_id} if task_id else {}),
         ))
     return _send_when_ready_impl(
         ctx, term, text, tries=tries, pause=pause, strict=strict, trust=trust,
-        stop_on_exit=stop_on_exit, kind=kind, seen=seen,
+        stop_on_exit=stop_on_exit, kind=kind, seen=seen, task_id=task_id, checkpoint=checkpoint, sender=sender,
     )
 
 
@@ -313,6 +462,9 @@ def _send_when_ready_impl(
     stop_on_exit: bool = False,
     kind: str = "",
     seen: dict[str, Any] | None = None,
+    task_id: str = "",
+    checkpoint: Callable[[], None] | None = None,
+    sender: Principal | None = None,
 ) -> bool:
     """The brief goes in as a `cmd.brief` envelope of the terminal's own mailbox, and the prompt keys and the
     send happen only while this holds the terminal's typist lease (a look where another typist has it is skipped;
@@ -323,16 +475,23 @@ def _send_when_ready_impl(
     ep = worker_endpoint(term, kind=kind)
     if ep is None:
         return False
-    allow_trust = ctx.git.is_owned_worktree(trust)
+    trust_kind = _trusted_dir_kind(ctx, trust, term, task_id)
+    allow_trust = bool(trust_kind)
+    # Codex's first input can open a trust dialog before it starts reporting turns.
+    verify_start = strict and kind == "codex" and trust_kind == "worktree"
     handled_counts = {"trust": 0, "update": 0}
-    env = terminal_envelope(ctx, text, kind="cmd.brief", target=term, cause={"retry_unstarted": True})
+    last_unblock_attempt: int | None = None
+    retry_after_dialog = None
+    drawing_screen = None
+    confirm_only = not str(text or "")
+    env = None if confirm_only else terminal_envelope(ctx, text, kind="cmd.brief", target=term, sender=sender, cause={"retry_unstarted": True})
     mailbox = endpoint_mailbox(ctx, ep)
-    env_id = env.env_id
+    env_id = env.env_id if env is not None else ""
     transport = transport_for(ctx, ep)
     lease = TypistLease(ctx, ep, mailbox, ttl_s=float(pause) * 2 + 80.0)
 
     def _done(info: Mapping[str, Any]) -> bool:
-        cur = mailbox.get(env_id)
+        cur = mailbox.get(env_id) if env_id else None
         if cur is not None and cur.state == "typed":
             mailbox.transition(env_id, "answered", now_ms=now_ms_of(ctx), meta={"closed": "taken"})
         if seen is not None:
@@ -342,40 +501,108 @@ def _send_when_ready_impl(
     try:
         for attempt in range(tries):
             ctx.clock.sleep(pause)
+            if checkpoint:
+                checkpoint()
+            if (ep.machine and task_id and
+                    (not allow_trust or not _remote_worktree_matches(ctx, task_id, ep.hc_target, trust))):
+                if seen is not None:
+                    seen["remote_dispatch_changed"] = True
+                break  # A queued delivery must not type into a worker the task has since replaced.
             info = ctx.hc.get_raw(term) or {}
             if stop_on_exit and info.get("state") not in (None, "live"):
                 break
-            cur = mailbox.get(env_id)  # None until the first look that types it
+            cur = mailbox.get(env_id) if env_id else None  # None until the first look that types it
             if cur is not None and cur.is_terminal():
                 return cur.state == "answered"
             if cur is not None and cur.state == "typed" and turn_moved_on(
                     info, int(cur.meta.get("typed_pre_turn") or 0), int(cur.meta.get("typed_pre_status_ms") or 0)):
                 return _done(info)
             status = info.get("status")
+            status_state = (status.get("state") if isinstance(status, Mapping) else status) or ""
             screen = ""
-            if not status or (status or {}).get("state") in ("blocked", "error") or allow_trust:
+            if not status_state or status_state in ("blocked", "error") or allow_trust or kind in ("agy", "codex"):
                 screen = ctx.hc.read(term)
+            if screen and kind == "codex" and is_hook_review_dialog(screen):
+                if seen is not None:
+                    seen["hook_review"] = True
+                break
             if screen:
-                pkind, keys = known_prompt_action(screen, allow_trust=allow_trust)
+                pkind, keys = known_prompt_action(screen, allow_trust=allow_trust, trust_dir=trust, agent_kind=kind)
+                dialog = agy_workspace_dialog(screen) if kind == "agy" else None
+                if kind == "agy" and not keys and not dialog and agy_confirmation_menu(screen, agent_kind=kind):
+                    # Agy draws its trust menu over several frames: a partial workspace menu gets one more look.
+                    # Any other menu, or one that stays the same, is held for a person.
+                    if (agy_workspace_drawing(screen) and screen != drawing_screen and attempt < tries - 1):
+                        drawing_screen = screen
+                        continue
+                    if seen is not None:
+                        seen["agy_dialog"] = "approval"
+                    break
+                drawing_screen = None
+                if dialog and keys and handled_counts["trust"] and attempt < tries - 1:
+                    continue  # Let the menu disappear. A delayed redraw is not a second consent request.
+                if dialog and (not keys or handled_counts["trust"]):
+                    if seen is not None:
+                        seen["agy_dialog"] = "trust"
+                    break
                 if keys and handled_counts.get(pkind, 0) < 2:
-                    if lease.try_acquire() and unblock_endpoint(ctx, ep, keys, transport=transport, lease=lease):
+                    if not lease.try_acquire():
+                        continue
+                    if dialog and task_id and not ep.machine:
+                        task = ctx.store.task(task_id) or {}
+                        if (task.get("status") != "in_progress" or task.get("retired")
+                                or hc_terminal_of(task) != term or task.get("worktree") != dialog[0]):
+                            if seen is not None:
+                                seen["agy_dialog"] = "trust"
+                            break
+                    if unblock_endpoint(ctx, ep, keys, expected_screen=screen, transport=transport, lease=lease):
                         handled_counts[pkind] = handled_counts.get(pkind, 0) + 1
+                        last_unblock_attempt = attempt
+                        retry_after_dialog = pkind if cur is not None and cur.state == "typed" else None
                     continue
-            # Never blindly type into a blocking startup dialog or error screen even when strict=False (e.g. agy).
-            blocking_dialog = bool(screen and classify_stuck_screen(screen)["kind"] in (
-                "trust", "update", "hook_review", "mcp", "permission", "quota", "auth"))
-            # Without strict, a program that reports no status at all gets the text after a short wait.
-            ready = status.get("state") in ("idle", "done") if status else (not strict and not blocking_dialog and attempt >= 2)
+            # Only a verified active bottom interactive dialog (trust/update) blocks delivery; never use broad keyword
+            # matching (`classify_stuck_screen`) to block an idle agent whose prior reply mentioned words like
+            # "trust this folder", "429", or "rate limit".
+            active_prompt = bool(screen and known_prompt_action(screen, allow_trust=True)[1])
+            # After dismissing a startup dialog on a stateless terminal, give the TUI 2 polls to finish booting.
+            min_stateless = max(2, last_unblock_attempt + 2) if last_unblock_attempt is not None else 2
+            ready_states = ("working", "idle", "done") if confirm_only else ("idle", "done")
+            if status_state:
+                ready = (not active_prompt) and (status_state in ready_states)
+            elif confirm_only:
+                # For `takes_prompt=True` startup confirmation, allow exit once non-empty interactive/output text
+                # appears with no active startup dialog (avoiding a 60s wait when hooks/status have not fired).
+                min_output = (last_unblock_attempt + 1) if last_unblock_attempt is not None else 1
+                ready = (not strict) and (not active_prompt) and bool(screen.strip()) and (attempt >= min_output)
+            else:
+                # Without strict, a program that reports no status at all gets the text after a short wait.
+                ready = (not strict) and (not active_prompt) and (attempt >= min_stateless)
+            stateless_retry = (verify_start and retry_after_dialog == "trust" and not status_state
+                               and codex_empty_input(screen))
             marked = False
-            if not ready and not blocking_dialog and kind and not (status or {}).get("state"):
+            if not ready and not active_prompt and kind and not status_state:
                 if not screen:
                     screen = ctx.hc.read(term)
-                marked = any(m in screen for m in READY_MARKS.get(kind, ()))
+                marked = stateless_retry or any(m in screen for m in READY_MARKS.get(kind, ()))
+            if confirm_only:
+                if ready or marked:
+                    return _done(info)
+                continue
             if not (ready or marked) or not lease.try_acquire():
                 continue
+            if kind == "agy" and ctx.hc.read(term) != screen:
+                continue
             if cur is None:
+                assert env is not None
                 _mailbox, cur = enqueue_for_endpoint(ctx, ep, env)
             elif cur.state == "typed":  # typed earlier without its turn starting, and nothing moved since
+                if verify_start and cur.meta.get("typed_started") is None:
+                    # A startup dialog may consume the first submission. Retry only once Codex has
+                    # returned to idle or to its empty startup composer, with no pending draft.
+                    if not (retry_after_dialog and (status_state == "idle" or stateless_retry) and attempt >= min_stateless
+                            and not (info.get("has_draft") or info.get("draft"))):
+                        continue
+                retry_after_dialog = None
                 cur = mailbox.transition(env_id, "accepted", now_ms=now_ms_of(ctx), hold_reason="retry_unstarted",
                                          clear_intent=True)
             if cur.state != "accepted":
@@ -383,11 +610,11 @@ def _send_when_ready_impl(
             cur, out = type_item_locked(ctx, mailbox, ep, cur, transport, timeout_s=70.0, close=False)
             if out.status != "typed":
                 continue
-            # A program that reports no status cannot say a turn started: the text went in, it is not typed again.
-            if out.started_turn is not False or marked:
+            # A ready marker permits typing. It cannot acknowledge a managed Codex worker's first turn.
+            if out.started_turn is True or (not verify_start and (out.started_turn is None or marked)):
                 return _done(info)
         # Given up: the brief fails while the lease is still held, so no other drain types it later.
-        cur = mailbox.get(env_id)
+        cur = mailbox.get(env_id) if env_id else None
         if cur is not None and cur.state in ("accepted", "typed"):
             mailbox.transition(cur.envelope.env_id, "failed", now_ms=now_ms_of(ctx), error="not_ready",
                                hold_reason="not_ready", clear_intent=True)
@@ -407,16 +634,17 @@ def send_async_later_for(
     timeout: int = 180,
     kind: str = "cmd.send",
     idempotency_key: str = "",
+    sender: Principal | None = None,
 ) -> bool:
     """Queue `message` for herdr-core terminal `term` and leave typing it to a detached drain of that terminal's
     mailbox, so the PM never blocks."""
-    if getattr(ctx, "_legacy", False) and send_async_later is not _DEFAULT_SEND_ASYNC_LATER:
+    if sender is None and getattr(ctx, "_legacy", False) and send_async_later is not _DEFAULT_SEND_ASYNC_LATER:
         return bool(send_async_later(
             term, message, task_id=task_id, repo=repo, pre_turn=pre_turn, timeout=timeout,
         ))
     return _send_async_later_impl(
         ctx, term, message, task_id=task_id, repo=repo, pre_turn=pre_turn, timeout=timeout, kind=kind,
-        idempotency_key=idempotency_key,
+        idempotency_key=idempotency_key, sender=sender,
     )
 
 
@@ -450,10 +678,11 @@ def _send_async_later_impl(
     timeout: int = 180,
     kind: str = "cmd.send",
     idempotency_key: str = "",
+    sender: Principal | None = None,
 ) -> bool:
     del pre_turn  # the drain records the terminal's turn right before it types (the C3 intent)
     env = terminal_envelope(ctx, str(message), kind=kind, task_id=task_id, repo=repo, target=term,
-                            idempotency_key=idempotency_key, cause={"round": bool(task_id), "react": True})
+                            idempotency_key=idempotency_key, sender=sender, cause={"round": bool(task_id), "react": True})
     queue_send_for(ctx, term, env, timeout=timeout)
     return True
 
@@ -601,10 +830,11 @@ def send_when_ready(
     stop_on_exit: bool = False,
     kind: str = "",
     seen: dict[str, Any] | None = None,
+    task_id: str = "",
 ) -> bool:
     return _send_when_ready_impl(
         Context.from_env(), term, text, tries=tries, pause=pause, strict=strict,
-        trust=trust, stop_on_exit=stop_on_exit, kind=kind, seen=seen,
+        trust=trust, stop_on_exit=stop_on_exit, kind=kind, seen=seen, task_id=task_id,
     )
 
 

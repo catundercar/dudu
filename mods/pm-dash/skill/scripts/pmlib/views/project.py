@@ -32,6 +32,8 @@ def cmd_project_session(a, ctx=None):
         home=ctx.home,
         claude_projects=ctx.agents.claude_projects,
         agy_dir=ctx.agents.agy_dir,
+        codex_sessions=ctx.agents.codex_sessions,
+        pi_sessions=ctx.agents.pi_sessions,
     )
     supported = reader.supported_kinds
     hints = task_workdirs_for(ctx, task)
@@ -46,7 +48,10 @@ def cmd_project_session(a, ctx=None):
         if kind not in supported:
             sys.exit(f"session kind {kind!r} is not supported")
         sid = kept["id"]
-        path = reader.transcript({"kind": kind, "id": sid, "hints": hints})
+        lookup = {"kind": kind, "id": sid, "hints": hints}
+        if kept.get("path"):
+            lookup["path"] = kept["path"]
+        path = reader.transcript(lookup)
         if path is None:
             sys.exit(f"transcript not found for task {a.id} (session {sid})")
         session = {"kind": kind, "id": sid, "path": str(path), "hints": hints}

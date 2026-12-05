@@ -1,6 +1,7 @@
+// GENERATED from mods/_shared/runtime/error_log.js@d7343a126708 — DO NOT EDIT DIRECTLY
 // Persistent error log for Herdr mods (<ledgerHome>/cache/mod-errors.log).
-// pm-dash's error_log.js is the source; pm-nav and pm-project carry identical copies
-// (a mod cannot import another's code; model.test.mjs checks).
+// `mods/_shared/runtime/error_log.js` is the single source; `scripts/sync_shared.py`
+// syncs identical copies into pm-dash, pm-nav and pm-project.
 
 import { execPython } from './python.js';
 

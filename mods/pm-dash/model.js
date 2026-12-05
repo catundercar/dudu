@@ -1,50 +1,143 @@
-export const STEP_LABEL_UNITS = 24; // ~12 CJK chars or 24 ASCII chars for short step labels
-export const PLAN_STRINGS = {
-  en: {
-    reviewing: 'Reviewing',
-    planTitle: 'Steps',
-    planProgress: (done, total) => `${done}/${total}`,
-    planAutoReview: 'Auto-review',
-    planAutoReviewTip: 'Auto-starts an independent reviewer on commit',
-    planNoReview: 'No review',
-    planNoReviewTip: 'No code review in this task plan',
-    planRound: n => `R${n}`,
-    planFoldedRounds: n => n === 1 ? 'R1' : `R1–${n}`,
-    planFallbackWork: 'Work',
-    planFallbackReview: 'Review',
-    planFallbackDone: 'Done',
-    planPostStep: (done, total, step) => `${done}/${total} · ${step}`,
-    depsTitle: 'Waiting',
-    depsReady: 'Ready to dispatch',
-    depsJumpTip: title => `Open ${title}`,
-    depsAbandoned: 'Abandoned',
-    depsMissing: 'Missing',
-    substepsFoldTip: (done, total) => `${done}/${total} sub-steps`,
-    detailReviewStepTip: 'Click to toggle review window',
-  },
-  zh: {
-    reviewing: '审查中',
-    planTitle: '步骤',
-    planProgress: (done, total) => `${done}/${total}`,
-    planAutoReview: '自动审',
-    planAutoReviewTip: '提交后自动拉起独立审查',
-    planNoReview: '免审',
-    planNoReviewTip: '本任务计划不含代码审查',
-    planRound: n => `第${n}轮`,
-    planFoldedRounds: n => n === 1 ? '第1轮' : `第1-${n}轮`,
-    planFallbackWork: '执行',
-    planFallbackReview: '审查',
-    planFallbackDone: '完成',
-    planPostStep: (done, total, step) => `${done}/${total} · ${step}`,
-    depsTitle: '等待',
-    depsReady: '可以派了',
-    depsJumpTip: title => `跳转到 ${title}`,
-    depsAbandoned: '已放弃',
-    depsMissing: '不存在',
-    substepsFoldTip: (done, total) => `${done}/${total} 个子步骤`,
-    detailReviewStepTip: '点击开关审查小窗',
-  },
-};
+import {
+  withAlpha,
+  isDarkTheme,
+  mixHex,
+  tonalSurfaces,
+  solidText,
+} from './shared/tokens/surfaces.js';
+import { parseRemoteStatesEnvelope } from './shared/normalize/state.js';
+import { folderName } from './shared/domain/paths.js';
+import {
+  terminalFor,
+  terminalTargetFor,
+  focusPlan,
+  AGENT_PROGRAM_NAMES,
+  agentProgramName as agentName,
+} from './shared/domain/terminals.js';
+import {
+  foldReviews,
+  disconnected,
+  isClosedTask,
+  reviewWorking,
+  lostSummary,
+  taskNumber,
+  formatTaskNumber,
+  cleanTaskLog,
+  taskDependencies,
+} from './shared/domain/threads.js';
+import {
+  STEP_LABEL_UNITS,
+  PLAN_STRINGS,
+  inferStepAnchor,
+  parsePlanItems,
+  taskSteps,
+  isPostGateTask,
+} from './shared/domain/steps.js';
+import {
+  mergeStates,
+  projectCounts,
+  projectName,
+  lastEventAt,
+  age,
+  archivedDay,
+} from './shared/domain/merge.js';
+import {
+  TOOLTIP_MAX_WIDTH,
+  TOOLTIP_MIN_WIDTH,
+  TOOLTIP_MAX_LINES,
+  TOOLTIP_FONT_SIZE,
+  TOOLTIP_LINE_HEIGHT,
+  TOOLTIP_PAD_X,
+  TOOLTIP_PAD_Y,
+  TOOLTIP_MARGIN,
+  TOOLTIP_GAP,
+  tooltipMaxWidth,
+  wrapTooltipText,
+  clampTooltipRect,
+  tooltipLayout,
+  windowControlButtons,
+} from './shared/domain/ui.js';
+import {
+  LEDGER_HOME_SH,
+  PM_SCRIPTS,
+  remoteStateCommand,
+  remotePmArgv,
+  REMOTE_PROBE_SH,
+  REMOTE_LIST_DIRS_SH,
+  REMOTE_MKDIR_SH,
+  parseRemoteProbe,
+  parseRemoteDirs,
+} from './shared/runtime/remote.js';
+
+export {
+  withAlpha,
+  isDarkTheme,
+  mixHex,
+  tonalSurfaces,
+  solidText,
+} from './shared/tokens/surfaces.js';
+export { folderName } from './shared/domain/paths.js';
+export {
+  terminalFor,
+  terminalTargetFor,
+  focusPlan,
+  AGENT_PROGRAM_NAMES as AGENT_NAMES,
+  agentProgramName as agentName,
+} from './shared/domain/terminals.js';
+export {
+  foldReviews,
+  disconnected,
+  isClosedTask,
+  reviewWorking,
+  lostSummary,
+  taskNumber,
+  formatTaskNumber,
+  cleanTaskLog,
+  taskDependencies,
+} from './shared/domain/threads.js';
+export {
+  STEP_LABEL_UNITS,
+  PLAN_STRINGS,
+  inferStepAnchor,
+  parsePlanItems,
+  taskSteps,
+  isPostGateTask,
+} from './shared/domain/steps.js';
+export {
+  mergeStates,
+  projectCounts,
+  projectName,
+  lastEventAt,
+  age,
+  archivedDay,
+} from './shared/domain/merge.js';
+export {
+  TOOLTIP_MAX_WIDTH,
+  TOOLTIP_MIN_WIDTH,
+  TOOLTIP_MAX_LINES,
+  TOOLTIP_FONT_SIZE,
+  TOOLTIP_LINE_HEIGHT,
+  TOOLTIP_PAD_X,
+  TOOLTIP_PAD_Y,
+  TOOLTIP_MARGIN,
+  TOOLTIP_GAP,
+  tooltipMaxWidth,
+  wrapTooltipText,
+  clampTooltipRect,
+  tooltipLayout,
+  windowControlButtons,
+} from './shared/domain/ui.js';
+export {
+  LEDGER_HOME_SH,
+  PM_SCRIPTS,
+  remoteStateCommand,
+  remotePmArgv,
+  REMOTE_PROBE_SH,
+  REMOTE_LIST_DIRS_SH,
+  REMOTE_MKDIR_SH,
+  parseRemoteProbe,
+  parseRemoteDirs,
+} from './shared/runtime/remote.js';
 
 const STRINGS = {
   en: {
@@ -155,10 +248,15 @@ const STRINGS = {
     tokKpiTotalSub: (i, o, c) => `In ${i} · Out ${o} · Cache ${c}`,
     tokKpiReqs: 'Requests & Threads', tokKpiErr: n => `${n} ${n === 1 ? 'error' : 'errors'}`,
     tokKpiCost: 'Est. API Cost', tokKpiSaved: s => `Saved ${s}`,
+    tokKpiSavedTip: 'Estimated net prompt-cache savings at API list rates: cache-read discount minus cache-write surcharge (min $0). Reference only; subscriptions are not billed per token.',
     tokKpiCostSub: 'API list-rate equiv · sub not billed',
     tokKpiHit: 'Cache Hit Rate', tokKpiHitTag: 'of prompt',
     tokKpiHitSub: (p, br) => br ? `Prompt ${p} · ${br}` : `Prompt ${p}`,
     tokDedupHint: 'Local logs & subagents deduplicated',
+    tokDedupTip: 'Incrementally parsed from local agent logs (~/.claude, ~/.gemini/antigravity-cli, ~/.codex, ~/.pi) into a local SQLite cache. Requests and subagents are deduplicated and attributed to projects/threads by session ID and working directory.',
+    tokAdhocTag: 'Local',
+    tokAdhocSub: 'Local standalone sessions (outside ledger)',
+    tokAdhocTip: 'Standalone manual sessions matched to this project directory from local agent logs (Claude / agy / Codex / pi), not linked to a ledger task.',
     tokScopeAll: 'All projects', tokScopeOne: name => `${name}`,
     tokCacheMs: ms => `incremental cache ${ms}ms`,
     tokChartSubHour: 'Hourly today · stacked by runtime',
@@ -285,10 +383,15 @@ const STRINGS = {
     tokKpiTotalSub: (i, o, c) => `输入 ${i} · 输出 ${o} · 缓存 ${c}`,
     tokKpiReqs: '请求与任务', tokKpiErr: n => `${n} 次异常`,
     tokKpiCost: '估算费用', tokKpiSaved: s => `缓存省 ${s}`,
+    tokKpiSavedTip: '按 API 标价估算的提示词缓存净节省：缓存读折扣减去缓存写溢价（最低为 $0）。仅供参考，订阅制不按量扣款。',
     tokKpiCostSub: 'API 等效单价估算 · 订阅制不扣款',
     tokKpiHit: '缓存命中率', tokKpiHitTag: '占提示词',
     tokKpiHitSub: (p, br) => br ? `提示词 ${p} · ${br}` : `提示词 ${p}`,
     tokDedupHint: '本地会话日志与子代理已去重合并',
+    tokDedupTip: '增量只读解析本机各 Agent 原始日志（~/.claude、~/.gemini/antigravity-cli、~/.codex、~/.pi）并缓存到本地 SQLite；请求与子代理按会话 ID 及项目目录归属并去重合并，不调外部账单 API。',
+    tokAdhocTag: '本地',
+    tokAdhocSub: '本机独立手动会话（未挂任务）',
+    tokAdhocTip: '从本机 Agent 原始会话日志（Claude / agy / Codex / pi）按项目目录自动识别出的独立手动会话，未挂在台账任务下。',
     tokScopeAll: '全部项目', tokScopeOne: name => `${name} 项目`,
     tokCacheMs: ms => `增量游标缓存 ${ms}ms`,
     tokChartSubHour: '今日按小时 · 堆叠色区分运行时',
@@ -310,10 +413,11 @@ const STRINGS = {
     ...PLAN_STRINGS.zh,
   },
 };
-export function word(lang, key, ...args) {
+function word(lang, key, ...args) {
   const value = STRINGS[lang === 'zh' ? 'zh' : 'en'][key];
   return typeof value === 'function' ? value(...args) : value ?? key;
 }
+export { word as dashWord };
 export const label = (lang, status) => word(lang, status) || status || word(lang, 'unknown');
 
 // Facts come from setup.py --status, per agent with a summary. Ready: at least one
@@ -337,34 +441,10 @@ export function shouldRecheckSetup(status, busy = false, checking = false) {
   return !busy && !checking && (status === 'missing' || status === 'outdated');
 }
 
-// The ledger home pm.py uses: PM_HOME, else ~/.claude/pm where an earlier install
-// keeps it (not when ~/.claude/pm symlinks to ~/.dudu), else ~/.dudu. `pm.py state`
-// reports it as `home`; this shell line answers the same question before the first
-// state arrives.
-export const LEDGER_HOME_SH = 'if [ -n "$PM_HOME" ]; then printf %s "$PM_HOME"; ' +
-  'elif [ -d "$HOME/.claude/pm" ] && ! [ "$HOME/.claude/pm" -ef "$HOME/.dudu" ]; then printf %s "$HOME/.claude/pm"; else printf %s "$HOME/.dudu"; fi';
-
-// Where another machine may keep pm.py: the desktop bundle, then each agent's skill folder.
-export const PM_SCRIPTS = ['.config/herdr-app/mods/pm-dash/skill/scripts/pm.py', '.claude/skills/pm/scripts/pm.py',
-  '.codex/skills/pm/scripts/pm.py', '.pi/agent/skills/pm/scripts/pm.py'];
-
-// One shell line for `hc exec --on <machine>`: run `state` with the first script that exists.
-export function remoteStateCommand(scripts = PM_SCRIPTS) {
-  return `for f in ${scripts.map(path => `"$HOME/${path}"`).join(' ')}; do ` +
-    'if [ -f "$f" ]; then exec python3 "$f" state; fi; done; echo "pm.py not found" >&2; exit 127';
-}
-
 // A PM card's status line names its agent program quietly when the ledger knows it.
 export function pmStatusText(lang, row) {
   return [label(lang, row.live), row.agent].filter(Boolean).join(' · ');
 }
-
-// A task in progress whose terminal is gone (`pm.py state`: offline) is no work going on.
-export const disconnected = row => Boolean(row?.offline) && row.status === 'in_progress';
-
-// True when an offline task's terminal was ended on purpose (`closed` from `pm.py state`, matching `pane`).
-export const isClosedTask = row => Boolean(row?.offline && row?.closed && typeof row.closed === 'object'
-  && !Array.isArray(row.closed) && (!row.closed.pane || !row.pane || row.closed.pane === row.pane));
 
 export function taskStatusText(lang, row) {
   if (row.cleanup) return word(lang, 'cleanup');
@@ -374,23 +454,6 @@ export function taskStatusText(lang, row) {
   if (row.status === 'review' && isClosedTask(row)) return word(lang, 'reviewClosed');
   if (['review', 'paused', 'proposed', 'done', 'merged', 'released', 'abandoned', 'cancelled'].includes(row.status)) return label(lang, row.status);
   return row.live === 'working' ? word(lang, 'workingNow') : label(lang, row.status);
-}
-
-export function lostSummary(lang, lost) {
-  if (!lost || typeof lost !== 'object') return '';
-  const hasPm = Boolean(lost.pm && typeof lost.pm === 'object');
-  const n = Array.isArray(lost.threads) ? lost.threads.length : 0;
-  if (!hasPm && !n) return '';
-  const restart = Boolean(lost.restart);
-  if (lang === 'zh') {
-    if (hasPm && n) return restart ? `重启后 PM 和 ${n} 个 agent 没回来` : `PM 和 ${n} 个 agent 停了`;
-    if (hasPm) return restart ? '重启后 PM 没回来' : 'PM 停了';
-    return restart ? `重启后 ${n} 个 agent 没回来` : `${n} 个 agent 停了`;
-  }
-  const agentsWord = n === 1 ? '1 agent' : `${n} agents`;
-  if (hasPm && n) return restart ? `PM and ${agentsWord} did not come back` : `PM and ${agentsWord} stopped`;
-  if (hasPm) return restart ? 'PM did not come back' : 'PM stopped';
-  return restart ? `${agentsWord} did not come back` : `${agentsWord} stopped`;
 }
 
 // What waits undelivered for a project's PM (`pm.py state` pms[].undelivered): the events of a batch
@@ -403,26 +466,6 @@ export function undeliveredSummary(lang, undelivered) {
   const secs = Math.max(60, Number(undelivered.waiting_seconds) || 0);
   const dur = age(secs * 1000, lang);
   return lang === 'zh' ? `${count} 条未送达（${dur}）` : `${count} undelivered (${dur})`;
-}
-
-// Task numbers (`#42`) assigned per project; absent on review threads and older remote peers.
-// pm-project and pm-dash keep identical copies of `taskNumber` and `formatTaskNumber`.
-export function taskNumber(value) {
-  const raw = value && typeof value === 'object' ? (value.number ?? value.num) : value;
-  return Number.isInteger(raw) && raw > 0 ? raw : null;
-}
-
-export function formatTaskNumber(value) {
-  const num = taskNumber(value);
-  return num ? `#${num}` : '';
-}
-
-// Strip only a leading ledger status/commit prefix, never prose mentioning
-// those fields later in the log. Keep the commit separate for the metadata row.
-export function cleanTaskLog(latest) {
-  const text = typeof latest === 'string' ? latest.trim() : '';
-  const prefix = /^status\s*=\s*[\w-]+(?:\s*[,;，；]\s*commit\s*=\s*([^\s,;，；]+))?\s*(?:[,;，；]\s*|$)/.exec(text);
-  return { text: prefix ? text.slice(prefix[0].length).trim() : text, commit: prefix?.[1] || '' };
 }
 
 // Rows already contain scaled stage coordinates. The viewport is translated
@@ -482,66 +525,12 @@ export function hoverCardPosition(row, stageHeight, viewport, height, scale = 1,
 }
 
 export function cachedRemoteStates(text, now = Date.now()) {
-  try {
-    const cached = JSON.parse(text);
-    const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-    if (!object(cached) || !Number.isFinite(cached.at) || cached.at < 0 ||
-        cached.at > now || now - cached.at > 10 * 60 * 1000 || !object(cached.states)) return null;
-    if (!Object.values(cached.states).every(state => object(state) &&
-        ['pms', 'tasks', 'events'].every(key => Array.isArray(state[key]) && state[key].every(object)))) return null;
-    return cached.states;
-  } catch (_) { return null; }
-}
-
-// Keep source labels for terminal lookup; namespace every ledger reference together.
-// Missing/failed remote reads are omitted without affecting the local snapshot.
-export function mergeStates(local, remote = {}) {
-  const merged = { lang: local?.lang, pms: [], tasks: [], events: [] };
-  const totals = { projects: 0, working: 0, waiting: 0, review: 0, proposed: 0, merged_today: 0, unclaimed_blocked: 0 };
-  let hasCounts = false;
-  for (const [machine, state] of [['', local], ...Object.entries(remote).filter(([name]) => name)]) {
-    if (!state || !['pms', 'tasks', 'events'].every(k => Array.isArray(state[k]))) continue;
-    const key = value => machine ? `${machine}/${value || ''}` : value || '';
-    // A review thread is shown as the task it reviews (foldReviews): its reports reach that task, as what
-    // the review says, never as the task's own status (a review's done is not the task's).
-    const tasks = foldReviews(state.tasks);
-    const into = new Map(tasks.filter(t => t.review).map(t => [t.review.id, t.id]));
-    const asReview = e => !into.has(e.task) ? e : { ...e, status: '', review: e.status && e.status !== 'in_progress' ? 'reviewed' : 'review',
-      text: String(e.text || '').replace(/^status=\w+;?\s*/, '') };
-    const c = state.counts;
-    if (c && Number.isFinite(c.working) && Number.isFinite(c.waiting) && Number.isFinite(c.unclaimed_blocked)) {
-      hasCounts = true;
-      totals.projects += Number.isFinite(c.projects) ? c.projects : state.pms.filter(p => !p?.archived).length;
-      totals.working += c.working;
-      totals.waiting += c.waiting;
-      totals.review += Number.isFinite(c.review) ? c.review : 0;
-      totals.proposed += Number.isFinite(c.proposed) ? c.proposed : 0;
-      totals.merged_today += Number.isFinite(c.merged_today) ? c.merged_today : 0;
-      totals.unclaimed_blocked += c.unclaimed_blocked;
-    } else {
-      const activePms = state.pms.filter(p => !p?.archived);
-      const allPmNames = new Set(state.pms.map(p => p?.name).filter(Boolean));
-      totals.projects += activePms.length;
-      for (const pm of activePms) {
-        const pc = projectCounts(pm, tasks);
-        totals.working += pc.working;
-        totals.waiting += pc.waiting;
-        totals.review += pc.review;
-        totals.proposed += pc.proposed;
-        totals.merged_today += pc.merged_today;
-      }
-      totals.unclaimed_blocked += tasks.filter(t => (!t?.pm || !allPmNames.has(t.pm)) && t.status === 'blocked' && !t.answered).length;
-    }
-    merged.pms.push(...state.pms.map(p => ({ ...p, machine, sourceName: p.name, name: key(p.name) })));
-    merged.tasks.push(...tasks.map(t => ({ ...t, machine, sourceId: t.id, sourcePm: t.pm,
-      id: key(t.id), pm: key(t.pm) })));
-    merged.events.push(...state.events.map(asReview).map(e => ({ ...e, machine, key: key(e.key),
-      pm: key(e.pm), task: e.task ? key(into.get(e.task) || e.task) : '' })));
-  }
-  if (hasCounts) merged.counts = totals;
-  merged.events.sort((a, b) => (Date.parse((a.at || '').replace(' ', 'T')) || 0) -
-    (Date.parse((b.at || '').replace(' ', 'T')) || 0));
-  return merged;
+  return parseRemoteStatesEnvelope(text, {
+    nowMs: now,
+    maxAgeMs: 10 * 60 * 1000,
+    allowBareMap: false,
+    strictStateArrays: true,
+  });
 }
 
 // Pure geometry and state comparison. No host APIs.
@@ -762,105 +751,6 @@ export function layout(state, width = 980, _height = 640, scale = 1, wide = widt
     bodyTop: bodyTop * scale, bodyBottom: bodyBottom * scale, width: w, height: height * scale };
 }
 
-// gpui-kit accepts #rgb, #rrggbb and #rrggbbaa. Preserve a token's existing
-// alpha instead of stacking opacity on its text or replacing its RGB color.
-export function withAlpha(color, opacity) {
-  const hex = color.slice(1), rgb = hex.length === 3 ? [...hex].map(c => c + c).join('') : hex.slice(0, 6);
-  const alpha = hex.length === 8 ? parseInt(hex.slice(6), 16) : 255;
-  return `#${rgb}${Math.round(alpha * opacity).toString(16).padStart(2, '0')}`;
-}
-
-function luminance(color) {
-  const hex = color.slice(1), rgb = hex.length === 3 ? [...hex].map(c => c + c).join('') : hex;
-  return [0, 2, 4].reduce((n, offset, i) => {
-    const c = parseInt(rgb.slice(offset, offset + 2), 16) / 255;
-    return n + (c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4) * [.2126, .7152, .0722][i];
-  }, 0);
-}
-
-// herdr.theme() exposes color tokens, unlike gpui-base's Theme.is_dark.
-export function isDarkTheme(theme) {
-  return luminance(theme.foreground) > luminance(theme.background);
-}
-
-export function mixHex(baseColor, targetColor, ratio) {
-  const parse = c => {
-    if (typeof c !== 'string' || !c.startsWith('#')) return null;
-    const h = c.slice(1);
-    const hex = h.length === 3 ? [...h].map(x => x + x).join('') : h.slice(0, 6);
-    if (!/^[0-9a-f]{6}$/i.test(hex)) return null;
-    return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
-  };
-  const a = parse(baseColor), b = parse(targetColor);
-  if (!a || !b) return baseColor || targetColor || '#000000';
-  const r = Math.max(0, Math.min(1, Number(ratio) || 0));
-  const ch = i => Math.round(a[i] + (b[i] - a[i]) * r).toString(16).padStart(2, '0');
-  return `#${ch(0)}${ch(1)}${ch(2)}`;
-}
-
-// Micro-surface tonal ladder derived from active theme tokens (Plan B: Tonal Layering).
-// Dark themes step cleanly from recessed well -> panel base -> elevated pod/card without border boxes;
-// light themes step cleanly in the opposite direction while preserving contrast.
-export function tonalSurfaces(t) {
-  const dark = isDarkTheme({
-    foreground: t?.foreground || '#eeeeee',
-    background: t?.background || t?.surface || '#111318',
-  });
-  const bg = t?.background || t?.surface || (dark ? '#111318' : '#ffffff');
-  const surface = t?.surface || (dark ? '#1a1d24' : '#f7f6f3');
-  const accent = t?.accent || '#58a6ff';
-  const fg = t?.foreground || (dark ? '#eeeeee' : '#1e1f22');
-  const border = t?.border || (dark ? '#333333' : '#dedcd5');
-  if (dark) {
-    const sameSurface = surface.toLowerCase() === bg.toLowerCase();
-    const pod = sameSurface ? mixHex(bg, '#ffffff', 0.045) : mixHex(bg, surface, 0.42);
-    const card = sameSurface ? mixHex(bg, '#ffffff', 0.055) : mixHex(bg, surface, 0.52);
-    return {
-      dark: true,
-      well: mixHex(bg, '#000000', 0.36),
-      tabBar: mixHex(bg, '#000000', 0.18),
-      pod,
-      podWell: mixHex(bg, '#000000', 0.24),
-      card,
-      chip: mixHex(bg, '#000000', 0.30),
-      chipHover: mixHex(bg, '#ffffff', 0.065),
-      chipOpen: withAlpha(accent, 0.16),
-      chipOpenBorder: withAlpha(accent, 0.34),
-      segActive: t.raised || mixHex(bg, '#ffffff', 0.10),
-      softChip: withAlpha(fg, 0.075),
-      softChipHover: withAlpha(fg, 0.045),
-      pillMuted: withAlpha(fg, 0.065),
-      hairline: withAlpha(border, 0.42),
-    };
-  }
-  return {
-    dark: false,
-    well: mixHex(bg, '#000000', 0.055),
-    tabBar: surface,
-    pod: mixHex(bg, '#000000', 0.03),
-    podWell: bg,
-    card: mixHex(bg, '#000000', 0.032),
-    chip: mixHex(bg, '#000000', 0.055),
-    chipHover: mixHex(bg, '#000000', 0.09),
-    chipOpen: withAlpha(accent, 0.12),
-    chipOpenBorder: withAlpha(accent, 0.30),
-    segActive: bg,
-    softChip: withAlpha(fg, 0.068),
-    softChipHover: withAlpha(fg, 0.04),
-    pillMuted: withAlpha(fg, 0.06),
-    hairline: withAlpha(border, 0.65),
-  };
-}
-
-// Use only supplied theme tokens, choosing their higher-contrast foreground
-// for each solid fill rather than assuming white also works in a dark theme.
-export function solidText(fill, theme) {
-  const bg = luminance(fill);
-  const contrast = color => { const fg = luminance(color); return (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05); };
-  return [theme.foreground, theme.background, theme.surface, theme.accent_foreground]
-    .filter(Boolean).reduce((best, color) => contrast(color) > contrast(best) ? color : best);
-}
-
 export function pmColor(name) {
   const palette = ['ansi4', 'ansi5', 'ansi6', 'ansi3', 'ansi2', 'ansi1'];
   let hash = 0;
@@ -916,61 +806,6 @@ export function pointAt(points, u) {
   const v = 1 - u, c = [v*v*v, 3*v*v*u, 3*v*u*u, u*u*u];
   return { x: points.reduce((s,p,i) => s + c[i]*p[0], 0), y: points.reduce((s,p,i) => s + c[i]*p[1], 0) };
 }
-// Live terminals on the row's machine (`''` means local, so no `machine/` prefix).
-function liveTerminalsFor(row, terms) {
-  const machine = row.machine || '';
-  return terms.filter(t => t.state === 'live' &&
-    (machine ? t.address?.startsWith(`${machine}/`) : !t.address?.includes('/')));
-}
-export function terminalFor(row, terms) {
-  const machine = row.machine || '';
-  const candidates = liveTerminalsFor(row, terms);
-  const key = row.type === 'pm' ? 'pm' : 'task';
-  const value = row.type === 'pm' ? row.project || (row.sourceName ?? row.name)?.replace(/^pm-/, '') : row.sourceId ?? row.task;
-  // Prefer a labeled child over a recorded parent pane (tasks may share their PM's pane).
-  const labeled = candidates.find(t => value && t.labels?.[key] === value);
-  const pane = row.pane?.startsWith('hc:') ? row.pane.slice(3) : '';
-  const address = machine ? `${machine}/${pane}` : pane;
-  return labeled || (pane ? candidates.find(t => t.address === address &&
-    // A task recorded on its PM's pane must not borrow that PM's live status.
-    (row.type === 'pm' || (!t.labels?.pm && (!t.labels?.task || t.labels.task === value)))) : undefined);
-}
-
-// A project terminal is a navigation destination, not evidence of the PM session.
-export function terminalTargetFor(row, terms) {
-  const exact = terminalFor(row, terms);
-  if (exact) return { terminal: exact, exact: true };
-  const folder = path => typeof path === 'string' && path ? path.replace(/\/+$/, '') || '/' : '';
-  const repo = folder(row.repo);
-  const candidates = row.type === 'pm' && repo ? liveTerminalsFor(row, terms)
-    .filter(t => t.address && folder(t.cwd) === repo) : [];
-  candidates.sort((a, b) => Number(Boolean(b.program?.agent)) - Number(Boolean(a.program?.agent)) ||
-    (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
-  return { terminal: candidates[0], exact: false };
-}
-// How a click brings a terminal up. One with a pane: pane.focus, which shows its own space and tab.
-// A sub-agent without a pane (Herdr's agents list peeks those) is peeked over the tab of the nearest
-// terminal up its parent chain that has a pane and is not a retired PM, else over its project's current
-// PM (`home`): a worker that outlived a PM rotated out (closed, or still open but retired). With neither, nothing: no pane is focused and the work
-// column is not shown, since that would reveal whatever space was active — another project's.
-// agent.focus is not used: on a paneless terminal it changes no tab (t5h opened OldName).
-// `paned`: the addresses that have a pane (panes()' terminals, agents()' addresses).
-export function focusPlan(address, terms, paned, home = '') {
-  const none = { focus: '', peek: '' };
-  if (!address) return none;
-  const has = new Set(paned.filter(Boolean));
-  if (has.has(address)) return { focus: address, peek: '' };
-  const byAddress = new Map(terms.map(t => [t.address, t]));
-  // Another PM terminal up the chain (`home` is the project's current PM) is passed over:
-  // shown on its tab, the thread would invite talking to the wrong PM.
-  const otherPm = t => Boolean(home && t?.labels?.pm && t.address !== home);
-  const seen = new Set([address]);
-  for (let up = byAddress.get(address)?.parent; up && !seen.has(up); up = byAddress.get(up)?.parent) {
-    if (has.has(up) && !otherPm(byAddress.get(up))) return { focus: up, peek: address };
-    seen.add(up);
-  }
-  return home && has.has(home) ? { focus: home, peek: address } : none;
-}
 
 // A PM's activity never makes a different worker's wire active.
 export function wireFlows(wire, rows) {
@@ -980,30 +815,6 @@ export function wireFlows(wire, rows) {
   if (!target || target.live !== 'working') return false;
   return target.type === 'pm' || (target.type === 'task' &&
     !['paused', 'proposed', 'done', 'merged', 'released', 'abandoned', 'cancelled'].includes(target.status));
-}
-
-// True when a task in review has a live reviewer actively working right now.
-// Stays false while waiting for PM verdict (no active review thread, or review already ended/done),
-// when the reviewer is offline/idle/blocked/paused/proposed, or when the task is not in review.
-export function reviewWorking(task, terms = [], live = []) {
-  if (!task || typeof task !== 'object' || task.cleanup) return false;
-  if (task.status !== 'review') return false;
-  const r = task.review;
-  if (!r || typeof r !== 'object' || !r.id) return false;
-  if (r.status !== 'in_progress' || r.offline) return false;
-  const rRow = {
-    type: 'task',
-    task: r.id,
-    sourceId: r.sourceId ?? r.id,
-    pane: r.pane,
-    machine: r.machine ?? task.machine ?? '',
-  };
-  const rTerm = terminalFor(rRow, terms || []);
-  if (rTerm) {
-    const status = (live || []).find(a => a.address === rTerm.address)?.status || rTerm.status;
-    return status === 'working';
-  }
-  return r.worker === 'working';
 }
 
 // Arc-length resampling at 2px, retaining the residual between fine segments.
@@ -1058,10 +869,6 @@ export function arcHops(samples, reverse = false) {
 
 // ---- The Projects page ------------------------------------------------------
 
-export const AGENT_NAMES = { claude: 'Claude Code', agy: 'agy', codex: 'Codex', pi: 'pi' };
-export const agentName = kind => AGENT_NAMES[kind] || kind || '';
-export const projectName = pm => String(pm?.display_name || pm?.space_name || pm?.project || '').trim()
-  || String(pm?.sourceName ?? pm?.name ?? '').replace(/^pm-/, '');
 export const PROJECT_NAME_MAX = 80;
 export function validateProjectName(raw, lang = 'en', { pms = [], currentPm = '' } = {}) {
   const name = String(raw || '').trim();
@@ -1101,40 +908,9 @@ export function scopeState(state, project = '') {
 }
 
 const OPEN = ['blocked', 'in_progress', 'review', 'proposed'];
-// A project's numbers as `pm.py state` counts them (`counts`); a ledger from before that field
-// counts its own open tasks the same way. `today`: "YYYY-MM-DD".
-export function projectCounts(pm, tasks, today = '') {
-  const c = pm?.counts;
-  if (c && typeof c === 'object') {
-    return Object.fromEntries(['working', 'waiting', 'review', 'proposed', 'merged_today'].map(k => [k, Number(c[k]) || 0]));
-  }
-  const mine = tasks.filter(t => (t.pm || '') === (pm?.name || ''));
-  const n = status => mine.filter(t => t.status === status).length;
-  // An in-progress task whose terminal is gone (disconnected) is no work going on, as pm.py counts it.
-  return { working: mine.filter(t => t.status === 'in_progress' && !disconnected(t)).length, waiting: mine.filter(t => t.status === 'blocked' && !t.answered).length, review: n('review'), proposed: n('proposed'),
-    merged_today: mine.filter(t => t.status === 'merged' && today && String(t.updated || '').startsWith(today)).length };
-}
 // The card's quiet numbers, most urgent first, without the zeros.
 export const COUNT_ORDER = ['waiting', 'working', 'review', 'proposed', 'merged_today'];
 export const countChips = counts => COUNT_ORDER.filter(k => counts[k] > 0).map(k => [k, counts[k]]);
-
-export function lastEventAt(events, pm) {
-  let at = 0;
-  for (const e of events) {
-    if (e?.pm !== pm) continue;
-    const ms = new Date(String(e.at || '').replace(' ', 'T')).getTime();
-    if (ms > at) at = ms;
-  }
-  return at;
-}
-const UNITS = [[86400000, 'd', '天'], [3600000, 'h', '小时'], [60000, 'm', '分钟']];
-// A copy of pm-list's age (the sidebar and the cards read alike); pm-list's test keeps them identical.
-export function age(ms, lang) {
-  const unit = UNITS.find(([size]) => ms >= size), zh = lang === 'zh';
-  if (!unit) return zh ? '刚刚' : '<1m';
-  return zh ? `${Math.floor(ms / unit[0])} ${unit[2]}` : `${Math.floor(ms / unit[0])}${unit[1]}`;
-}
-export const archivedDay = value => /^\d{4}-(\d{2}-\d{2})/.exec(String(value || ''))?.[1] || String(value || '');
 
 // The cards of the Projects page from a merged state (mergeStates): those in work, most recently
 // active first, and the archived ones, newest archive first. `lines`: {pm name: lastPmLine(...)}.
@@ -1199,7 +975,6 @@ export function archiveThreads(state, pm) {
 
 // ---- New project --------------------------------------------------------------
 
-export const folderName = path => String(path || '').replace(/\/+$/, '').split('/').pop() || '';
 export const KINDS = ['claude', 'agy', 'codex', 'pi'];
 // Open work the ledger already keeps under this project name or any linked folder: the new PM takes it over.
 export function ledgerOpen(state, name, repoOrFolders = '') {
@@ -1209,55 +984,6 @@ export function ledgerOpen(state, name, repoOrFolders = '') {
   const keys = new Set([name, ...folderList.map(folderName)].map(v => String(v || '').trim().toLowerCase()).filter(Boolean));
   return keys.size ? state.tasks.filter(t => [...OPEN, 'paused'].includes(t.status) && keys.has(String(t.project || '').toLowerCase())) : [];
 }
-export function remotePmArgv(args, scripts = PM_SCRIPTS) {
-  return ['sh', ['-c', `for f in ${scripts.map(path => `"$HOME/${path}"`).join(' ')}; do ` +
-    'if [ -f "$f" ]; then exec env -u HC_TERMINAL_ID -u HERDR_PANE_ID python3 "$f" "$@"; fi; done; ' +
-    'echo "pm.py not found" >&2; exit 127', 'sh', ...args]];
-}
-export const REMOTE_PROBE_SH = [
-  'printf "HOME\\t%s\\n" "$HOME"',
-  'pm_found=""',
-  `for rel in ${PM_SCRIPTS.join(' ')}; do if [ -f "$HOME/$rel" ]; then pm_found="$HOME/$rel"; break; fi; done`,
-  'printf "PM\\t%s\\n" "$pm_found"',
-  'if [ -n "$PM_HOME" ]; then ledger="$PM_HOME"; elif [ -d "$HOME/.claude/pm" ] && ! [ "$HOME/.claude/pm" -ef "$HOME/.dudu" ]; then ledger="$HOME/.claude/pm"; else ledger="$HOME/.dudu"; fi',
-  'printf "LEDGER\\t%s\\n" "$ledger"',
-  'for raw in "$@"; do',
-  '  p="$raw"; case "$p" in "~") p="$HOME";; "~/"*) p="$HOME/${p#??}";; esac',
-  '  if [ -d "$p" ]; then',
-  '    resolved=$(cd "$p" 2>/dev/null && pwd -P) || resolved="$p"',
-  '    is_git=0; branch=""',
-  '    if command -v git >/dev/null 2>&1 && git -C "$resolved" rev-parse --is-inside-work-tree >/dev/null 2>&1; then',
-  '      is_git=1; branch=$(git -C "$resolved" symbolic-ref --short HEAD 2>/dev/null || git -C "$resolved" rev-parse --short HEAD 2>/dev/null || true)',
-  '    fi',
-  '    printf "DIR\\t1\\t%s\\t%s\\t%s\\t%s\\n" "$raw" "$resolved" "$is_git" "$branch"',
-  '  else',
-  '    printf "DIR\\t0\\t%s\\t%s\\t0\\t\\n" "$raw" "$p"',
-  '  fi',
-  'done',
-].join('\n');
-export const REMOTE_LIST_DIRS_SH = [
-  'target="${1:-$HOME}"',
-  'case "$target" in "") target="$HOME";; "~") target="$HOME";; "~/"*) target="$HOME/${target#??}";; esac',
-  'if [ ! -d "$target" ]; then parent=$(dirname "$target"); if [ -d "$parent" ]; then target="$parent"; else target="$HOME"; fi; fi',
-  'cur=$(cd "$target" 2>/dev/null && pwd -P) || cur="$target"',
-  'printf "BASE\\t%s\\t%s\\n" "$cur" "$HOME"',
-  'for d in "$cur"/*/; do',
-  '  [ -d "$d" ] || continue',
-  '  base=$(basename "$d")',
-  '  case "$base" in .*|node_modules|target|__pycache__) continue;; esac',
-  '  full="${cur%/}/$base"',
-  '  is_git=0; branch=""',
-  '  if command -v git >/dev/null 2>&1 && git -C "$full" rev-parse --is-inside-work-tree >/dev/null 2>&1; then',
-  '    is_git=1; branch=$(git -C "$full" symbolic-ref --short HEAD 2>/dev/null || git -C "$full" rev-parse --short HEAD 2>/dev/null || true)',
-  '  fi',
-  '  printf "ENTRY\\t%s\\t%s\\t%s\\t%s\\n" "$base" "$full" "$is_git" "$branch"',
-  'done',
-].join('\n');
-export const REMOTE_MKDIR_SH = [
-  'p="$1"',
-  'case "$p" in "~") p="$HOME";; "~/"*) p="$HOME/${p#??}";; esac',
-  'mkdir -p "$p" && resolved=$(cd "$p" && pwd -P) && printf "%s\\n" "$resolved"',
-].join('\n');
 export const LOCAL_GIT_PROBE_SH = [
   'p="$1"',
   'if [ -d "$p" ]; then',
@@ -1271,46 +997,6 @@ export const LOCAL_GIT_PROBE_SH = [
   '  printf "DIR\\t0\\t%s\\t%s\\t0\\t\\n" "$p" "$p"',
   'fi',
 ].join('\n');
-export function parseRemoteProbe(stdout) {
-  const out = { home: '', pmScript: '', ledgerHome: '', dirs: [] };
-  for (const line of String(stdout || '').split('\n')) {
-    if (!line) continue;
-    const parts = line.split('\t');
-    if (parts[0] === 'HOME') out.home = parts[1] || '';
-    else if (parts[0] === 'PM') out.pmScript = parts[1] || '';
-    else if (parts[0] === 'LEDGER') out.ledgerHome = parts[1] || '';
-    else if (parts[0] === 'DIR') {
-      out.dirs.push({
-        exists: parts[1] === '1',
-        raw: parts[2] || '',
-        path: parts[3] || parts[2] || '',
-        git: parts[4] === '1',
-        branch: parts[5] || '',
-      });
-    }
-  }
-  return out;
-}
-export function parseRemoteDirs(stdout) {
-  const out = { base: '', home: '', entries: [] };
-  for (const line of String(stdout || '').split('\n')) {
-    if (!line) continue;
-    const parts = line.split('\t');
-    if (parts[0] === 'BASE') {
-      out.base = parts[1] || '';
-      out.home = parts[2] || '';
-    } else if (parts[0] === 'ENTRY') {
-      out.entries.push({
-        name: parts[1] || '',
-        path: parts[2] || '',
-        git: parts[3] === '1',
-        branch: parts[4] || '',
-      });
-    }
-  }
-  out.entries.sort((a, b) => Number(b.git) - Number(a.git) || a.name.localeCompare(b.name));
-  return out;
-}
 export function normalizeMachines(rawListing) {
   const arr = Array.isArray(rawListing) ? rawListing : Array.isArray(rawListing?.machines) ? rawListing.machines : [];
   const seen = new Set();
@@ -1445,748 +1131,6 @@ export function escapeTarget(shown, page, { hoverCard = false, ended = false, to
   if (page?.project) return { project: page.project };
   if (page?.view === 'archived') return { view: 'list' };
   return { back: true };
-}
-
-// A review thread (`pm.py review`: a task with `review_of`) is part of the task it reviews: it leaves
-// the list and rides on that task as `review`, so one piece of work is one row and counts once. While
-// the review is open the task reads as what the review is: waiting on the user (blocked, with the
-// review's `answered`) when the review asks, else in review; a task that itself waits on the user, or
-// is paused, or a paused review, leaves the task's own status. A review whose task is not in the list
-// stays a row of its own, so nothing goes missing, and so does an open review of a task that is over
-// (done, abandoned: nothing of it is in review). pm.py's counts use the same rule (folded_status).
-// pm-project, pm-dash, pm-nav and pm-list keep identical copies (pm-project's model.test.mjs checks).
-export function foldReviews(tasks) {
-  const list = (Array.isArray(tasks) ? tasks : []).filter(Boolean);
-  const over = status => ['merged', 'released', 'done', 'abandoned'].includes(status);
-  const byId = new Map(list.map(t => [t.id, t]));
-  const reviews = new Map(list.filter(t => t.review_of && t.review_of !== t.id && byId.has(t.review_of) &&
-    (over(t.status) || !over(byId.get(t.review_of).status))).map(t => [t.review_of, t]));
-  if (!reviews.size) return list;
-  const fold = (t, r) => {
-    const quiet = over(r.status) || r.status === 'paused' || ['blocked', 'paused'].includes(t.status);
-    if (quiet) return { ...t, review: r };
-    return r.status === 'blocked' ? { ...t, review: r, status: 'blocked', answered: Boolean(r.answered) } : { ...t, review: r, status: 'review' };
-  };
-  return list.filter(t => !(t.review_of && reviews.get(t.review_of) === t))
-    .map(t => reviews.has(t.id) ? fold(t, reviews.get(t.id)) : t);
-}
-
-// ---- Two-layer prompt-driven task plan (`task.plan` + `task.subplan`) ----------------------
-
-export function inferStepAnchor(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return 'custom';
-  const tags = raw.match(/(?:^|\s)@(work|review|merge|custom|none)(?=\s|$)/gi);
-  if (tags) {
-    const k = tags[tags.length - 1].trim().slice(1).toLowerCase();
-    return k === 'none' ? 'custom' : k;
-  }
-  const negReviewRe = /(?:免|不|无需|不用|不做|跳过|无)(?:代码)?(?:审查|评审|复审|review)|\b(?:no|without|skip(?:ping)?)\s+(?:code\s+)?reviews?\b/i;
-  const userSignoffRe = /(?:等你|用户|待你)(?:审查|审阅|确认|验收)|(?:和|与|给)用户|\b(?:your|user|human)\s+(?:review|sign-?off|approval|check)\b|\bwith\s+(?:the\s+)?(?:user|you|human)\b/i;
-  const reviewHeadRe = /^\s*(?:(?:独立\s*)?(?:代码\s*)?(?:审查|复审|评审)|送审|(?:independent\s+)?(?:code\s+)?(?:re-?)?review(?:ing)?(?![a-z]))/i;
-  const negMergeRe = /(?:不|无需|不用|暂不|先不|免)(?:合入|合并|合进|合到|合\s*(?:main|master|主分支|主线)|land)|\b(?:no|without|don'?t|do\s+not|not|skip(?:ping)?)\s+(?:code\s+)?(?:merge|land)(?:ing)?\b/gi;
-  const mergeAnchorRe = /合进|合入|合到|合\s*(?:main|master|主分支|主线)|合并(?:进|入|到|\s*(?:main|master|主分支|主线|分支)|$)|(?:^|[^a-z])(?:pm\.py\s+)?land(?:\s+(?:to|into|on|in|branch|main|master)\b|\s*$)|(?:^|[^a-z])merge(?:\s+(?:to|into|with|branch|main|master|pr)\b|\s*$)/i;
-  const coreWorkRe = /实现|开发|编码|修复|重构|调研|设计|翻译|\b(?:implement\w*|develop\w*|refactor\w*|research\w*|design\w*|translat\w*)\b/i;
-  const customPostRe = /安装|装到|部署|发布|挂分支|待验收|等你|审阅|\b(?:install\w*|deploy\w*|release\w*|hold\w*|await\w*|sign-?off)\b/i;
-  const workAnchorRe = /实现|开发|编写|编码|修复|改造|重构|调研|设计|出稿|交互稿|翻译|译为|修改|改动|调整|补充|补齐|盘点|迁移|优化|执行任务|\b(?:implement\w*|develop\w*|build\w*|code|coding|fix\w*|refactor\w*|research\w*|design\w*|translat\w*|modif\w*|updat\w*|migrat\w*|optimi[sz]\w*|patch\w*|writ(?:e|ing)|draft\w*)\b/i;
-
-  const reviewMatch = reviewHeadRe.exec(raw);
-  if (reviewMatch && !negReviewRe.test(raw) && !userSignoffRe.test(raw)) {
-    const tail = raw.slice(reviewMatch[0].length);
-    if (!workAnchorRe.test(tail) && !mergeAnchorRe.test(tail.replace(negMergeRe, ' '))) return 'review';
-  }
-  const mergeClean = raw.replace(negMergeRe, ' ');
-  if (mergeAnchorRe.test(mergeClean)) return 'merge';
-  if (customPostRe.test(raw) && !coreWorkRe.test(raw)) return 'custom';
-  if (workAnchorRe.test(raw)) return 'work';
-  return 'custom';
-}
-
-export function parsePlanItems(raw) {
-  if (!raw) return [];
-  let items;
-  if (typeof raw === 'string') {
-    items = raw.split(/[\n;；]/).map(s => s.trim()).filter(Boolean);
-  } else if (Array.isArray(raw)) {
-    items = raw;
-  } else if (typeof raw === 'object') {
-    items = Array.isArray(raw.steps) ? raw.steps : Array.isArray(raw.items) ? raw.items : [];
-  } else {
-    return [];
-  }
-  const normState = (v, doneFlag) => {
-    if (doneFlag === true) return 'done';
-    const s = String(v || '').trim().toLowerCase();
-    if (['done', 'completed', 'checked', 'x'].includes(s)) return 'done';
-    if (['doing', 'in_progress', 'active', 'running', 'working', '>'].includes(s)) return 'doing';
-    if (['todo', 'pending', 'open'].includes(s)) return 'todo';
-    return '';
-  };
-  const normAnchor = v => {
-    const s = String(v || '').trim().toLowerCase().replace(/^@/, '');
-    if (['work', 'impl', 'execute', 'exec'].includes(s)) return 'work';
-    if (s === 'review') return 'review';
-    if (['merge', 'land'].includes(s)) return 'merge';
-    if (s === 'custom' || s === 'none') return 'custom';
-    return '';
-  };
-  const out = [];
-  for (const item of items) {
-    if (item == null) continue;
-    let isObject = false;
-    let text = '';
-    let state = '';
-    let explicitState = false;
-    let explicitAnchor = '';
-    let right = '';
-    let at = '';
-    let commit = '';
-    let round = 0;
-    if (typeof item === 'string') {
-      text = item.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '');
-    } else if (typeof item === 'object' && !Array.isArray(item)) {
-      isObject = true;
-      text = String(item.text ?? item.title ?? item.label ?? item.name ?? '').trim();
-      const st = normState(item.state ?? item.status, item.done);
-      if (st) { state = st; explicitState = true; }
-      explicitAnchor = normAnchor(item.anchor ?? item.role ?? item.kind ?? item.tag);
-      right = String(item.right || '');
-      at = String(item.at || '');
-      commit = String(item.commit || '');
-      if (Number.isFinite(Number(item.round)) && Number(item.round) > 0) round = Math.floor(Number(item.round));
-    } else {
-      continue;
-    }
-    const prefix = /^\s*(?:\[([^\]]*)\]|([✓✔◌○]))\s*(.*)$/.exec(text);
-    if (prefix) {
-      const mark = (prefix[1] != null ? prefix[1] : prefix[2]).trim().toLowerCase();
-      if (!explicitState) {
-        if (['x', '✓', '✔'].includes(mark)) { state = 'done'; explicitState = true; }
-        else if (['>', '*', '~', '◌'].includes(mark)) { state = 'doing'; explicitState = true; }
-        else if (mark === '' || mark === '○') { state = 'todo'; explicitState = true; }
-      }
-      text = prefix[3].trim();
-    }
-    const tagRe = /(?:^|\s)@(work|review|merge|custom|none)(?=\s|$)/gi;
-    let foundTag = '';
-    text = text.replace(tagRe, (_, k) => { foundTag = k.toLowerCase(); return ' '; }).replace(/\s+/g, ' ').trim();
-    if (!explicitAnchor && foundTag) explicitAnchor = normAnchor(foundTag);
-    if (!text && foundTag) {
-      text = { work: 'Work', review: 'Review', merge: 'Merge', custom: 'Step' }[foundTag] || '';
-    }
-    if (!text) continue;
-    out.push({
-      text,
-      state: state || 'todo',
-      explicitState,
-      anchor: explicitAnchor || (isObject ? 'custom' : inferStepAnchor(text)),
-      explicitAnchor: Boolean(explicitAnchor),
-      right,
-      at,
-      commit,
-      round,
-    });
-  }
-  return out;
-}
-
-export function taskSteps(task, { lang = 'en' } = {}) {
-  const summarizeStep = raw => {
-    const src = String(raw || '').trim();
-    const notes = [];
-    const stripped = src.replace(/（([^）]*)）|\(([^)]*)\)/g, (_, zhNote, enNote) => {
-      const n = String(zhNote ?? enNote ?? '').trim();
-      if (n) notes.push(n);
-      return '';
-    });
-    const core = stripped.replace(/\s+/g, ' ').trim() || src;
-    let units = 0;
-    let cut = '';
-    let clipped = false;
-    for (const ch of core) {
-      const w = ch.codePointAt(0) > 255 ? 2 : 1;
-      if (units + w > STEP_LABEL_UNITS) { clipped = true; break; }
-      cut += ch;
-      units += w;
-    }
-    const shortText = clipped ? `${cut.trimEnd()}…` : core;
-    const note = notes.join(' · ');
-    const tip = shortText !== src ? src : '';
-    return { shortText, note, tip };
-  };
-  const outer = parsePlanItems(task?.plan);
-  const sub = parsePlanItems(task?.subplan);
-  const status = String(task?.status || '');
-  const rawRounds = Math.max(0, Number(task?.rounds) || 0, Array.isArray(task?.review_history) ? task.review_history.length : 0);
-  const hasPlan = outer.length > 0;
-  const hasSubplan = sub.length > 0;
-  const substeps = sub.map((s, index) => ({ index, text: s.text, ...summarizeStep(s.text), state: s.state }));
-
-  let steps;
-  if (!hasPlan) {
-    const hadReview = status === 'review' || Boolean(task?.review) || rawRounds > 0 ||
-      (Array.isArray(task?.log) && task.log.some(e => /\bstatus=review\b/.test(String(e?.text || ''))));
-    const templates = hadReview
-      ? [
-          { text: word(lang, 'planFallbackWork'), anchor: 'work' },
-          { text: word(lang, 'planFallbackReview'), anchor: 'review' },
-          { text: word(lang, 'planFallbackDone'), anchor: 'custom' },
-        ]
-      : [
-          { text: word(lang, 'planFallbackWork'), anchor: 'work' },
-          { text: word(lang, 'planFallbackDone'), anchor: 'custom' },
-        ];
-    const doneReview = Boolean(task?.review && ['done', 'merged', 'released'].includes(task.review.status));
-    steps = templates.map((tpl, index) => {
-      let state = 'todo';
-      if (['done', 'released', 'merged'].includes(status)) {
-        state = 'done';
-      } else if (['abandoned', 'cancelled', 'proposed'].includes(status)) {
-        state = 'todo';
-      } else if (status === 'review') {
-        state = tpl.anchor === 'work' ? 'done' : tpl.anchor === 'review' ? 'doing' : 'todo';
-      } else if (status === 'paused') {
-        if (hadReview && doneReview) state = tpl.anchor === 'work' || tpl.anchor === 'review' ? 'done' : 'todo';
-        else state = tpl.anchor === 'work' ? 'doing' : 'todo';
-      } else {
-        state = tpl.anchor === 'work' ? 'doing' : 'todo';
-      }
-      return {
-        index,
-        text: tpl.text,
-        ...summarizeStep(tpl.text),
-        state,
-        anchor: tpl.anchor,
-        right: '',
-        at: '',
-        commit: '',
-        round: 0,
-        substeps: null,
-        subProgress: null,
-      };
-    });
-    if (['done', 'released', 'merged', 'review'].includes(status)) {
-      for (const s of substeps) if (s.state === 'doing') s.state = 'done';
-    } else if (['abandoned', 'cancelled', 'proposed'].includes(status)) {
-      for (const s of substeps) if (s.state === 'doing') s.state = 'todo';
-    }
-  } else {
-    steps = outer.map((item, index) => ({
-      index,
-      text: item.text,
-      ...summarizeStep(item.text),
-      state: item.state,
-      anchor: item.anchor,
-      right: item.right,
-      at: item.at,
-      commit: item.commit,
-      round: item.round,
-      substeps: null,
-      subProgress: null,
-    }));
-    const closeDoingSub = () => {
-      for (const s of substeps) if (s.state === 'doing') s.state = 'done';
-    };
-    if (['done', 'released'].includes(status)) {
-      for (const s of steps) s.state = 'done';
-      closeDoingSub();
-    } else if (['abandoned', 'cancelled'].includes(status)) {
-      for (const s of steps) if (s.state === 'doing') s.state = 'todo';
-      for (const s of substeps) if (s.state === 'doing') s.state = 'todo';
-    } else if (status === 'proposed') {
-      for (const s of steps) if (s.state === 'doing') s.state = 'todo';
-      for (const s of substeps) if (s.state === 'doing') s.state = 'todo';
-    } else if (status === 'paused') {
-      // Preserve recorded step states while paused.
-    } else if (status === 'merged' || (status === 'in_progress' && Boolean(task?.landed || task?.merged_at))) {
-      closeDoingSub();
-      let mi = -1;
-      for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'merge') { mi = i; break; }
-      if (mi >= 0) {
-        for (let i = 0; i <= mi; i++) steps[i].state = 'done';
-        const nextIdx = steps.findIndex((s, i) => i > mi && s.state !== 'done');
-        for (let i = mi + 1; i < steps.length; i++) {
-          if (i === nextIdx) steps[i].state = 'doing';
-          else if (steps[i].state === 'doing') steps[i].state = 'todo';
-        }
-      } else if (status === 'merged') {
-        for (const s of steps) s.state = 'done';
-      }
-    } else if (status === 'review') {
-      closeDoingSub();
-      let ri = steps.findIndex(s => s.anchor === 'review' && s.state !== 'done');
-      if (ri < 0) {
-        for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'review') { ri = i; break; }
-      }
-      if (ri >= 0) {
-        for (let i = 0; i < ri; i++) steps[i].state = 'done';
-        steps[ri].state = 'doing';
-        for (let i = ri + 1; i < steps.length; i++) if (steps[i].state === 'doing') steps[i].state = 'todo';
-      } else {
-        let wi = steps.findIndex(s => s.state === 'doing');
-        if (wi < 0) wi = steps.findIndex(s => s.anchor === 'work' && s.state !== 'done');
-        if (wi < 0) {
-          for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'work') { wi = i; break; }
-        }
-        if (wi >= 0 && wi < steps.length - 1) {
-          for (let i = 0; i <= wi; i++) steps[i].state = 'done';
-          const nextIdx = steps.findIndex((s, i) => i > wi && s.state !== 'done');
-          for (let i = wi + 1; i < steps.length; i++) {
-            if (i === nextIdx) steps[i].state = 'doing';
-            else if (steps[i].state === 'doing') steps[i].state = 'todo';
-          }
-        } else if (wi >= 0) {
-          for (let i = 0; i < wi; i++) steps[i].state = 'done';
-          steps[wi].state = 'doing';
-        }
-      }
-    } else {
-      // in_progress or blocked
-      let di = steps.findIndex(s => s.state === 'doing');
-      const unansweredBlocked = status === 'blocked' && !task?.answered;
-      const reviewLive = Boolean(task?.review && !['done', 'merged', 'released', 'abandoned', 'cancelled', 'paused', 'proposed'].includes(task.review.status));
-      if (di >= 0 && steps[di].anchor === 'review' && !reviewLive) {
-        steps[di].state = 'todo';
-        let wi = -1;
-        for (let i = di - 1; i >= 0; i--) if (steps[i].anchor === 'work') { wi = i; break; }
-        if (wi < 0 && di > 0) wi = 0;
-        if (wi >= 0 && !(unansweredBlocked && steps[wi].state === 'done')) {
-          steps[wi].state = 'doing';
-          di = wi;
-        } else {
-          di = -1;
-        }
-      }
-      if (di < 0) {
-        let mergeDone = -1;
-        for (let i = steps.length - 1; i >= 0; i--) {
-          if (steps[i].anchor === 'merge' && steps[i].state === 'done') { mergeDone = i; break; }
-        }
-        if (mergeDone >= 0) {
-          const next = steps.findIndex((s, i) => i > mergeDone && s.state === 'todo');
-          if (next >= 0 && !(unansweredBlocked && steps[next].anchor === 'review' && !reviewLive)) {
-            steps[next].state = 'doing';
-          }
-        } else {
-          const workTodo = steps.findIndex(s => s.anchor === 'work' && s.state === 'todo');
-          const anyTodo = steps.findIndex(s => s.state === 'todo');
-          const pick = workTodo >= 0 ? workTodo : anyTodo;
-          if (pick >= 0 && !(unansweredBlocked && steps[pick].anchor === 'review' && !reviewLive)) {
-            steps[pick].state = 'doing';
-          }
-        }
-      }
-    }
-  }
-
-  const isOpenActive = !['done', 'merged', 'released', 'abandoned', 'cancelled', 'paused', 'proposed'].includes(status) &&
-    !(status === 'blocked' && !task?.answered);
-  const activeIndex = steps.findIndex(s => s.state === 'doing');
-  const active = activeIndex >= 0 ? steps[activeIndex] : null;
-  const hasPriorDoneMerge = activeIndex > 0 && steps.slice(0, activeIndex).some(s => s.anchor === 'merge' && s.state === 'done');
-  const hasPriorDoneReviewNoMoreGates = activeIndex > 0 &&
-    steps.slice(0, activeIndex).some(s => s.anchor === 'review' && s.state === 'done') &&
-    !steps.slice(activeIndex).some(s => s.anchor === 'work' || s.anchor === 'review' || s.anchor === 'merge');
-  const postGate = Boolean(hasPlan && isOpenActive && active && active.anchor === 'custom' &&
-    (hasPriorDoneMerge || hasPriorDoneReviewNoMoreGates));
-
-  const reviewOpen = status === 'review' ||
-    Boolean(task?.review && !['done', 'merged', 'released', 'abandoned', 'cancelled', 'paused', 'proposed'].includes(task.review.status));
-  const pastReview = postGate || steps.some(s => s.anchor === 'merge' && s.state === 'done') ||
-    (steps.some(s => s.anchor === 'review' && s.state === 'done') && !steps.some(s => s.anchor === 'review' && s.state !== 'done'));
-  let round = 0;
-  let foldedRounds = 0;
-  if (reviewOpen) {
-    round = Math.max(1, rawRounds);
-    foldedRounds = round > 1 ? round - 1 : 0;
-  } else if (['in_progress', 'blocked'].includes(status) && !pastReview && rawRounds >= 1) {
-    round = rawRounds + 1;
-    foldedRounds = rawRounds;
-  } else {
-    round = 0;
-    foldedRounds = rawRounds > 1 ? rawRounds - 1 : 0;
-  }
-  const foldedLabel = foldedRounds > 0 ? word(lang, 'planFoldedRounds', foldedRounds) : '';
-  if (active && round > 1 && (active.anchor === 'review' || active.anchor === 'work')) {
-    active.round = round;
-  }
-
-  let attachedSubsteps = [];
-  if (hasSubplan && steps.length) {
-    let attachIdx = -1;
-    if (active && active.anchor === 'work') attachIdx = activeIndex;
-    else if (active && active.anchor !== 'review' && active.anchor !== 'merge' && !postGate && !steps.some(s => s.anchor === 'work')) {
-      attachIdx = activeIndex;
-    } else {
-      const bound = activeIndex >= 0 ? activeIndex : steps.length;
-      for (let i = bound - 1; i >= 0; i--) if (steps[i].anchor === 'work' && steps[i].state === 'done') { attachIdx = i; break; }
-      if (attachIdx < 0) for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'work' && steps[i].state === 'done') { attachIdx = i; break; }
-      if (attachIdx < 0) for (let i = bound - 1; i >= 0; i--) if (steps[i].state === 'done') { attachIdx = i; break; }
-      if (attachIdx < 0) attachIdx = steps.findIndex(s => s.anchor === 'work');
-      if (attachIdx < 0) attachIdx = 0;
-    }
-    const subDone = substeps.filter(s => s.state === 'done').length;
-    steps[attachIdx].substeps = substeps;
-    steps[attachIdx].subProgress = { done: subDone, total: substeps.length };
-    attachedSubsteps = substeps;
-  }
-
-  const done = steps.filter(s => s.state === 'done').length;
-  const total = steps.length;
-  const progress = total ? `${done}/${total}` : '';
-  const pill = !hasPlan ? '' : postGate && active ? word(lang, 'planPostStep', done, total, active.shortText) : progress;
-  const activeSubstep = attachedSubsteps.find(s => s.state === 'doing') || null;
-  const noReview = Boolean(task?.no_review) || (hasPlan && !steps.some(s => s.anchor === 'review'));
-  const autoReview = !noReview && task?.auto_review !== false && hasPlan && steps.some(s => s.anchor === 'review');
-  const rail = [
-    ...(foldedRounds > 0 ? [{ kind: 'folded', state: 'done', text: foldedLabel }] : []),
-    ...steps.map(s => ({ kind: 'step', state: s.state, text: s.shortText, anchor: s.anchor, round: s.round })),
-  ];
-  return {
-    hasPlan,
-    hasSubplan,
-    done,
-    total,
-    progress,
-    pill,
-    postGate,
-    activeIndex,
-    activeStep: active,
-    activeSubstep,
-    round,
-    foldedRounds,
-    foldedLabel,
-    noReview,
-    autoReview,
-    paused: status === 'paused',
-    steps,
-    rail,
-  };
-}
-
-export function isPostGateTask(task) {
-  if (!task?.plan) return false;
-  return taskSteps(task).postGate;
-}
-
-export function taskDependencies(task, allTasks = [], { terms = [], live = [] } = {}) {
-  const rawList = Array.isArray(task?.deps) && task.deps.length
-    ? task.deps
-    : (Array.isArray(task?.depends_on) ? task.depends_on.map(id => ({ id })) : []);
-  if (!rawList.length) return null;
-  const list = Array.isArray(allTasks) ? allTasks : [];
-  const taskMachine = task?.machine || '';
-  const findTarget = depId => {
-    const namespaced = taskMachine ? `${taskMachine}/${depId}` : depId;
-    return list.find(t => t && (t.id === depId || t.id === namespaced ||
-      ((t.machine || '') === taskMachine && t.sourceId === depId))) || null;
-  };
-  const items = [];
-  for (const raw of rawList) {
-    const depId = typeof raw === 'string' ? raw.trim() : String(raw?.id || '').trim();
-    if (!depId) continue;
-    const entry = typeof raw === 'object' && raw ? raw : { id: depId };
-    const target = findTarget(depId);
-    const status = String(target?.status || entry.status || 'missing');
-    let state;
-    if (target) {
-      if (['merged', 'done', 'released'].includes(status) || Boolean(target.landed)) state = 'met';
-      else if (['abandoned', 'cancelled'].includes(status)) state = 'abandoned';
-      else state = 'waiting';
-    } else if (['met', 'waiting', 'abandoned', 'missing'].includes(entry.state)) {
-      state = entry.state;
-    } else {
-      state = 'missing';
-    }
-    const isMet = state === 'met';
-    const isBroken = state === 'abandoned' || state === 'missing';
-    const isReview = !isMet && !isBroken && status === 'review';
-    const isReviewWorking = isReview && target ? reviewWorking(target, terms, live) : false;
-    const isBlocked = !isMet && !isBroken && status === 'blocked' && !target?.answered;
-    const isWorking = !isMet && !isBroken && !target?.offline &&
-      (status === 'in_progress' || (status === 'blocked' && Boolean(target?.answered)));
-    const depNum = taskNumber(target) || taskNumber(entry);
-    items.push({
-      id: depId,
-      ...(depNum ? { number: depNum } : {}),
-      targetId: target?.id || (taskMachine ? `${taskMachine}/${depId}` : depId),
-      sourceId: target?.sourceId || depId,
-      pm: target?.pm || task?.pm || '',
-      sourcePm: target?.sourcePm || task?.sourcePm || '',
-      machine: target?.machine ?? taskMachine,
-      title: String(target?.title || entry.title || depId),
-      state,
-      status,
-      isMet,
-      isBroken,
-      isReview,
-      isReviewWorking,
-      isBlocked,
-      isWorking,
-      clickable: state !== 'missing',
-    });
-  }
-  if (!items.length) return null;
-  const metCount = items.filter(i => i.isMet).length;
-  const total = items.length;
-  const allMet = metCount === total;
-  const ready = Boolean(task?.status === 'proposed' && allMet);
-  return {
-    hasDeps: true,
-    showAsWaiting: task?.status === 'proposed',
-    items,
-    metCount,
-    total,
-    progress: `${metCount}/${total}`,
-    allMet,
-    ready,
-    broken: items.some(i => i.isBroken),
-  };
-}
-
-// ---- Bounded hover tooltips (max width, CJK/word wrapping, line cap, panel/window clamping) ----
-
-export const TOOLTIP_MAX_WIDTH = 420;
-export const TOOLTIP_MIN_WIDTH = 56;
-export const TOOLTIP_MAX_LINES = 5;
-export const TOOLTIP_FONT_SIZE = 11.5;
-export const TOOLTIP_LINE_HEIGHT = 16.5;
-export const TOOLTIP_PAD_X = 18;
-export const TOOLTIP_PAD_Y = 12;
-export const TOOLTIP_MARGIN = 16;
-export const TOOLTIP_GAP = 6;
-
-function isWideCodePoint(code) {
-  return code > 0xFFFF
-    || (code >= 0x1100 && code <= 0x115F)
-    || (code >= 0x2E80 && code <= 0xA4CF)
-    || (code >= 0xAC00 && code <= 0xD7A3)
-    || (code >= 0xF900 && code <= 0xFAFF)
-    || (code >= 0xFE10 && code <= 0xFE19)
-    || (code >= 0xFE30 && code <= 0xFE6F)
-    || (code >= 0xFF00 && code <= 0xFF60)
-    || (code >= 0xFFE0 && code <= 0xFFE6);
-}
-
-function charEmWidth(ch) {
-  const code = ch.codePointAt(0) || 0;
-  if (isWideCodePoint(code)) return 1.0;
-  if (' ilI1.,:;\'!|()[]/-·tfjr'.includes(ch)) return 0.38;
-  if ('WMmw@%#GOQ'.includes(ch)) return 0.78;
-  return 0.58;
-}
-
-function measureEm(str) {
-  let w = 0;
-  for (const ch of str) w += charEmWidth(ch);
-  return w;
-}
-
-function isBreakAfter(ch) {
-  const code = ch.codePointAt(0) || 0;
-  return ch === ' ' || ch === '\t' || isWideCodePoint(code)
-    || '/-·,;。，、：；）】」'.includes(ch);
-}
-
-export function tooltipMaxWidth({
-  panelWidth: panelW = 0,
-  viewWidth = 0,
-  maxWidth = TOOLTIP_MAX_WIDTH,
-  margin = TOOLTIP_MARGIN,
-} = {}) {
-  const base = Number.isFinite(maxWidth) && maxWidth > 0 ? maxWidth : TOOLTIP_MAX_WIDTH;
-  let cap = Math.max(80, Math.min(TOOLTIP_MAX_WIDTH, base));
-  if (Number.isFinite(panelW) && panelW > 0) {
-    cap = Math.min(cap, Math.max(80, Math.floor(panelW - margin * 2)));
-  }
-  if (Number.isFinite(viewWidth) && viewWidth > 0) {
-    cap = Math.min(cap, Math.max(80, Math.floor(viewWidth - margin * 2)));
-  }
-  return Math.round(cap);
-}
-
-export function wrapTooltipText(text, maxWidthPx, {
-  maxLines = TOOLTIP_MAX_LINES,
-  fontSize = TOOLTIP_FONT_SIZE,
-  padX = TOOLTIP_PAD_X,
-} = {}) {
-  const clean = String(text ?? '').replace(/\r\n?/g, '\n').trim();
-  if (!clean) return { lines: [], text: '', truncated: false, longestEm: 0 };
-  const innerW = Math.max(40, (Number.isFinite(maxWidthPx) && maxWidthPx > 0 ? maxWidthPx : TOOLTIP_MAX_WIDTH) - padX);
-  const budgetEm = Math.max(4, innerW / fontSize);
-  const limit = Math.max(1, Math.floor(maxLines || TOOLTIP_MAX_LINES));
-  const rawLines = [];
-  for (const para of clean.split('\n')) {
-    const trimmed = para.replace(/\s+$/g, '');
-    if (!trimmed) {
-      if (rawLines.length && rawLines[rawLines.length - 1] !== '') rawLines.push('');
-      continue;
-    }
-    const chars = Array.from(trimmed);
-    let buf = [];
-    let w = 0;
-    let lastBreakIdx = -1;
-    let lastBreakW = 0;
-    for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i];
-      if (!buf.length && (ch === ' ' || ch === '\t')) continue;
-      const cw = charEmWidth(ch);
-      if (buf.length > 0 && w + cw > budgetEm) {
-        if (lastBreakIdx > 0 && lastBreakW >= budgetEm * 0.35) {
-          const head = buf.slice(0, lastBreakIdx).join('').replace(/\s+$/g, '');
-          const tail = buf.slice(lastBreakIdx);
-          while (tail.length && (tail[0] === ' ' || tail[0] === '\t')) tail.shift();
-          rawLines.push(head);
-          buf = tail;
-          w = measureEm(buf.join(''));
-          lastBreakIdx = -1;
-          lastBreakW = 0;
-          for (let j = 0; j < buf.length; j++) {
-            if (isBreakAfter(buf[j])) {
-              lastBreakIdx = j + 1;
-              lastBreakW = measureEm(buf.slice(0, j + 1).join(''));
-            }
-          }
-          if (buf.length > 0 && w + cw > budgetEm) {
-            rawLines.push(buf.join('').replace(/\s+$/g, ''));
-            buf = [];
-            w = 0;
-            lastBreakIdx = -1;
-            lastBreakW = 0;
-          }
-        } else {
-          rawLines.push(buf.join('').replace(/\s+$/g, ''));
-          buf = [];
-          w = 0;
-          lastBreakIdx = -1;
-          lastBreakW = 0;
-        }
-        if (!buf.length && (ch === ' ' || ch === '\t')) continue;
-      }
-      buf.push(ch);
-      w += cw;
-      if (isBreakAfter(ch)) {
-        lastBreakIdx = buf.length;
-        lastBreakW = w;
-      }
-    }
-    if (buf.length) rawLines.push(buf.join('').replace(/\s+$/g, ''));
-  }
-  while (rawLines.length && rawLines[rawLines.length - 1] === '') rawLines.pop();
-  let truncated = false;
-  let lines = rawLines;
-  if (rawLines.length > limit) {
-    truncated = true;
-    lines = rawLines.slice(0, limit);
-    const ellBudget = Math.max(2, budgetEm - 1.0);
-    const chars = Array.from(lines[limit - 1]);
-    while (chars.length > 0 && measureEm(chars.join('')) > ellBudget) chars.pop();
-    lines[limit - 1] = `${chars.join('').replace(/\s+$/g, '')}…`;
-  }
-  const longestEm = lines.reduce((m, l) => Math.max(m, measureEm(l)), 0);
-  return { lines, text: lines.join('\n'), truncated, longestEm };
-}
-
-export function clampTooltipRect(triggerRect, cardSize, boundsRect, {
-  placement = 'above-left',
-  gap = TOOLTIP_GAP,
-  margin = TOOLTIP_MARGIN,
-} = {}) {
-  const wantBelow = String(placement || '').startsWith('below');
-  const wantRight = String(placement || '').endsWith('right');
-  const minX = boundsRect.x + margin;
-  const maxX = Math.max(minX, boundsRect.x + boundsRect.w - cardSize.w - margin);
-  const minY = boundsRect.y + margin;
-  const maxY = Math.max(minY, boundsRect.y + boundsRect.h - cardSize.h - margin);
-  const yAbove = triggerRect.y - gap - cardSize.h;
-  const yBelow = triggerRect.y + triggerRect.h + gap;
-  const fitsAbove = yAbove >= minY;
-  const fitsBelow = yBelow <= maxY;
-  const roomAbove = triggerRect.y - gap - minY;
-  const roomBelow = (boundsRect.y + boundsRect.h - margin) - (triggerRect.y + triggerRect.h + gap);
-  let vert = wantBelow ? 'below' : 'above';
-  if (vert === 'above' && !fitsAbove && (fitsBelow || roomBelow > roomAbove)) vert = 'below';
-  else if (vert === 'below' && !fitsBelow && (fitsAbove || roomAbove > roomBelow)) vert = 'above';
-  const rawY = vert === 'below' ? yBelow : yAbove;
-  const rawX = wantRight ? triggerRect.x + triggerRect.w - cardSize.w : triggerRect.x;
-  const x = Math.round(Math.max(minX, Math.min(maxX, rawX)));
-  const y = Math.round(Math.max(minY, Math.min(maxY, rawY)));
-  return { x, y, w: cardSize.w, h: cardSize.h, placement: `${vert}-${wantRight ? 'right' : 'left'}` };
-}
-
-export function tooltipLayout(text, opts = {}) {
-  const fontSize = opts.fontSize || TOOLTIP_FONT_SIZE;
-  const lineHeight = opts.lineHeight || TOOLTIP_LINE_HEIGHT;
-  const padX = opts.padX ?? TOOLTIP_PAD_X;
-  const padY = opts.padY ?? TOOLTIP_PAD_Y;
-  const maxLines = opts.maxLines || TOOLTIP_MAX_LINES;
-  const gap = opts.gap ?? TOOLTIP_GAP;
-  const margin = opts.margin ?? TOOLTIP_MARGIN;
-  const maxWidth = tooltipMaxWidth(opts);
-  const wrapped = wrapTooltipText(text, maxWidth, { maxLines, fontSize, padX });
-  if (!wrapped.lines.length) return null;
-  const width = Math.min(maxWidth, Math.max(TOOLTIP_MIN_WIDTH, Math.ceil(wrapped.longestEm * fontSize + padX + 10)));
-  const height = Math.ceil(wrapped.lines.length * lineHeight + padY);
-  const maxHeight = Math.ceil(maxLines * lineHeight + padY + 4);
-  const placement = opts.placement || 'above-left';
-  let anchor = 'bottom_left';
-  let pos = { left: 0, top: -gap };
-  if (placement === 'above-right') { anchor = 'bottom_right'; pos = { right: 0, top: -gap }; }
-  else if (placement === 'below-left') { anchor = 'top_left'; pos = { left: 0, bottom: -gap }; }
-  else if (placement === 'below-right') { anchor = 'top_right'; pos = { right: 0, bottom: -gap }; }
-  const rect = opts.triggerRect && opts.boundsRect
-    ? clampTooltipRect(opts.triggerRect, { w: width, h: height }, opts.boundsRect, { placement, gap, margin })
-    : null;
-  return {
-    lines: wrapped.lines,
-    text: wrapped.text,
-    truncated: wrapped.truncated,
-    width,
-    maxWidth,
-    height,
-    maxHeight,
-    fontSize,
-    lineHeight,
-    placement: rect ? rect.placement : placement,
-    anchor,
-    pos,
-    rect,
-  };
-}
-
-export function windowControlButtons(win, { overlay = false } = {}) {
-  if (overlay || win?.buttons !== true) return [];
-  const isWindows = win.platform === 'windows';
-  const maximized = win.maximized === true;
-  return [
-    {
-      id: 'win-minimize',
-      command: 'window.minimize',
-      icon: isWindows ? 'mods/tabs/win-min.svg' : null,
-      glyph: isWindows ? '' : '−',
-      iconSize: 16,
-      danger: false,
-      labelKey: 'windowMinimize',
-    },
-    {
-      id: 'win-maximize',
-      command: 'window.maximize',
-      icon: isWindows ? (maximized ? 'mods/tabs/win-restore.svg' : 'mods/tabs/win-max.svg') : null,
-      glyph: isWindows ? '' : '□',
-      iconSize: 16,
-      danger: false,
-      labelKey: maximized ? 'windowRestore' : 'windowMaximize',
-    },
-    {
-      id: 'win-close',
-      command: 'window.close',
-      icon: isWindows ? 'mods/tabs/win-close.svg' : 'mods/pane/close.svg',
-      glyph: '',
-      iconSize: isWindows ? 16 : 13,
-      danger: true,
-      labelKey: 'windowClose',
-    },
-  ];
 }
 
 // ---- Board Token Analytics helpers (pure JS, zero host APIs) -------------------------------
@@ -2330,6 +1274,14 @@ function emptySlice(range = 'today') {
       pm_tokens: 0, pm_cost_usd: 0, pm_requests: 0, pm_sessions: 0,
     })),
   };
+}
+
+export function isAdhocTokenRow(row) {
+  if (!row || typeof row !== 'object') return false;
+  return row.status === 'adhoc'
+    || row.task_status === 'adhoc'
+    || String(row.id || '').startsWith('other:')
+    || String(row.task_id || '').startsWith('other:');
 }
 
 export function selectBreakdownRows(rows = [], dim = 'task', limit = 6) {

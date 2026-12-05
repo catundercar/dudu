@@ -12,6 +12,7 @@ from typing import Any
 
 from ..context import Context
 from ..errors import PmError
+from ..manager.operation_worker import remote_seat_request
 from ..manager.rotate import RETIRE_LOOK
 from ..manager.seat import RETIRE_WAIT
 from ..manager.service import ARCHIVE_PAUSES, ManagerSessions
@@ -219,8 +220,17 @@ def cmd_rotate(a: Any, ctx: Context | None = None) -> None:
     """Replace the PM session of a project with a fresh one that starts from `handover`."""
     ctx = Context.from_env() if ctx is None else ctx
     try:
+        if getattr(a, "operation_stdio", False):
+            reply = {"protocol": 1, "project": a.repo}
+            try:
+                reply["result"] = remote_seat_request(ctx, a.repo, json.loads(sys.stdin.read(16384)))
+            except (PmError, ValueError) as exc:
+                reply["error"] = str(exc)
+            ctx.out.line(json.dumps(reply))
+            return
         res = ManagerSessions(ctx).rotate(
             a.repo,
+            kind=getattr(a, "kind", None),
             notes=getattr(a, "notes", None),
             reason=getattr(a, "reason", None),
             model=getattr(a, "model", None),
@@ -241,20 +251,13 @@ def cmd_seat(a: Any, ctx: Context | None = None) -> None:
         res = ManagerSessions(ctx).seat(
             a.repo,
             a.argv,
+            slug=getattr(a, "slug", "") or "",
             kind=getattr(a, "kind", None) or "",
             prompt=getattr(a, "prompt", None) or "",
             no_shell=bool(getattr(a, "no_shell", False)),
         )
     except PmError as err:
         _exit_on_error(err)
-    if res.exec_shell:
-        candidates: list[str] = []
-        for sh in (ctx.env.get("SHELL"), "/bin/zsh", "/bin/sh"):
-            if sh and sh not in candidates:
-                candidates.append(sh)
-        for shell in candidates:
-            with contextlib.suppress(OSError):
-                os.execvp(shell, [shell, "-li"])
     if res.exit_code:
         sys.exit(res.exit_code)
 
@@ -271,6 +274,8 @@ def cmd_end_session(a: Any, ctx: Context | None = None) -> None:
             kill_terminal=bool(getattr(a, "kill_terminal", False)),
             timeout=a.timeout,
             force=bool(getattr(a, "force", False)),
+            monitor=getattr(a, "monitor", None),
+            after_migration=getattr(a, "after_migration", None),
         )
     except PmError as err:
         _exit_on_error(err)
@@ -327,7 +332,9 @@ def register_handover_command(sub):
 
 def register_manager_session_commands(sub):
     ro = sub.add_parser("rotate", help="hand the project to a fresh PM session")
+    ro.add_argument("--operation-stdio", action="store_true", help=argparse.SUPPRESS)
     ro.add_argument("--repo", default=".")
+    ro.add_argument("--kind", choices=("agy", "claude", "codex", "pi"), help="agent for the new PM session")
     ro.add_argument("--notes", help="what is in flight that the ledger and decisions do not say")
     ro.add_argument("--reason", help="why the PM session is swapped (logged transparently in the conversation)")
     ro.add_argument("--model", help="model for the new session (default: config.json pm.model, else opus for "
@@ -337,14 +344,17 @@ def register_manager_session_commands(sub):
     ro.add_argument("--force", action="store_true", help="immediately end the outgoing session without waiting for idle (recovery)")
     se = sub.add_parser("seat", help="run inside the project's fixed PM terminal and swap agent sessions across rotations")
     se.add_argument("--repo", default=".")
+    se.add_argument("--slug", default="", help="project identifier when it differs from the working folder name")
     se.add_argument("--kind", default="", help="agent kind for the initial session")
     se.add_argument("--prompt", default="", help="initial prompt for an agent that takes no CLI prompt argument")
-    se.add_argument("--no-shell", action="store_true", help="exit instead of exec'ing a login shell when done")
+    se.add_argument("--no-shell", action="store_true", help="compatibility flag (the PM seat always exits without a shell)")
     se.add_argument("argv", nargs=argparse.REMAINDER, help="`--` followed by the initial PM agent command")
     es_cmd = sub.add_parser("end-session", help="(run by rotate) end the outgoing PM session once its turn is over")
     es_cmd.add_argument("terminal")
     es_cmd.add_argument("--repo", default=".")
     es_cmd.add_argument("--agent-pid", type=int, default=None, help="PID of the outgoing agent session in `seat`")
+    es_cmd.add_argument("--monitor", nargs=2, metavar=("PROJECT", "ROTATION_ID"), help=argparse.SUPPRESS)
+    es_cmd.add_argument("--after-migration", nargs=2, metavar=("PROJECT", "SUCCESSOR"), help=argparse.SUPPRESS)
     es_cmd.add_argument("--kill-terminal", action="store_true", help="end a legacy non-seat PM terminal")
     es_cmd.add_argument("--timeout", type=int, default=RETIRE_WAIT)
     es_cmd.add_argument("--force", action="store_true", help="stop the outgoing session immediately without waiting for idle")

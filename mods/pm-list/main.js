@@ -1,7 +1,7 @@
 import { View, div, svg, image } from 'gpui-kit';
 import { v_flex, h_flex, Popup } from 'gpui-base';
 import { theme, home, appHome, exec, readTextFile, watchFolder, layout, run, terminals, agents, panes, spaces, shared, setShared, openOverlay, keys, window } from 'herdr';
-import { foldReviews, allPmRows, splitArchived, archivedDay, remotePmStates, track, age, listHeight, listSizeSpec, herdrListsState, herdrListsBadge, herdrListsShortcut, drawerTipParts, HERDR_LISTS_ID, underNav, LEDGER_HOME_SH, focusPlan, opensProject, projectShared, contextShort, contextLabel, pmContextLevel, pmContextTip } from './model.js';
+import { foldReviews, allPmRows, splitArchived, archivedDay, parseRemoteStates, track, age, listHeight, listSizeSpec, herdrListsState, herdrListsBadge, herdrListsShortcut, drawerTipParts, HERDR_LISTS_ID, underNav, LEDGER_HOME_SH, focusPlan, opensProject, projectShared, isQuickViewing, contextShort, contextLabel, pmContextLevel, pmContextTip } from './model.js';
 import { execPython } from './python.js';
 
 // Like pm-nav, the list reads the ledger through the original pm-dash bundle.
@@ -70,12 +70,15 @@ export default class PmList extends View {
     cx.timer.every(10000, cx => this.refresh(cx));
     cx.timer.every(30000, cx => cx.notify()); // "3m" ages without a new read.
   }
-  // Other machines: what pm-nav last read over hc (it writes the cache, this only reads).
+  // Other machines: what pm-nav (canonical single writer) last wrote to remote-states.json.
+  // Keep the last good snapshot if a read fails or sees invalid/transient content,
+  // so registered remote projects do not flicker into unregistered terminal rows.
   async readRemoteCache(path = this.ledgerHome) {
     const base = String(path || '').trim().replace(/[\\/]+$/, '');
     if (!base) return;
     const cached = await readTextFile(base + '/cache/remote-states.json').catch(() => null);
-    this.remote = remotePmStates(cached);
+    const parsed = parseRemoteStates(cached);
+    if (parsed !== null) this.remote = parsed;
   }
   // Watch <ledger home>/cache so pm-nav's remote-states.json updates reach the list right away.
   watchCache(path, cx) {
@@ -244,9 +247,9 @@ export default class PmList extends View {
       this.changed = changed;
       try { localStorage.setItem('changed', JSON.stringify(changed)); } catch (_) { /* Ages restart from the ledger. */ }
     }
-    // Right under pm-nav the PM title above is the list's heading.
+    // Show the quiet "PM  N" section header in expanded sidebar so PMs sit clearly below No Workspace.
     const curLayout = layout();
-    const headed = !underNav(curLayout);
+    const headed = !this.compact;
     const herdrState = herdrListsState(curLayout);
     const herdrBadge = herdrState.present ? herdrListsBadge(typeof spaces === 'function' ? spaces() : [], live) : null;
     // The archived fold is a row of its own, and its projects are rows while it is open (not on the rail).
@@ -263,15 +266,21 @@ export default class PmList extends View {
       });
     // A project shows in its conversation (pm-project) or on its own board (pm-dash scoped to it).
     const stage = find(curLayout, n => n.id === STAGE);
-    const viewing = stage?.active === PROJECT ? shared(PROJECT)?.pm : stage?.active === BOARD ? shared('pm-dash')?.project || null : null;
+    const projShared = typeof shared === 'function' ? shared(PROJECT) : null;
+    const inQuick = isQuickViewing(stage, projShared);
+    const viewing = inQuick ? null
+      : (stage?.active === PROJECT ? projShared?.pm : stage?.active === BOARD ? shared('pm-dash')?.project || null : null);
     const tip = row => [row.machine ? `${row.label} · ${row.machine}` : row.label, word(lang, row.status),
       pmContextTip(row.contextTokens, lang, row.compactTokens ?? row.rotateTokens),
       row.unregistered ? word(lang, 'unregistered')
         : this.viewable(row) ? [!row.exact && word(lang, 'notDesktop'), word(lang, 'view')].filter(Boolean).join('\n')
         : !row.exact && word(lang, row.terminal ? 'project' : 'away')].filter(Boolean).join('\n');
     // Keys match across machines: a remote PM's is "<machine>/<name>" here, in pm-project and on the board.
-    const focused = row => viewing ? row.key === viewing
-      : row.exact && live.some(a => a.address === row.terminal.address && a.focused);
+    const focused = row => {
+      if (inQuick) return false;
+      return viewing ? row.key === viewing
+        : row.exact && live.some(a => a.address === row.terminal.address && a.focused);
+    };
     const base = (row, el) => el.id(`pm-${row.key}`).flex_none().items_center()
       .when(focused(row), el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .when(Boolean(row.terminal) || this.viewable(row), el => el.cursor_pointer().on_click(() => this.open(row)))
@@ -330,10 +339,12 @@ export default class PmList extends View {
             .when(herdrState.hidden && Boolean(herdrBadge?.active), d => d.child(div().absolute().top(3).right(4).size(5).rounded_full().bg(drawerDotColor))))
           .when(Boolean(tipAnchor), d => d.child(tipAnchor))));
     }
-    const header = h_flex().px(16).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium().text_color(t.dim)
-      .child('PM').child(String(rows.length))
-      .when(Boolean(this.error), el => el.child(div().id('pm-list-error').text_color(t.blocked)
-        .tooltip(`${word(lang, 'readError')}: ${this.error}`).child('!')));
+    const header = h_flex().id('pm-list-header').px(16).pt(6).h(26).flex_none().justify_between().items_center().text_size(11).font_medium().text_color(t.dim)
+      .child(h_flex().gap(6).items_center()
+        .child('PM')
+        .when(Boolean(this.error), el => el.child(div().id('pm-list-error').text_color(t.blocked)
+          .tooltip(`${word(lang, 'readError')}: ${this.error}`).child('!'))))
+      .child(div().text_size(11).text_color(t.dim).child(String(rows.length)));
     const hovered = row => this.hover === row.key;
     const onHover = row => (over, cx) => {
       if (over) this.hover = row.key; else if (this.hover === row.key) this.hover = null;

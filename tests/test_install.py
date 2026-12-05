@@ -129,6 +129,49 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(self.claude_status(bundle=bundle)["script_matches"])
         self.assertFalse(self.desktop.exists())
 
+    def test_agy_setup_round_trip_preserves_other_hook_groups(self):
+        config = self.root / ".gemini/config"
+        config.mkdir(parents=True)
+        path = config / "hooks.json"
+        other = {"project-a": {"enabled": False, "PreToolUse": []}}
+        path.write_text(json.dumps(other))
+        self.run_setup("--agents", "agy", "--dry-run")
+        self.assertEqual(json.loads(path.read_text()), other)
+        self.run_setup("--agents", "agy")
+        installed = path.read_bytes()
+        self.run_setup("--agents", "agy")
+        self.assertEqual(path.read_bytes(), installed)
+        status = json.loads(self.run_setup("--status").stdout)
+        self.assertIn("agy", status["summary"]["ready"])
+        self.run_setup("--agents", "agy", "--uninstall")
+        self.assertEqual(json.loads(path.read_text()), other)
+
+    def test_agy_setup_leaves_disabled_user_group_unchanged(self):
+        config = self.root / ".gemini/config"
+        config.mkdir(parents=True)
+        path = config / "hooks.json"
+        group = {"enabled": False, "PostToolUse": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": "project-a"}]}]}
+        original = {"dudu-pm": group, "dudu-pm-1": {"enabled": False}}
+        path.write_text(json.dumps(original))
+        if not WINDOWS:
+            # A linked skill still needs a receipt for the independently installed hook.
+            skill = config / "skills/pm"
+            skill.parent.mkdir()
+            skill.symlink_to(BUNDLE / "skill", target_is_directory=True)
+        self.run_setup("--agents", "agy")
+        installed = json.loads(path.read_text())
+        self.assertEqual(installed["dudu-pm"], group)
+        self.assertIn("agy", json.loads(self.run_setup("--status").stdout)["summary"]["ready"])
+        self.run_setup("--agents", "agy")
+        self.assertEqual(json.loads(path.read_text()), installed)
+        installed["dudu-pm-2"]["enabled"] = False
+        path.write_text(json.dumps(installed))
+        self.run_setup("--agents", "agy")
+        self.assertEqual(json.loads(path.read_text()), installed)
+        self.run_setup("--agents", "agy", "--uninstall")
+        self.assertEqual(json.loads(path.read_text()), original)
+
     def test_setup_status_covers_every_skill_file_not_only_pm_py(self):
         bundle = self.root / "app home/mods/pm-dash"
         shutil.copytree(BUNDLE, bundle, ignore=shutil.ignore_patterns("__pycache__"))
@@ -249,7 +292,7 @@ class InstallTest(unittest.TestCase):
             "type": "command", "command": f"{cmd_prefix} hook-session-start", "timeout": 10}]})
         expected["hooks"]["PreCompact"] = [{"hooks": [{"type": "command", "command":
             f"{cmd_prefix} hook-pre-compact", "timeout": 10}]}]
-        expected["hooks"]["PreToolUse"] = [{"matcher": "AskUserQuestion|Bash|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command":
+        expected["hooks"]["PreToolUse"] = [{"matcher": "*", "hooks": [{"type": "command", "command":
             f"{cmd_prefix} hook-pre-tool", "timeout": 10}]}]
         expected["hooks"]["UserPromptSubmit"] = [{"hooks": [{"type": "command", "command":
             f"{cmd_prefix} hook-turn", "timeout": 15}]}]
@@ -330,7 +373,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(pre["timeout"], 10)
         self.assertTrue(pre["command"].endswith(" hook-pre-compact"))
         pre_tool = hooks["PreToolUse"][0]
-        self.assertEqual(pre_tool["matcher"], "AskUserQuestion|Bash|Edit|Write|MultiEdit|NotebookEdit")
+        self.assertEqual(pre_tool["matcher"], "*")
         self.assertFalse(pre_tool["hooks"][0].get("async", False))
         self.assertEqual(pre_tool["hooks"][0]["timeout"], 10)
         self.assertTrue(pre_tool["hooks"][0]["command"].endswith(" hook-pre-tool"))
@@ -346,6 +389,18 @@ class InstallTest(unittest.TestCase):
                                capture_output=True, env=dict(self.env, PM_HOME=str(self.root / "ledger")))
         self.assertEqual(state.returncode, 0, state.stderr)
         self.assertEqual(json.loads(state.stdout)["tasks"], [])
+
+    def test_installed_foreground_hook_denies_in_native_protocol(self):
+        self.run_install("--desktop")
+        script = self.claude / "skills/pm/scripts/pmlib/commands/foreground_host.py"
+        for name in ("run_command", "write_file", "call_mcp_tool", "wait_agent"):
+            call = {"toolCall": {"name": name, "id": "call-a", "args": {"run_in_background": True}}}
+            result = subprocess.run([sys.executable, "-I", str(script), "hook"], cwd=self.root, env=self.env,
+                                    input=json.dumps(call), capture_output=True, text=True, check=True)
+            decision = json.loads(result.stdout)
+            self.assertEqual(set(decision), {"decision", "reason"})
+            self.assertEqual(decision["decision"], "deny")
+        self.assertFalse((self.root / ".gemini/config/hooks.json").exists())
 
     def test_repeat_install_is_identical(self):
         self.run_install("--desktop")
@@ -364,6 +419,26 @@ class InstallTest(unittest.TestCase):
         (self.claude / "skills/pm").symlink_to(REPO / "mods/pm-dash/skill", target_is_directory=True)
         self.assertIn("already points to the repository source", self.run_install())
         self.assertTrue((self.claude / "skills/pm").is_symlink())
+
+    def test_matcher_upgrade_separates_only_owned_handlers_and_is_idempotent(self):
+        setup = load_module("setup_hook_upgrade", BUNDLE / "setup.py")
+        for kind in ("claude", "codex"):
+            with self.subTest(kind=kind):
+                agent = setup.Agent(kind, self.root / kind)
+                owned = {"type": "command", "command": agent.command("hook-pre-tool"), "timeout": 10}
+                custom = {"type": "command", "command": "echo sample", "timeout": 3}
+                unrelated = {"matcher": "Read", "hooks": [custom]}
+                mixed = {"matcher": "Write", "hooks": [owned, custom]}
+                agent.hooks_path.parent.mkdir(exist_ok=True, parents=True)
+                agent.hooks_path.write_text(json.dumps({"hooks": {"PreToolUse": [mixed, unrelated]}}))
+                agent.plan(False)
+                expected = [{"matcher": "Write", "hooks": [custom]}, unrelated, {"matcher": "*", "hooks": [owned]}]
+                self.assertEqual(agent.hooks["hooks"]["PreToolUse"], expected)
+                agent.hooks_path.write_text(json.dumps(agent.hooks))
+                agent.plan(False)
+                self.assertEqual(agent.hooks, agent.original)
+                agent.plan(True)
+                self.assertEqual(agent.hooks["hooks"]["PreToolUse"], [expected[0], unrelated])
 
     def test_preserve_settings_and_original_backup(self):
         other = {"matcher": "startup", "hooks": [{"type": "command", "command": "echo other"}]}
@@ -970,7 +1045,7 @@ class InstallTest(unittest.TestCase):
             {"hooks": [{"type": "command", "command": command("hook-session-start"), "timeout": 10}]})
         expected["hooks"]["PreCompact"] = [{"hooks": [
             {"type": "command", "command": command("hook-pre-compact"), "timeout": 10}]}]
-        expected["hooks"]["PreToolUse"] = [{"matcher": "request_user_input|ask_user|AskUserQuestion|Bash|shell|local_shell_call|apply_patch|write_file|edit_file|Edit|Write", "hooks": [
+        expected["hooks"]["PreToolUse"] = [{"matcher": "*", "hooks": [
             {"type": "command", "command": command("hook-pre-tool"), "timeout": 10}]}]
         expected["hooks"]["Stop"] = [other, {"hooks": [
             {"type": "command", "command": command("hook-turn"), "timeout": 15, "async": True}]}]
@@ -1418,6 +1493,10 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(install_mod.default_project_search_key("win32"), "ctrl-k")
         expected_key = install_mod.default_herdr_lists_key()
         expected_search_key = install_mod.default_project_search_key()
+        expected_quick_key = install_mod.default_quick_new_key()
+        self.assertEqual(install_mod.default_quick_new_key("darwin"), "cmd-shift-n")
+        self.assertEqual(install_mod.default_quick_new_key("linux"), "ctrl-shift-n")
+        self.assertEqual(install_mod.default_quick_new_key("win32"), "ctrl-shift-n")
 
         self.seed_layout()
         keys_path = self.desktop / "keys.json"
@@ -1435,6 +1514,7 @@ class InstallTest(unittest.TestCase):
         # Dry run reports without mutating.
         out_dry = self.run_install("--dry-run")
         self.assertIn(f"Would Bind {expected_key} to layout.toggle:herdr-lists", out_dry)
+        self.assertIn(f"Would Bind {expected_quick_key} to pm-nav.quick-new", out_dry)
         self.assertIn(f"Would Bind {expected_search_key} to pm-project.search", out_dry)
         self.assertIn(f"Would Bind {expected_search_key} to terminal in terminal section", out_dry)
         self.assertEqual(json.loads(keys_path.read_text(encoding="utf-8")), seed)
@@ -1442,12 +1522,14 @@ class InstallTest(unittest.TestCase):
         # Real install writes layout:dudu bindings + terminal passthrough, backs up once, and keeps existing sections intact.
         out_install = self.run_install()
         self.assertIn(f"Bind {expected_key} to layout.toggle:herdr-lists", out_install)
+        self.assertIn(f"Bind {expected_quick_key} to pm-nav.quick-new", out_install)
         self.assertIn(f"Bind {expected_search_key} to pm-project.search", out_install)
         data = json.loads(keys_path.read_text(encoding="utf-8"))
         self.assertEqual(data["global"], seed["global"])
         self.assertEqual(data["terminal"], {"cmd-c": "terminal.copy", expected_search_key: "terminal"})
         self.assertEqual(data["layout:dudu"], {
             expected_key: "layout.toggle:herdr-lists",
+            expected_quick_key: "pm-nav.quick-new",
             expected_search_key: "pm-project.search",
         })
         self.assertTrue(keys_path.with_name("keys.json.pm-backup").exists())
@@ -1456,12 +1538,14 @@ class InstallTest(unittest.TestCase):
         before = keys_path.read_bytes()
         out_again = self.run_install()
         self.assertIn("already binds layout.toggle:herdr-lists", out_again)
+        self.assertIn("already binds pm-nav.quick-new", out_again)
         self.assertIn("already binds pm-project.search", out_again)
         self.assertEqual(keys_path.read_bytes(), before)
 
         # Uninstall removes only dudu's bindings and preserves user keys.
         out_un = self.run_install("--uninstall")
         self.assertIn("Remove layout.toggle:herdr-lists binding", out_un)
+        self.assertIn("Remove pm-nav.quick-new binding", out_un)
         self.assertIn("Remove pm-project.search binding", out_un)
         after_un = json.loads(keys_path.read_text(encoding="utf-8"))
         self.assertEqual(after_un, seed)
@@ -1470,29 +1554,33 @@ class InstallTest(unittest.TestCase):
         install_mod = load_module("dudu_install_keys_conflict", REPO / "install.py")
         expected_key = install_mod.default_herdr_lists_key()
         expected_search_key = install_mod.default_project_search_key()
+        expected_quick_key = install_mod.default_quick_new_key()
         self.seed_layout()
         keys_path = self.desktop / "keys.json"
 
-        # 1) User already bound both actions (object form) to custom keys.
+        # 1) User already bound actions (object form) to custom keys.
         custom = {
             "global": {
                 "cmd-alt-s": {"command": "layout.toggle", "args": {"id": "herdr-lists"}},
+                "cmd-alt-n": {"command": "pm-nav.quick-new"},
                 "cmd-alt-k": {"command": "pm-project.search"},
             },
         }
         keys_path.write_text(json.dumps(custom, indent=2) + "\n", encoding="utf-8")
         out_custom = self.run_install()
         self.assertIn("already binds layout.toggle:herdr-lists", out_custom)
+        self.assertIn("already binds pm-nav.quick-new", out_custom)
         self.assertIn("already binds pm-project.search", out_custom)
         self.assertEqual(json.loads(keys_path.read_text(encoding="utf-8")), custom)
 
         # 2) User already bound the default keys to something else -> never overwrite or touch terminal.
         conflict = {
-            "global": {expected_key: "app.palette", expected_search_key: "app.palette"},
+            "global": {expected_key: "app.palette", expected_quick_key: "app.palette", expected_search_key: "app.palette"},
         }
         keys_path.write_text(json.dumps(conflict, indent=2) + "\n", encoding="utf-8")
         out_conflict = self.run_install()
         self.assertIn(f"{expected_key} is already bound", out_conflict)
+        self.assertIn(f"{expected_quick_key} is already bound", out_conflict)
         self.assertIn(f"{expected_search_key} is already bound", out_conflict)
         self.assertEqual(json.loads(keys_path.read_text(encoding="utf-8")), conflict)
 
@@ -1500,7 +1588,7 @@ class InstallTest(unittest.TestCase):
         custom_term = {
             "global": {"cmd-b": "layout.toggle:sidebar"},
             "terminal": {expected_search_key: "send:\u000c"},
-            "layout:dudu": {expected_key: "layout.toggle:herdr-lists"},
+            "layout:dudu": {expected_key: "layout.toggle:herdr-lists", expected_quick_key: "pm-nav.quick-new"},
         }
         keys_path.write_text(json.dumps(custom_term, indent=2) + "\n", encoding="utf-8")
         out_term = self.run_install()

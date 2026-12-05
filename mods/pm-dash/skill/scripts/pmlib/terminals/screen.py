@@ -17,6 +17,7 @@ TRUST_ASKS = (
     "trust this folder",
     "trust the files in this folder",
     "trust the contents of this directory",
+    "trust the contents of this project",
     "allow codex to work in this folder",
     "trust this directory",
     "trust this workspace",
@@ -26,10 +27,15 @@ TRUST_ASKS = (
     "workspace trust",
 )
 _CLAUDE_SAFETY_ASK = ("quick safety check", "project you created or one you trust")
-OPTION = r"\s*(?:([❯›>▸▶●•*])\s*)?(?:\d+\.\s*)?(Yes|No|Trust|Don't trust|Do not trust|Allow|Deny|Decline|Cancel|Exit)\b"
+OPTION = (
+    r"(?P<indent>\s*)"
+    r"(?:(?P<cursor>[❯›>▸▶●•*])\s*)?"
+    r"(?:(?P<num>\d+)\.\s*)?"
+    r"(?P<label>Yes|No|Trust|Don't trust|Do not trust|Allow|Deny|Decline|Cancel|Exit|Back)\b"
+)
 _TRUST_OPTION_RE = re.compile(OPTION, re.I)
 _TRUST_POSITIVE = ("yes", "trust", "allow")
-_TRUST_NEGATIVE = ("no", "don't trust", "do not trust", "deny", "decline", "cancel", "exit")
+_TRUST_NEGATIVE = ("no", "don't trust", "do not trust", "deny", "decline", "cancel", "exit", "back")
 _INLINE_YN = re.compile(r"\[(?:y/n|Y/n|y/N)\]|\((?:y/n|Y/n|y/N)\)")
 
 UPDATE_ASKS = (
@@ -44,9 +50,11 @@ UPDATE_ASKS = (
     "upgrade agy",
 )
 _UPDATE_OPTION = re.compile(
-    r"\s*(?:([❯›>▸▶●•*])\s*)?(?:\d+\.\s*)?"
+    r"(?P<indent>\s*)"
+    r"(?:(?P<cursor>[❯›>▸▶●•*])\s*)?"
+    r"(?:(?P<num>\d+)\.\s*)?"
     r"(?!(?:Update|Upgrade)\s+available\b)"
-    r"(Update|Upgrade|Install|Yes|Skip|Not now|Later|Remind me later|Dismiss|Continue without|No)\b",
+    r"(?P<label>Update|Upgrade|Install|Yes|Skip|Not now|Later|Remind me later|Dismiss|Continue without|No)\b",
     re.I,
 )
 _UPDATE_ACCEPT = ("update", "upgrade", "install", "yes")
@@ -63,7 +71,17 @@ _FORBIDDEN_AUTO_DIALOG_RE = re.compile(
     r"\bnew mcp server\b|\bmcp server\b|\bhook[s]?\s+needs?\s+review\b|\bpermission\s+required\b)",
     re.I,
 )
-_BOX_BORDER_RE = re.compile(r"^[\s─━═│╭╮╰╯┌┐└┘├┤┬┴┼·•\-_=]+$")
+_BOX_BORDER_RE = re.compile(r"^[\s─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼·•\-_=]+$")
+_BOX_SIDE_LEFT_RE = re.compile(r"^\s*[│┃║]\s?")
+_BOX_SIDE_RIGHT_RE = re.compile(r"\s?[│┃║]\s*$")
+
+
+def _strip_box_sides(line):
+    """Strip outer vertical box-drawing borders (│ ┃ ║) from a TUI dialog line."""
+    if _BOX_BORDER_RE.match(line):
+        return ""
+    s = _BOX_SIDE_LEFT_RE.sub("", line)
+    return _BOX_SIDE_RIGHT_RE.sub("", s)
 
 
 def _active_viewport_lines(screen, max_lines=24):
@@ -74,57 +92,202 @@ def _active_viewport_lines(screen, max_lines=24):
     return lines[-max_lines:]
 
 
+def codex_empty_input(screen):
+    """Is the last input row an empty Codex composer, optionally above its shortcut/status line?"""
+    lines = [_strip_box_sides(line).strip() for line in _active_viewport_lines(screen)]
+    lines = [line for line in lines if line]
+    if not lines:
+        return False
+    footer = lines[-1].startswith("? for shortcuts") or re.fullmatch(
+        r".+ · Context \d+%(?: (?:used|left))?", lines[-1], re.I)
+    if footer:
+        lines.pop()
+    return bool(lines and (lines[-1] in ("› Ask Codex", "› Ask Codex to do anything")
+                           or (footer and lines[-1] == "›")))
+
+
+def _match_option_line(line, opt_re):
+    """Match a selectable option line; blank lines and questions ending with '?' are never menu choices."""
+    if not line.strip() or line.rstrip().endswith("?"):
+        return None
+    return opt_re.match(line)
+
+
+def _collect_option_block(cleaned_lines, end_idx, opt_re):
+    """Collect a single contiguous, structurally consistent option block ending at end_idx.
+    Never crosses blank lines, never mixes numbered and unnumbered lines, and keeps flush/unaligned
+    prose outside unnumbered cursor menus. Returns (opt_indices, matches) or None."""
+    end_m = _match_option_line(cleaned_lines[end_idx], opt_re)
+    if end_m is None:
+        return None
+    base_upper = end_m.group("label")[0].isupper()
+    if end_m.group("num") is not None:
+        end_num = int(end_m.group("num"))
+        if not (2 <= end_num <= 4):
+            return None
+        # Do not slice a longer numbered list mid-block if end_num + 1 immediately follows.
+        if end_idx + 1 < len(cleaned_lines):
+            next_m = _match_option_line(cleaned_lines[end_idx + 1], opt_re)
+            if next_m is not None and next_m.group("num") is not None and int(next_m.group("num")) == end_num + 1:
+                return None
+        items = [(end_idx, end_m)]
+        expected = end_num - 1
+        i = end_idx - 1
+        while i >= 0 and expected >= 1:
+            ln = cleaned_lines[i]
+            if not ln.strip():
+                break
+            m = _match_option_line(ln, opt_re)
+            if m is None or m.group("num") is None or int(m.group("num")) != expected:
+                break
+            if m.group("label")[0].isupper() != base_upper:
+                break
+            items.append((i, m))
+            expected -= 1
+            i -= 1
+        if expected != 0:
+            return None
+        items.reverse()
+        opt_indices = [idx for idx, _ in items]
+        matches = [m for _, m in items]
+        if sum(1 for m in matches if m.group("cursor")) != 1:
+            return None
+        return opt_indices, matches
+
+    # Unnumbered cursor menu: strictly contiguous, no numbered lines, single cursor, consistent
+    # label capitalization, and every unselected option indented further right than the cursor column.
+    items = [(end_idx, end_m)]
+    cursor_indent = len(end_m.group("indent")) if end_m.group("cursor") else None
+    i = end_idx - 1
+    while i >= 0 and len(items) < 5:
+        ln = cleaned_lines[i]
+        if not ln.strip():
+            break
+        m = _match_option_line(ln, opt_re)
+        if m is None or m.group("num") is not None:
+            break
+        if m.group("label")[0].isupper() != base_upper:
+            break
+        if m.group("cursor"):
+            c_ind = len(m.group("indent"))
+            if cursor_indent is None:
+                cursor_indent = c_ind
+        elif cursor_indent is not None and len(m.group("indent")) <= cursor_indent:
+            break
+        items.append((i, m))
+        i -= 1
+    items.reverse()
+    opt_indices = [idx for idx, _ in items]
+    matches = [m for _, m in items]
+    if not (2 <= len(matches) <= 4):
+        return None
+    cursors = [k for k, m in enumerate(matches) if m.group("cursor")]
+    if len(cursors) != 1:
+        return None
+    c_indent = len(matches[cursors[0]].group("indent"))
+    if any(len(m.group("indent")) <= c_indent for k, m in enumerate(matches) if k != cursors[0]):
+        return None
+    # Do not slice mid-block if another cursor or aligned option line immediately follows end_idx.
+    if end_idx + 1 < len(cleaned_lines):
+        next_m = _match_option_line(cleaned_lines[end_idx + 1], opt_re)
+        if (next_m is not None and next_m.group("num") is None
+                and next_m.group("label")[0].isupper() == base_upper
+                and (next_m.group("cursor") or len(next_m.group("indent")) > c_indent)):
+            return None
+    return opt_indices, matches
+
+
 def _extract_tail_options(lines, opt_re):
     """Find a single contiguous cursor-selectable option block at the bottom of the active viewport.
     Returns (header_lines, option_lines, matches) or None when no active bottom option dialog exists."""
-    non_empty_idx = [i for i, ln in enumerate(lines) if ln.strip() and not _BOX_BORDER_RE.match(ln)]
+    cleaned_lines = [_strip_box_sides(ln) for ln in lines]
+    non_empty_idx = [i for i, ln in enumerate(cleaned_lines) if ln.strip()]
     if not non_empty_idx:
         return None
     # The option block must end near the bottom (allowing at most 3 footer/hint lines such as "Enter to confirm").
     tail_candidates = non_empty_idx[-5:]
-    end_idx = None
+    found = None
     for idx in reversed(tail_candidates):
-        if opt_re.match(lines[idx]):
-            end_idx = idx
+        block = _collect_option_block(cleaned_lines, idx, opt_re)
+        if block is not None:
+            found = block
             break
-    if end_idx is None:
+    if found is None:
         return None
-    opt_indices = [end_idx]
-    blanks = 0
-    i = end_idx - 1
-    while i >= 0:
-        ln = lines[i]
-        if not ln.strip():
-            blanks += 1
-            if blanks > 1:
-                break
-            i -= 1
-            continue
-        if opt_re.match(ln):
-            opt_indices.append(i)
-            blanks = 0
-            i -= 1
-            continue
-        break
-    opt_indices.reverse()
-    matches = [opt_re.match(lines[idx]) for idx in opt_indices]
-    if not (2 <= len(matches) <= 4):
-        return None
-    cursor = [k for k, m in enumerate(matches) if m.group(1)]
-    if len(cursor) != 1:
-        return None
+    opt_indices, matches = found
     # Collect up to 8 immediately preceding non-empty header lines directly above the option block.
     start_idx = opt_indices[0]
     header = []
     j = start_idx - 1
     while j >= 0 and len(header) < 8:
-        ln = lines[j]
-        if ln.strip() and not _BOX_BORDER_RE.match(ln):
+        ln = cleaned_lines[j]
+        if ln.strip():
             header.append(ln)
         j -= 1
     header.reverse()
-    option_lines = [lines[idx] for idx in opt_indices]
+    option_lines = [cleaned_lines[idx] for idx in opt_indices]
     return header, option_lines, matches
+
+
+_AGY_PERMISSION = "Antigravity CLI requires permission to read, edit, and execute files here."
+_AGY_QUESTION = "Do you trust the contents of this project?"
+
+
+def _wrapped(sentence):
+    """Agy word-wraps its prose at the pane width, so a narrow pane shows one sentence on several rows."""
+    return r"\s+".join(map(re.escape, sentence.split()))
+
+
+# Agy hard-wraps a long workspace path at the pane width; the rows carry no spaces, so they are joined back
+# without one (a path with a space breaks the match and the menu stays with a person).
+_AGY_HEADER = (r"(?:^|\n)Accessing workspace:\s*(?P<path>/\S*(?:\n\S+)*?)\n" + _wrapped(_AGY_QUESTION) + "\n")
+_AGY_CHOICES = r"(?P<yes>> )?Yes, I trust this folder\n(?P<no>> )?No, exit"
+_AGY_WORKSPACE = re.compile(_AGY_HEADER + _wrapped(_AGY_PERMISSION) + "\n" + _AGY_CHOICES
+                            + r"\n↑/↓ Navigate · enter Confirm\Z")
+# The model line Agy draws under its menus, once ("Gemini 4 Neon · medium") or with its mode ("auto · ...").
+_AGY_STATUS_LINE = re.compile(r"(?:[\w-]+ · )?[^\n·]+ · [\w-]+")
+_AGY_SHORT_WORKSPACE = re.compile(_AGY_HEADER + _AGY_CHOICES + r"(?:\nEnter to confirm · Esc to cancel)?\Z")
+_AGY_NUMBERED_WORKSPACE = re.compile(
+    r"(?:^|\n)Workspace Trust Required\nDo you trust this workspace\?\n(?P<path>/[^\n]+)\n"
+    r"(?P<yes>▸ )?1\. Trust this workspace\n(?P<no>▸ )?2\. Cancel\Z"
+)
+
+
+def _agy_menu_lines(screen):
+    lines = [_strip_box_sides(line).strip() for line in _active_viewport_lines(screen)]
+    lines = [line for line in lines if line]
+    if lines and _AGY_STATUS_LINE.fullmatch(lines[-1]):
+        lines.pop()
+    return lines
+
+
+def agy_confirmation_menu(screen, *, agent_kind=""):
+    """Recognize active confirm/select menus, including incomplete workspace trust menus."""
+    lines = _agy_menu_lines(screen)
+    if not lines:
+        return False
+    if lines[-1] in ("↑/↓ Navigate · enter Confirm", "↑/↓ Navigate · enter Select"):
+        return True
+    if agent_kind == "agy" and (any(line.startswith("Accessing workspace:") for line in lines)
+                                or trust_keys(screen)):
+        return True
+    return (_AGY_QUESTION in lines or _AGY_PERMISSION in lines or "Workspace Trust Required" in lines
+            or any(line.lstrip("> ") == "Yes, I trust this folder" for line in lines)
+            and not any("Quick safety check" in line for line in lines))
+
+
+def agy_workspace_drawing(screen):
+    """Does the active menu carry Agy's workspace-trust header? Agy may not have finished drawing it yet."""
+    return any(line.startswith("Accessing workspace:") or line == _AGY_QUESTION for line in _agy_menu_lines(screen))
+
+
+def agy_workspace_dialog(screen):
+    """Only a complete, known menu supplies a directory and a selected option."""
+    text = "\n".join(_agy_menu_lines(screen))
+    match = _AGY_WORKSPACE.search(text) or _AGY_SHORT_WORKSPACE.search(text) or _AGY_NUMBERED_WORKSPACE.search(text)
+    if match and bool(match["yes"]) != bool(match["no"]):
+        return match["path"].replace("\n", ""), (["enter"] if match["yes"] else ["up", "enter"])
+    return None
 
 
 def trust_keys(screen):
@@ -134,6 +297,8 @@ def trust_keys(screen):
     lines = _active_viewport_lines(screen)
     if not lines:
         return None
+    if _AGY_PERMISSION in "\n".join(lines):
+        return None  # Agy shows its exact directory; known_prompt_action verifies it.
     extracted = _extract_tail_options(lines, _TRUST_OPTION_RE)
     if extracted:
         header_lines, option_lines, matches = extracted
@@ -146,15 +311,15 @@ def trust_keys(screen):
         claude_safety = any(ask in header_low for ask in _CLAUDE_SAFETY_ASK) and any(ask in opt_low for ask in TRUST_ASKS)
         if not (header_has_trust or claude_safety):
             return None
-        cursor = [i for i, m in enumerate(matches) if m.group(1)]
-        yes = [i for i, m in enumerate(matches) if m.group(2).lower() in _TRUST_POSITIVE]
-        no = [i for i, m in enumerate(matches) if m.group(2).lower() in _TRUST_NEGATIVE]
+        cursor = [i for i, m in enumerate(matches) if m.group("cursor")]
+        yes = [i for i, m in enumerate(matches) if m.group("label").lower() in _TRUST_POSITIVE]
+        no = [i for i, m in enumerate(matches) if m.group("label").lower() in _TRUST_NEGATIVE]
         if len(cursor) == 1 and len(yes) == 1 and len(no) >= 1:
             step = yes[0] - cursor[0]
             return ["down"] * step + ["up"] * -step + ["enter"]
         return None
     # Inline [y/N] trust prompt: trust phrase must appear on the very last non-empty line (or the line right above it).
-    non_empty = [ln for ln in lines if ln.strip() and not _BOX_BORDER_RE.match(ln)]
+    non_empty = [c for c in (_strip_box_sides(ln) for ln in lines) if c.strip()]
     if not non_empty:
         return None
     last_line = non_empty[-1]
@@ -182,14 +347,14 @@ def update_keys(screen):
             return None
         if not any(ask in header_low for ask in UPDATE_ASKS):
             return None
-        cursor = [i for i, m in enumerate(matches) if m.group(1)]
-        accept = [i for i, m in enumerate(matches) if m.group(2).lower() in _UPDATE_ACCEPT]
-        skip = [i for i, m in enumerate(matches) if m.group(2).lower() in _UPDATE_SKIP]
+        cursor = [i for i, m in enumerate(matches) if m.group("cursor")]
+        accept = [i for i, m in enumerate(matches) if m.group("label").lower() in _UPDATE_ACCEPT]
+        skip = [i for i, m in enumerate(matches) if m.group("label").lower() in _UPDATE_SKIP]
         if len(cursor) == 1 and accept and skip:
             step = skip[0] - cursor[0]
             return ["down"] * step + ["up"] * -step + ["enter"]
         return None
-    non_empty = [ln for ln in lines if ln.strip() and not _BOX_BORDER_RE.match(ln)]
+    non_empty = [c for c in (_strip_box_sides(ln) for ln in lines) if c.strip()]
     if not non_empty:
         return None
     last_line = non_empty[-1]
@@ -208,14 +373,41 @@ def update_keys(screen):
     return None
 
 
-def known_prompt_action(screen, *, allow_trust=False):
+# Codex wraps the warning and option labels at word boundaries on narrow terminals.
+_HOOK_REVIEW_DIALOG = re.compile((
+    r"Hooks need review\n(?:1 hook is|[1-9]\d* hooks are) new or changed\.\n"
+    r"Hooks can run outside the sandbox after you trust them\.\n"
+    r"(› )?1\. Review hooks\n"
+    r"(› )?2\. Trust all and continue\n"
+    r"(› )?3\. Continue without trusting \(hooks won't run\)\n"
+    r"enter confirm · esc skip"
+).replace(" ", r"\s+"))
+
+
+def is_hook_review_dialog(screen):
+    """Recognize the active Codex hook menu before attempting to type a brief."""
+    lines = (_strip_box_sides(line).strip() for line in _active_viewport_lines(screen))
+    match = _HOOK_REVIEW_DIALOG.fullmatch("\n".join(line for line in lines if line))
+    return bool(match and sum(bool(cursor) for cursor in match.groups()) == 1)
+
+
+def known_prompt_action(screen, *, allow_trust=False, trust_dir=None, agent_kind=""):
     """Return (kind, keys) for a known safe prompt that the harness can auto-handle, else (None, None)."""
     if not screen:
+        return None, None
+    # A modified permission menu must not fall through to generic trust/update matching.
+    native_menu = agy_confirmation_menu(screen, agent_kind=agent_kind)
+    if native_menu and any(marker in screen for marker in ("Accessing workspace:", _AGY_PERMISSION,
+                                                         "Workspace Trust Required", _AGY_QUESTION)):
+        dialog = agy_workspace_dialog(screen)
+        # Only Agy's own default (Yes selected) is confirmed; a cursor moved to "No, exit" stays with a person.
+        if allow_trust and dialog and dialog[0] == str(trust_dir) and dialog[1] == ["enter"]:
+            return "trust", dialog[1]
         return None, None
     uk = update_keys(screen)
     if uk:
         return "update", uk
-    if allow_trust:
+    if allow_trust and not native_menu and agent_kind != "agy":
         tk = trust_keys(screen)
         if tk:
             return "trust", tk
@@ -254,6 +446,8 @@ def classify_stuck_screen(screen):
     text = "\n".join(tail_lines)
     low = text.lower()
     summary = _clean_screen_excerpt(text, width=160)
+    if agy_workspace_dialog(screen):
+        return {"kind": "trust", "summary": "Do you trust the contents of this project?"}
     if _QUOTA_RE.search(text):
         hit = next((ln.strip() for ln in reversed(tail_lines) if _QUOTA_RE.search(ln)), summary)
         return {"kind": "quota", "summary": clip(hit, 160)}
@@ -267,7 +461,7 @@ def classify_stuck_screen(screen):
     if _PERM_RE.search(text):
         return {"kind": "permission", "summary": summary}
     # Trust / update detection in classification also checks the active bottom lines (last 10 non-empty).
-    non_empty = [ln for ln in tail_lines if ln.strip() and not _BOX_BORDER_RE.match(ln)]
+    non_empty = [c for c in (_strip_box_sides(ln) for ln in tail_lines) if c.strip()]
     active_tail = "\n".join(non_empty[-10:]).lower()
     if any(ask in active_tail for ask in TRUST_ASKS):
         return {"kind": "trust", "summary": summary}

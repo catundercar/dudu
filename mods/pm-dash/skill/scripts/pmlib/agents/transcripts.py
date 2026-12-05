@@ -1,9 +1,11 @@
 """Agent session transcript reading and context-token measurement. Standard library only.
 
 Implements the Sessions interface (transcript, context_tokens, turns) for Claude Code
-transcripts (~/.claude/projects/<folder>/<id>.jsonl) and Antigravity CLI (agy) transcripts
-(~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript[_full].jsonl).
-Other agent kinds (Codex, pi) are not guessed: unknown kinds return None / 0 / UnsupportedSessionError.
+transcripts (~/.claude/projects/<folder>/<id>.jsonl), Antigravity CLI (agy) transcripts
+(~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript[_full].jsonl),
+Codex CLI transcripts (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl), and
+pi transcripts (~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<id>.jsonl).
+Other agent kinds are not guessed: unknown kinds return None / 0 / UnsupportedSessionError.
 
 All transcript reads are bounded:
 - context_tokens scans backwards from EOF in 64 KiB blocks (capped at CONTEXT_SCAN_MAX),
@@ -21,10 +23,19 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Iterator, Protocol
 
+from .agy_prompt import extract_agy_user_text
+
 
 def claude_folder(path: str | Path) -> str:
     """Folder name under ~/.claude/projects where Claude Code stores sessions for path."""
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def pi_folder(path: str | Path) -> str:
+    """Folder name under ~/.pi/agent/sessions where pi stores sessions for path."""
+    raw = str(path).lstrip("/\\")
+    encoded = re.sub(r"[/\\:]", "-", raw)
+    return f"--{encoded}--"
 
 
 from ..store import BLOCK_SIZE, LINE_MAX  # noqa: E402 - after claude_folder so sessions can import it during cycles
@@ -75,6 +86,25 @@ INPUT_FIELDS = {
     "invoke_subagent": ("Role", "Prompt"),
     "grep_search": ("Query", "query"),
     "find_by_name": ("Pattern", "pattern"),
+    # Codex CLI native tool names
+    "exec_command": ("cmd", "command"),
+    "shell_command": ("command", "cmd"),
+    "shell": ("command", "cmd"),
+    "exec": ("cmd", "command", "code"),
+    "apply_patch": ("patch", "input"),
+    "write_stdin": ("chars",),
+    "update_plan": ("explanation",),
+    "send_message": ("message", "target"),
+    "spawn_agent": ("task_name", "message"),
+    "web_search": ("query", "queries"),
+    # pi native tool names
+    "bash": ("command",),
+    "read": ("path", "file_path"),
+    "edit": ("path", "file_path"),
+    "write": ("path", "file_path"),
+    "grep": ("pattern",),
+    "find": ("pattern",),
+    "ls": ("path",),
 }
 
 
@@ -154,6 +184,20 @@ def default_claude_projects() -> Path:
 
 def default_agy_dir() -> Path:
     return Path(os.environ.get("AGY_DATA_DIR") or (Path.home() / ".gemini" / "antigravity-cli"))
+
+
+def default_codex_sessions() -> Path:
+    codex_home = os.environ.get("CODEX_HOME")
+    if codex_home:
+        return Path(codex_home) / "sessions"
+    return Path.home() / ".codex" / "sessions"
+
+
+def default_pi_sessions() -> Path:
+    pi_dir = os.environ.get("PI_CODING_AGENT_DIR")
+    if pi_dir:
+        return Path(pi_dir) / "sessions"
+    return Path.home() / ".pi" / "agent" / "sessions"
 
 
 # ---- text tidying (home path shortening and length bounds) ------------------
@@ -619,7 +663,7 @@ def _parse_transcript_line(raw: bytes | None, end: int, tidy: Tidier) -> _Parsed
     return out
 
 
-def _unknown_kinds(lines: list[_ParsedLine]) -> list[str] | None:
+def _unknown_kinds(lines: list[_ParsedLine], quiet: frozenset[str] = QUIET_ROWS) -> list[str] | None:
     kinds: list[str] = []
     seen: set[str] = set()
     strange = False
@@ -631,7 +675,7 @@ def _unknown_kinds(lines: list[_ParsedLine]) -> list[str] | None:
             continue
         if not REFUSAL_WORD_RE.fullmatch(kind):
             kind = "?"
-        if kind not in QUIET_ROWS:
+        if kind not in quiet:
             strange = True
         if kind not in seen and len(kinds) < KINDS_MOST:
             seen.add(kind)
@@ -779,7 +823,7 @@ class _ContextCache:
             self._by_id[sid] = s
             self._dirty = True
 
-    def get_tokens(self, path: Path) -> int:
+    def get_tokens(self, path: Path, reader: Callable[[str | Path], int] | None = None) -> int:
         self._load()
         key = str(path)
         try:
@@ -790,7 +834,7 @@ class _ContextCache:
         hit = self._entries.get(key)
         if hit is not None and hit[:3] == mark:
             return hit[3]
-        tokens = context_tokens_file(path)
+        tokens = context_tokens_file(path) if reader is None else reader(path)
         self._entries.pop(key, None)
         self._entries[key] = [*mark, tokens]
         self._dirty = True
@@ -1138,23 +1182,8 @@ class ClaudeSessions:
 
 # ---- Antigravity (agy) transcript parsing & Sessions implementation ---------
 
-_AGY_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-_AGY_USER_REQUEST_OPEN_RE = re.compile(r"^\s*<USER_REQUEST>\s*", re.S)
-_AGY_TRAILING_META_RE = re.compile(r"\n<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b.*$", re.S)
 _AGY_QUIET_ROWS = frozenset({"SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE", "GENERIC"})
 _AGY_TRANSCRIPT_NAMES = ("transcript_full.jsonl", "transcript.jsonl")
-
-
-def _extract_agy_user_text(content: str) -> str:
-    raw = str(content or "")
-    m = _AGY_USER_REQUEST_RE.search(raw)
-    if m:
-        return m.group(1).strip()
-    if _AGY_USER_REQUEST_OPEN_RE.match(raw):
-        cleaned = _AGY_USER_REQUEST_OPEN_RE.sub("", raw, count=1)
-        cleaned = _AGY_TRAILING_META_RE.sub("", cleaned)
-        return cleaned.strip()
-    return raw.strip()
 
 
 def _agy_row_context_tokens(row: dict[str, Any]) -> int:
@@ -1240,7 +1269,7 @@ def _parse_agy_transcript_line(raw: bytes | None, end: int, tidy: Tidier) -> _Pa
             return out
         content = row.get("content")
         if isinstance(content, str):
-            text = _extract_agy_user_text(content)
+            text = extract_agy_user_text(content)
             if text:
                 out.talk = True
                 out.at = at
@@ -1559,7 +1588,1251 @@ class AgySessions:
         )
 
 
-# ---- Multi-agent registry (Claude Code + agy implemented; others unsupported) -----
+# ---- Codex CLI transcript parsing & Sessions implementation -----------------
+
+_CODEX_QUIET_ROWS = frozenset({
+    "session_meta", "turn_context", "world_state", "event_msg",
+    "token_usage_record", "compacted", "inter_agent_communication_metadata",
+})
+_CODEX_BOILERPLATE_TAGS = (
+    "environment_context",
+    "permissions instructions",
+    "collaboration_mode",
+    "turn_aborted",
+    "skill",
+    "instructions",
+)
+_CODEX_EXIT_ERR_RE = re.compile(r"(?:^|\n)\s*(?:Process exited with code|Exit code:)\s*([1-9]\d*)\b")
+_CODEX_ROLLOUT_ID_RE = re.compile(r"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([A-Za-z0-9][A-Za-z0-9_.-]{0,127})$")
+_CODEX_META_HEAD_BYTES = 256 << 10
+_CODEX_META_ID_RE = re.compile(r'"(?:id|session_id)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+_CODEX_FALLBACK_SCAN_MAX = 200
+
+
+def _codex_usage_context_tokens(payload: dict[str, Any]) -> int:
+    """Context window tokens for a Codex `token_usage_record` or `event_msg/token_count` payload.
+
+    In OpenAI/Codex Responses API usage, `input_tokens` already includes `cached_input_tokens`.
+    """
+    usage = payload.get("usage")
+    if isinstance(usage, dict):
+        tok = _int_token(usage.get("input_tokens"))
+        return tok if tok > 0 else _int_token(usage.get("cached_input_tokens"))
+    info = payload.get("info")
+    if isinstance(info, dict):
+        last_u = info.get("last_token_usage")
+        if isinstance(last_u, dict):
+            tok = _int_token(last_u.get("input_tokens"))
+            return tok if tok > 0 else _int_token(last_u.get("cached_input_tokens"))
+    if "input_tokens" in payload or "cached_input_tokens" in payload:
+        tok = _int_token(payload.get("input_tokens"))
+        return tok if tok > 0 else _int_token(payload.get("cached_input_tokens"))
+    return 0
+
+
+def codex_context_tokens_file(path: str | Path, max_scan: int = CONTEXT_SCAN_MAX) -> int:
+    """Context tokens held by a Codex rollout JSONL: latest `token_count` or `token_usage_record`
+    input token count, stopping at any `compacted` boundary. Bounded backwards scan from EOF."""
+    if not path:
+        return 0
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            if size <= 0:
+                return 0
+            for raw, at, _ in each_line_back(f, size, include_partial=True):
+                if raw is not None and (
+                    b'"token_count"' in raw or b'"token_usage_record"' in raw or b'"compacted"' in raw
+                ):
+                    try:
+                        row = json.loads(raw.decode("utf-8", "replace"))
+                    except ValueError:
+                        row = None
+                    if isinstance(row, dict):
+                        rtype = row.get("type")
+                        if rtype == "compacted":
+                            return 0
+                        payload = row.get("payload")
+                        if isinstance(payload, dict):
+                            if rtype == "token_usage_record" or (
+                                rtype == "event_msg" and payload.get("type") == "token_count"
+                            ):
+                                tokens = _codex_usage_context_tokens(payload)
+                                if tokens > 0:
+                                    return tokens
+                if max_scan >= 0 and size - at >= max_scan:
+                    break
+    except (OSError, TypeError, ValueError):
+        return 0
+    return 0
+
+
+def _codex_is_boilerplate_user_block(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if stripped.startswith("# AGENTS.md instructions"):
+        return True
+    low = stripped.lower()
+    for tag in _CODEX_BOILERPLATE_TAGS:
+        if low.startswith(f"<{tag}") and low.endswith(f"</{tag}>"):
+            return True
+    return False
+
+
+def _codex_message_text(content: Any, *, filter_user_boilerplate: bool = False) -> str:
+    if isinstance(content, str):
+        if filter_user_boilerplate and _codex_is_boilerplate_user_block(content):
+            return ""
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for blk in content:
+        if isinstance(blk, str):
+            text = blk
+        elif isinstance(blk, dict):
+            btype = blk.get("type")
+            if btype not in ("input_text", "output_text", "text", None, ""):
+                continue
+            raw = blk.get("text")
+            if not isinstance(raw, str):
+                continue
+            text = raw
+        else:
+            continue
+        if not text.strip():
+            continue
+        if filter_user_boilerplate and _codex_is_boilerplate_user_block(text):
+            continue
+        parts.append(text)
+    return "\n".join(parts).strip()
+
+
+def _codex_reasoning_text(payload: dict[str, Any]) -> str:
+    summary = payload.get("summary")
+    parts: list[str] = []
+    if isinstance(summary, str) and summary.strip():
+        parts.append(summary.strip())
+    elif isinstance(summary, list):
+        for blk in summary:
+            if isinstance(blk, str) and blk.strip():
+                parts.append(blk.strip())
+            elif isinstance(blk, dict):
+                txt = blk.get("text")
+                if isinstance(txt, str) and txt.strip():
+                    parts.append(txt.strip())
+    if parts:
+        return "\n".join(parts)
+    for key in ("text", "content"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        if isinstance(val, list):
+            txt = _codex_message_text(val)
+            if txt:
+                return txt
+    return ""
+
+
+def _codex_format_cmd_list(cmd: list[Any]) -> str:
+    strs = [str(x) for x in cmd if isinstance(x, (str, int, float))]
+    if not strs:
+        return ""
+    if (
+        len(strs) == 3
+        and strs[0] in ("bash", "sh", "zsh", "/bin/bash", "/bin/sh", "/bin/zsh")
+        and strs[1] in ("-c", "-lc")
+    ):
+        return strs[2]
+    return " ".join(strs)
+
+
+def _codex_parse_tool_input(raw_inp: Any) -> Any:
+    if isinstance(raw_inp, str):
+        s = raw_inp.strip()
+        if s.startswith("{") or s.startswith("["):
+            try:
+                return json.loads(s)
+            except ValueError:
+                return raw_inp
+    return raw_inp
+
+
+def _codex_tool_input_summary(name: str, parsed_inp: Any) -> str:
+    if isinstance(parsed_inp, str):
+        return parsed_inp
+    if isinstance(parsed_inp, dict):
+        for key in INPUT_FIELDS.get(name, ()):
+            val = parsed_inp.get(key)
+            if isinstance(val, str) and val.strip():
+                return _unquote_arg_value(val)
+            if isinstance(val, list):
+                joined = _codex_format_cmd_list(val)
+                if joined.strip():
+                    return joined
+        # web_search_call / local_shell_call action variants
+        queries = parsed_inp.get("queries")
+        if isinstance(queries, list):
+            q_strs = [str(q).strip() for q in queries if isinstance(q, str) and q.strip()]
+            if q_strs:
+                return "; ".join(q_strs)
+    return _input_summary(name, parsed_inp)
+
+
+def _codex_tool_output_text(output: Any) -> tuple[str, bool]:
+    """Extract (text, inferred_error) from Codex function_call_output / custom_tool_call_output."""
+    if isinstance(output, list):
+        text = _codex_message_text(output)
+        return text, bool(_CODEX_EXIT_ERR_RE.search(text))
+    if isinstance(output, dict):
+        meta = output.get("metadata") if isinstance(output.get("metadata"), dict) else {}
+        exit_code = meta.get("exit_code") if "exit_code" in meta else output.get("exit_code")
+        is_err = isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
+        body = output.get("output")
+        if body is None:
+            body = output.get("text") if output.get("text") is not None else output.get("content")
+        text = body if isinstance(body, str) else (_codex_message_text(body) if isinstance(body, list) else str(body or ""))
+        return text, is_err or bool(_CODEX_EXIT_ERR_RE.search(text))
+    if isinstance(output, str):
+        s = output.strip()
+        if s.startswith("{"):
+            try:
+                decoded = json.loads(s)
+            except ValueError:
+                decoded = None
+            if isinstance(decoded, dict) and any(k in decoded for k in ("output", "metadata", "exit_code")):
+                return _codex_tool_output_text(decoded)
+        return output, bool(_CODEX_EXIT_ERR_RE.search(output))
+    return "", False
+
+
+def _parse_codex_transcript_line(raw: bytes | None, end: int, tidy: Tidier) -> _ParsedLine:
+    out = _ParsedLine()
+    if raw is None or not raw.strip():
+        return out
+    try:
+        row = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        out.kind = "?"
+        return out
+    if not isinstance(row, dict):
+        out.kind = "?"
+        return out
+    rtype = row.get("type")
+    if not isinstance(rtype, str) or not rtype:
+        out.kind = "?"
+        return out
+    out.kind = rtype
+    at = row.get("timestamp") if isinstance(row.get("timestamp"), str) else ""
+    payload = row.get("payload")
+
+    if rtype in ("session_meta", "turn_context", "world_state", "inter_agent_communication_metadata"):
+        out.understood = True
+        return out
+
+    if rtype == "compacted":
+        out.understood = True
+        out.compact_boundary = True
+        return out
+
+    if rtype == "token_usage_record":
+        out.understood = True
+        if isinstance(payload, dict):
+            out.context = _codex_usage_context_tokens(payload)
+        return out
+
+    if rtype == "event_msg":
+        out.understood = True
+        if isinstance(payload, dict) and payload.get("type") == "token_count":
+            out.context = _codex_usage_context_tokens(payload)
+        return out
+
+    if rtype != "response_item" or not isinstance(payload, dict):
+        return out
+
+    ptype = payload.get("type")
+    if not isinstance(ptype, str) or not ptype:
+        return out
+
+    if ptype in ("additional_tools", "configuration_update", "agent_message", "ghost_snapshot"):
+        out.understood = True
+        return out
+
+    if ptype == "message":
+        role = payload.get("role")
+        if role in ("developer", "system"):
+            out.understood = True
+            return out
+        if role == "user":
+            out.understood = True
+            text = _codex_message_text(payload.get("content"), filter_user_boilerplate=True)
+            if text:
+                out.talk = True
+                out.at = at
+                out.items.append({"type": "user", "at": at, "text": tidy.body(text), "offset": end})
+            return out
+        if role == "assistant":
+            out.understood = True
+            text = _codex_message_text(payload.get("content"))
+            if text:
+                out.talk = True
+                out.at = at
+                out.items.append({"type": "text", "at": at, "text": tidy.body(text), "offset": end})
+            return out
+        out.understood = True
+        return out
+
+    if ptype == "reasoning":
+        out.understood = True
+        rtext = _codex_reasoning_text(payload)
+        if rtext:
+            out.talk = True
+            out.at = at
+            out.items.append({"type": "thinking", "at": at, "text": tidy.body(rtext), "offset": end})
+        return out
+
+    if ptype in ("function_call", "custom_tool_call", "local_shell_call", "web_search_call"):
+        out.understood = True
+        out.talk = True
+        out.at = at
+        if ptype == "local_shell_call":
+            name = str(payload.get("name") or "shell").strip()
+            raw_inp = payload.get("action") if "action" in payload else payload.get("arguments")
+        elif ptype == "web_search_call":
+            name = str(payload.get("name") or "web_search").strip()
+            raw_inp = payload.get("action") if "action" in payload else payload.get("query")
+        elif ptype == "custom_tool_call":
+            name = str(payload.get("name") or "tool").strip()
+            raw_inp = payload.get("input") if "input" in payload else payload.get("arguments")
+        else:
+            name = str(payload.get("name") or "tool").strip()
+            raw_inp = payload.get("arguments") if "arguments" in payload else payload.get("input")
+        call_id = payload.get("call_id") or payload.get("id")
+        call_id_str = call_id if isinstance(call_id, str) else ""
+        parsed_inp = _codex_parse_tool_input(raw_inp)
+        qs = _extract_transcript_questions(parsed_inp, tidy) if name in QUESTION_TOOLS else []
+        summary_text = (qs[0]["question"] or qs[0]["header"]) if qs else _codex_tool_input_summary(name, parsed_inp)
+        item: dict[str, Any] = {
+            "type": "tool",
+            "at": at,
+            "name": name,
+            "input": tidy.line(summary_text),
+            "output": "",
+            "error": False,
+            "offset": end,
+        }
+        if qs:
+            item["questions"] = qs
+        if call_id_str:
+            item["id"] = call_id_str
+        out.items.append(item)
+        return out
+
+    if ptype in ("function_call_output", "custom_tool_call_output", "local_shell_call_output"):
+        out.understood = True
+        call_id = payload.get("call_id")
+        if isinstance(call_id, str) and call_id:
+            text, inferred_err = _codex_tool_output_text(payload.get("output"))
+            is_err = bool(payload.get("is_error") or payload.get("error") or inferred_err)
+            out.results.append({
+                "type": "result",
+                "at": at,
+                "id": call_id,
+                "output": tidy.line(text),
+                "error": is_err,
+                "offset": end,
+            })
+        return out
+
+    return out
+
+
+def _codex_session_started(f: Any, size: int) -> str:
+    """Timestamp of the first real conversation item in the first SESSION_HEAD bytes,
+    falling back to session_meta's timestamp."""
+    lines, _, _ = read_lines_forward(f, 0, size, SESSION_HEAD)
+    meta_ts = ""
+    for raw, _ in lines:
+        if raw is None or not raw.strip():
+            continue
+        try:
+            row = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        rtype = row.get("type")
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        ts = row.get("timestamp") if isinstance(row.get("timestamp"), str) else ""
+        if rtype == "session_meta" and not meta_ts:
+            meta_ts = ts or (payload.get("timestamp") if isinstance(payload.get("timestamp"), str) else "")
+            continue
+        if rtype == "response_item":
+            ptype = payload.get("type")
+            if ptype == "message":
+                role = payload.get("role")
+                if role == "user" and _codex_message_text(payload.get("content"), filter_user_boilerplate=True):
+                    if ts:
+                        return ts
+                elif role == "assistant" and _codex_message_text(payload.get("content")):
+                    if ts:
+                        return ts
+            elif ptype in ("function_call", "custom_tool_call", "local_shell_call", "web_search_call"):
+                if ts:
+                    return ts
+    return meta_ts
+
+
+def _codex_head_session_id(path: Path) -> str:
+    """Read session_meta id/session_id from the opening bytes of a Codex rollout JSONL.
+
+    Real Codex `session_meta` lines embed `base_instructions` (~30+ KiB), so we read up to
+    `_CODEX_META_HEAD_BYTES` and fall back to prefix regex extraction if a single line is even larger.
+    """
+    try:
+        with open(path, "rb") as f:
+            head = f.read(_CODEX_META_HEAD_BYTES).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    for line in head.split("\n")[:16]:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            if '"session_meta"' in line[:512]:
+                m = _CODEX_META_ID_RE.search(line[:4096])
+                if m:
+                    try:
+                        val = json.loads(f'"{m.group(1)}"')
+                        if isinstance(val, str) and val:
+                            return val
+                    except ValueError:
+                        pass
+            continue
+        if isinstance(row, dict) and row.get("type") == "session_meta":
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                sid = payload.get("id") or payload.get("session_id")
+                if isinstance(sid, str) and sid:
+                    return sid
+            break
+    return ""
+
+
+def _codex_matches_id(path: Path, sid: str) -> bool:
+    meta_id = _codex_head_session_id(path)
+    if meta_id:
+        return meta_id == sid
+    # Older files may only identify their session by their canonical filename.
+    match = _CODEX_ROLLOUT_ID_RE.match(path.stem)
+    return path.stem == sid or bool(match and match.group(1) == sid)
+
+
+class CodexSessions:
+    """Sessions implementation for Codex CLI (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`) transcripts."""
+
+    kind = "codex"
+
+    def __init__(
+        self,
+        sessions_dir: Path | Callable[[], Path] | None = None,
+        home: str | Path | Callable[[], str] | None = None,
+        cache_path: Path | Callable[[], Path | None] | None = None,
+        is_windows: bool | None = None,
+    ):
+        self._sessions_source = sessions_dir
+        self._home_source = home
+        self._is_windows = is_windows
+        self._cache = _ContextCache(cache_path)
+
+    def _sessions_dir(self) -> Path:
+        if self._sessions_source is None:
+            return default_codex_sessions()
+        return Path(self._sessions_source() if callable(self._sessions_source) else self._sessions_source)
+
+    def _tidier(self) -> Tidier:
+        if self._home_source is None:
+            return Tidier(is_windows=self._is_windows)
+        home = self._home_source() if callable(self._home_source) else str(self._home_source)
+        return Tidier(home=str(home), is_windows=self._is_windows)
+
+    def _extract_id(self, session: dict[str, Any] | Path | str | None, path: Path | None = None) -> str:
+        if isinstance(session, dict):
+            sid = session.get("id")
+            if isinstance(sid, str) and sid:
+                return sid
+        target = path
+        if target is None and isinstance(session, (Path, str)) and str(session):
+            target = Path(session)
+        elif target is None and isinstance(session, dict):
+            raw_path = session.get("path")
+            if isinstance(raw_path, (Path, str)) and str(raw_path):
+                target = Path(raw_path)
+        if target is not None:
+            m = _CODEX_ROLLOUT_ID_RE.match(target.stem)
+            if m:
+                return m.group(1)
+            meta_id = _codex_head_session_id(target)
+            if meta_id:
+                return meta_id
+            return target.stem
+        return ""
+
+    def _validated_path(self, candidate: Path, resolved_root: Path) -> Path | None:
+        if candidate.suffix != ".jsonl" or ".." in candidate.name:
+            return None
+        try:
+            rp = candidate.resolve()
+            if not rp.is_relative_to(resolved_root) or not rp.is_file():
+                return None
+            return rp
+        except OSError:
+            return None
+
+    def transcript(self, session: dict[str, Any] | Path | str | None) -> Path | None:
+        if session is None:
+            return None
+        sdir = self._sessions_dir()
+        try:
+            resolved_root = sdir.resolve()
+        except OSError:
+            return None
+        if not resolved_root.is_dir():
+            return None
+        if isinstance(session, (Path, str)):
+            raw_path = str(session)
+            return self._validated_path(Path(raw_path), resolved_root) if raw_path else None
+        if not isinstance(session, dict):
+            return None
+        kind = session.get("kind")
+        if kind and kind != self.kind:
+            return None
+        sid = session.get("id")
+        if sid is not None and sid != "" and not valid_session_id(sid):
+            return None
+        explicit = session.get("path")
+        if isinstance(explicit, (Path, str)) and str(explicit):
+            ok = self._validated_path(Path(explicit), resolved_root)
+            if ok is not None and (not sid or _codex_matches_id(ok, sid)):
+                if valid_session_id(sid):
+                    self._cache.remember_path(sid, ok)
+                return ok
+        if not valid_session_id(sid):
+            return None
+        cached = self._cache.cached_path(sid)
+        if cached is not None:
+            ok = self._validated_path(cached, resolved_root)
+            if ok is not None and _codex_matches_id(ok, sid):
+                return ok
+        # Fast filename-suffix match: `rollout-YYYY-MM-DDTHH-MM-SS-<sid>.jsonl` or `<sid>.jsonl`.
+        best: Path | None = None
+        best_mtime = -1
+        try:
+            direct_hits = list(sdir.rglob(f"*{sid}.jsonl"))
+        except OSError:
+            return None
+        for cand in direct_hits:
+            name = cand.name
+            if name != f"{sid}.jsonl" and not name.endswith(f"-{sid}.jsonl"):
+                continue
+            ok = self._validated_path(cand, resolved_root)
+            if ok is None or not _codex_matches_id(ok, sid):
+                continue
+            try:
+                st = ok.stat()
+            except OSError:
+                continue
+            if best is None or st.st_mtime_ns > best_mtime:
+                best = ok
+                best_mtime = st.st_mtime_ns
+        if best is not None:
+            self._cache.remember_path(sid, best)
+            return best
+        # Fallback: bounded head peek on recent rollout-*.jsonl files whose filename omits sid.
+        recent: list[tuple[int, Path]] = []
+        try:
+            for cand in sdir.rglob("rollout-*.jsonl"):
+                ok = self._validated_path(cand, resolved_root)
+                if ok is None:
+                    continue
+                try:
+                    recent.append((ok.stat().st_mtime_ns, ok))
+                except OSError:
+                    continue
+        except OSError:
+            return None
+        recent.sort(key=lambda item: item[0], reverse=True)
+        for _, ok in recent[:_CODEX_FALLBACK_SCAN_MAX]:
+            if _codex_head_session_id(ok) == sid:
+                self._cache.remember_path(sid, ok)
+                return ok
+        return None
+
+    def context_tokens(self, session: dict[str, Any] | Path | str | None) -> int:
+        path = self.transcript(session)
+        if path is None:
+            return 0
+        return self._cache.get_tokens(path, codex_context_tokens_file)
+
+    def flush(self) -> None:
+        self._cache.flush()
+
+    def turns(
+        self,
+        session: dict[str, Any] | Path | str | None,
+        before: int | None = None,
+        limit: int = DEFAULT_LIMIT,
+        after: int | None = None,
+    ) -> Turns:
+        if isinstance(session, dict) and session.get("kind") and session.get("kind") != self.kind:
+            raise UnsupportedSessionError(f"session kind {session.get('kind')!r} is not supported")
+        if before is not None and after is not None:
+            raise InvalidOffsetError("cannot specify both before and after")
+        if limit is None:
+            limit = DEFAULT_LIMIT
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0 or limit > MAX_LIMIT:
+            raise InvalidOffsetError(f"limit must be between 1 and {MAX_LIMIT}")
+        if before is not None and (isinstance(before, bool) or not isinstance(before, int) or before < 0):
+            raise InvalidOffsetError("before must be a non-negative byte offset")
+        if after is not None and (isinstance(after, bool) or not isinstance(after, int) or after < 0):
+            raise InvalidOffsetError("after must be a non-negative byte offset")
+
+        path = self.transcript(session)
+        if path is None:
+            raise SessionNotFoundError("session transcript not found")
+        sid = self._extract_id(session, path=path)
+        tidy = self._tidier()
+
+        try:
+            with open(path, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                if before is not None:
+                    if before > size:
+                        raise SessionChangedError("the transcript is shorter than that: it was replaced")
+                    if not line_start(f, before):
+                        raise InvalidOffsetError(f"no line of the transcript starts at byte {before}")
+                    return self._window(f, sid, before, limit, tidy, fresh=False, reset=False)
+                if after is not None and after <= size and line_start(f, after):
+                    return self._since(f, sid, size, after, tidy)
+                end = last_line_end(f, size)
+                out = self._window(f, sid, end, limit, tidy, fresh=True, reset=(after is not None))
+                out.started = _codex_session_started(f, size)
+                if out.context == 0 and out.from_ > 0:
+                    out.context = self._cache.get_tokens(path, codex_context_tokens_file)
+                return out
+        except SessionError:
+            raise
+        except OSError as exc:
+            raise SessionNotFoundError(f"the transcript could not be read: {exc}") from exc
+
+    def _window(
+        self,
+        f: Any,
+        sid: str,
+        end: int,
+        limit: int,
+        tidy: Tidier,
+        *,
+        fresh: bool,
+        reset: bool,
+    ) -> Turns:
+        lines: list[_ParsedLine] = []
+        count = 0
+        from_off = end
+        for raw, at, nxt in each_line_back(f, end, include_partial=False):
+            parsed = _parse_codex_transcript_line(raw, nxt, tidy)
+            lines.append(parsed)
+            count += len(parsed.items)
+            from_off = at
+            if count >= limit or end - at >= SESSION_BACK:
+                break
+        lines.reverse()
+        items, ended = _join_lines(lines, orphans=(from_off > 0))
+        ctx = _context_of(lines)
+        unknown = _unknown_kinds(lines, quiet=_CODEX_QUIET_ROWS) if (fresh and not items) else None
+        return Turns(
+            kind=self.kind,
+            id=sid,
+            started="",
+            ended=ended,
+            items=items,
+            from_=from_off,
+            offset=end,
+            earlier=(from_off > 0),
+            more=False,
+            reset=reset,
+            context=ctx,
+            unknown=unknown,
+        )
+
+    def _since(self, f: Any, sid: str, size: int, after: int, tidy: Tidier) -> Turns:
+        raw_lines, at, more = read_lines_forward(f, after, size, SINCE_MAX)
+        lines = [_parse_codex_transcript_line(raw, end, tidy) for raw, end in raw_lines]
+        items, ended = _join_lines(lines, orphans=(after > 0))
+        return Turns(
+            kind=self.kind,
+            id=sid,
+            started="",
+            ended=ended,
+            items=items,
+            from_=after,
+            offset=at,
+            earlier=(after > 0),
+            more=more,
+            reset=False,
+            context=_context_of(lines),
+            unknown=None,
+        )
+
+
+# ---- pi transcript parsing & Sessions implementation ------------------------
+
+_PI_QUIET_ROWS = frozenset({
+    "session", "model_change", "thinking_level_change", "context_edit",
+    "custom", "compaction", "branch_summary", "label", "session_info",
+})
+_PI_FILENAME_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d+)?Z?_([A-Za-z0-9][A-Za-z0-9_.-]{0,127})$")
+_PI_META_HEAD_BYTES = 16 << 10
+_PI_FALLBACK_SCAN_MAX = 200
+
+
+def pi_read_meta_head(path: Path, max_bytes: int = _PI_META_HEAD_BYTES) -> tuple[str, str]:
+    """Read `(session_id, cwd)` from the opening `session` header of a pi JSONL transcript."""
+    sid = ""
+    cwd = ""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(max_bytes).decode("utf-8", "replace")
+    except OSError:
+        return "", ""
+    for line in head.split("\n")[:16]:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if row.get("type") == "session":
+            raw_id = row.get("id")
+            if isinstance(raw_id, str) and raw_id:
+                sid = raw_id
+            raw_cwd = row.get("cwd")
+            if isinstance(raw_cwd, str) and raw_cwd:
+                cwd = raw_cwd
+            break
+    return sid, cwd
+
+
+def _pi_usage_context_tokens(usage: Any) -> int:
+    """Context window tokens (input side) from a pi assistant message `usage` dict."""
+    if not isinstance(usage, dict):
+        return 0
+    return (
+        _int_token(usage.get("input"))
+        + _int_token(usage.get("cacheRead"))
+        + _int_token(usage.get("cacheWrite"))
+    )
+
+
+def pi_context_tokens_file(path: str | Path, max_scan: int = CONTEXT_SCAN_MAX) -> int:
+    """Context size of a pi transcript: latest assistant message input+cache tokens (stopping at compaction)."""
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            end = last_line_end(f, size)
+            for raw, at, _ in each_line_back(f, end, include_partial=False):
+                if end - at > max_scan:
+                    break
+                if raw is None or not raw.strip():
+                    continue
+                try:
+                    row = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                rtype = row.get("type")
+                if rtype == "compaction":
+                    return 0
+                if rtype != "message":
+                    continue
+                msg = row.get("message")
+                if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                    continue
+                tokens = _pi_usage_context_tokens(msg.get("usage"))
+                if tokens > 0:
+                    return tokens
+    except OSError:
+        pass
+    return 0
+
+
+def _pi_content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for blk in content:
+            if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                parts.append(blk["text"])
+            elif isinstance(blk, str):
+                parts.append(blk)
+        return "\n".join(p for p in parts if p).strip()
+    return ""
+
+
+def _parse_pi_transcript_line(raw: bytes | None, end: int, tidy: Tidier) -> _ParsedLine:
+    out = _ParsedLine()
+    if raw is None or not raw.strip():
+        return out
+    try:
+        row = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        out.kind = "?"
+        return out
+    if not isinstance(row, dict):
+        out.kind = "?"
+        return out
+    rtype = row.get("type")
+    if not isinstance(rtype, str) or not rtype:
+        out.kind = "?"
+        return out
+    out.kind = rtype
+    at = row.get("timestamp") if isinstance(row.get("timestamp"), str) else ""
+
+    if rtype == "compaction":
+        out.understood = True
+        out.compact_boundary = True
+        return out
+
+    if rtype in _PI_QUIET_ROWS:
+        out.understood = True
+        return out
+
+    if rtype != "message":
+        return out
+
+    msg = row.get("message")
+    if not isinstance(msg, dict):
+        return out
+    role = msg.get("role")
+    if role == "system":
+        out.understood = True
+        return out
+
+    if role == "user":
+        out.understood = True
+        text = _pi_content_text(msg.get("content"))
+        if text:
+            out.talk = True
+            out.at = at
+            out.items.append({"type": "user", "at": at, "text": tidy.body(text), "offset": end})
+        return out
+
+    if role == "toolResult":
+        out.understood = True
+        call_id = msg.get("toolCallId") or msg.get("tool_call_id") or msg.get("id")
+        if isinstance(call_id, str) and call_id:
+            result_text = _pi_content_text(msg.get("content"))
+            out.results.append({
+                "type": "result",
+                "at": at,
+                "id": call_id,
+                "output": tidy.line(result_text),
+                "error": bool(msg.get("isError") or msg.get("is_error")),
+                "offset": end,
+            })
+        return out
+
+    if role == "assistant":
+        out.understood = True
+        out.talk = True
+        out.at = at
+        out.context = _pi_usage_context_tokens(msg.get("usage"))
+        content = msg.get("content")
+        if isinstance(content, str):
+            if content.strip():
+                out.items.append({"type": "text", "at": at, "text": tidy.body(content), "offset": end})
+            return out
+        if isinstance(content, list):
+            for blk in content:
+                if not isinstance(blk, dict):
+                    continue
+                btype = blk.get("type")
+                if btype == "thinking":
+                    ttext = blk.get("thinking") if isinstance(blk.get("thinking"), str) else blk.get("text")
+                    if isinstance(ttext, str) and ttext.strip():
+                        out.items.append({"type": "thinking", "at": at, "text": tidy.body(ttext), "offset": end})
+                elif btype == "text" and isinstance(blk.get("text"), str) and blk["text"].strip():
+                    out.items.append({"type": "text", "at": at, "text": tidy.body(blk["text"]), "offset": end})
+                elif btype == "toolCall":
+                    name = blk.get("name") if isinstance(blk.get("name"), str) else ""
+                    call_id = blk.get("id") if isinstance(blk.get("id"), str) else ""
+                    raw_inp = blk.get("arguments") if "arguments" in blk else blk.get("input")
+                    qs = _extract_transcript_questions(raw_inp, tidy) if name in QUESTION_TOOLS else []
+                    summary_text = (qs[0]["question"] or qs[0]["header"]) if qs else _input_summary(name, raw_inp)
+                    item: dict[str, Any] = {
+                        "type": "tool",
+                        "at": at,
+                        "name": name,
+                        "input": tidy.line(summary_text),
+                        "output": "",
+                        "error": False,
+                        "offset": end,
+                    }
+                    if qs:
+                        item["questions"] = qs
+                    if call_id:
+                        item["id"] = call_id
+                    out.items.append(item)
+        return out
+
+    return out
+
+
+def _pi_session_started(f: Any, size: int) -> str:
+    """Timestamp of the first user/assistant message in the first SESSION_HEAD bytes,
+    falling back to the opening `session` row's timestamp."""
+    lines, _, _ = read_lines_forward(f, 0, size, SESSION_HEAD)
+    meta_ts = ""
+    for raw, _ in lines:
+        if raw is None or not raw.strip():
+            continue
+        try:
+            row = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        ts = row.get("timestamp") if isinstance(row.get("timestamp"), str) else ""
+        rtype = row.get("type")
+        if rtype == "session" and ts and not meta_ts:
+            meta_ts = ts
+            continue
+        if rtype == "message":
+            msg = row.get("message")
+            if isinstance(msg, dict) and msg.get("role") in ("user", "assistant") and ts:
+                return ts
+    return meta_ts
+
+
+class PiSessions:
+    """Sessions implementation for pi (`~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<id>.jsonl`) transcripts."""
+
+    kind = "pi"
+
+    def __init__(
+        self,
+        sessions_dir: Path | Callable[[], Path] | None = None,
+        home: str | Path | Callable[[], str] | None = None,
+        cache_path: Path | Callable[[], Path | None] | None = None,
+        is_windows: bool | None = None,
+    ):
+        self._sessions_source = sessions_dir
+        self._home_source = home
+        self._is_windows = is_windows
+        self._cache = _ContextCache(cache_path)
+
+    def _sessions_dir(self) -> Path:
+        if self._sessions_source is None:
+            return default_pi_sessions()
+        return Path(self._sessions_source() if callable(self._sessions_source) else self._sessions_source)
+
+    def _tidier(self) -> Tidier:
+        if self._home_source is None:
+            return Tidier(is_windows=self._is_windows)
+        home = self._home_source() if callable(self._home_source) else str(self._home_source)
+        return Tidier(home=str(home), is_windows=self._is_windows)
+
+    def _extract_id(self, session: dict[str, Any] | Path | str | None, path: Path | None = None) -> str:
+        if isinstance(session, dict):
+            sid = session.get("id")
+            if isinstance(sid, str) and sid:
+                return sid
+        target = path
+        if target is None and isinstance(session, (Path, str)) and str(session):
+            target = Path(session)
+        elif target is None and isinstance(session, dict):
+            raw_path = session.get("path")
+            if isinstance(raw_path, (Path, str)) and str(raw_path):
+                target = Path(raw_path)
+        if target is not None:
+            meta_id, _ = pi_read_meta_head(target)
+            if meta_id:
+                return meta_id
+            m = _PI_FILENAME_ID_RE.match(target.stem)
+            if m:
+                return m.group(1)
+            return target.stem
+        return ""
+
+    def _validated_path(self, candidate: Path, resolved_root: Path) -> Path | None:
+        if candidate.suffix != ".jsonl" or ".." in candidate.name:
+            return None
+        try:
+            rp = candidate.resolve()
+            if not rp.is_relative_to(resolved_root) or rp.parent == resolved_root or not rp.is_file():
+                return None
+            return rp
+        except OSError:
+            return None
+
+    @staticmethod
+    def _matches_sid(path: Path, sid: str) -> bool:
+        name = path.name
+        if name == f"{sid}.jsonl" or name.endswith(f"_{sid}.jsonl"):
+            return True
+        meta_id, _ = pi_read_meta_head(path)
+        return meta_id == sid
+
+    def transcript(self, session: dict[str, Any] | Path | str | None) -> Path | None:
+        if session is None:
+            return None
+        sdir = self._sessions_dir()
+        try:
+            resolved_root = sdir.resolve()
+        except OSError:
+            return None
+        if not resolved_root.is_dir():
+            return None
+        if isinstance(session, (Path, str)):
+            raw_path = str(session)
+            return self._validated_path(Path(raw_path), resolved_root) if raw_path else None
+        if not isinstance(session, dict):
+            return None
+        kind = session.get("kind")
+        if kind and kind != self.kind:
+            return None
+        sid = session.get("id")
+        if sid is not None and sid != "" and not valid_session_id(sid):
+            return None
+        explicit = session.get("path")
+        if isinstance(explicit, (Path, str)) and str(explicit):
+            ok = self._validated_path(Path(explicit), resolved_root)
+            if ok is not None and (not valid_session_id(sid) or self._matches_sid(ok, sid)):
+                if valid_session_id(sid):
+                    self._cache.remember_path(sid, ok)
+                return ok
+        if not valid_session_id(sid):
+            return None
+        cached = self._cache.cached_path(sid)
+        if cached is not None:
+            ok = self._validated_path(cached, resolved_root)
+            if ok is not None and self._matches_sid(ok, sid):
+                return ok
+        # Check hinted cwd folders first (O(1) directory lookup).
+        hints = session.get("hints") or ()
+        if isinstance(hints, (str, Path)):
+            hints = (hints,)
+        hint_folders: list[Path] = []
+        seen_folders: set[str] = set()
+        for hint in hints:
+            if not hint:
+                continue
+            variants = [str(hint)]
+            try:
+                hp = Path(hint)
+                if hp.exists():
+                    resolved_h = str(hp.resolve())
+                    if resolved_h not in variants:
+                        variants.append(resolved_h)
+            except OSError:
+                pass
+            for variant in variants:
+                fname = pi_folder(variant)
+                if fname not in seen_folders:
+                    seen_folders.add(fname)
+                    hint_folders.append(sdir / fname)
+        for folder in hint_folders:
+            if not folder.is_dir():
+                continue
+            best_hint: Path | None = None
+            best_mtime = -1
+            try:
+                cands = list(folder.glob("*.jsonl"))
+            except OSError:
+                continue
+            for cand in cands:
+                ok = self._validated_path(cand, resolved_root)
+                if ok is None or not self._matches_sid(ok, sid):
+                    continue
+                try:
+                    st = ok.stat()
+                except OSError:
+                    continue
+                if best_hint is None or st.st_mtime_ns > best_mtime:
+                    best_hint = ok
+                    best_mtime = st.st_mtime_ns
+            if best_hint is not None:
+                self._cache.remember_path(sid, best_hint)
+                return best_hint
+        # Fast filename-suffix match across session folders: `<ts>_<sid>.jsonl` or `<sid>.jsonl`.
+        best: Path | None = None
+        best_mtime = -1
+        try:
+            direct_hits = list(sdir.rglob(f"*{sid}.jsonl"))
+        except OSError:
+            return None
+        for cand in direct_hits:
+            name = cand.name
+            if name != f"{sid}.jsonl" and not name.endswith(f"_{sid}.jsonl"):
+                continue
+            ok = self._validated_path(cand, resolved_root)
+            if ok is None:
+                continue
+            try:
+                st = ok.stat()
+            except OSError:
+                continue
+            if best is None or st.st_mtime_ns > best_mtime:
+                best = ok
+                best_mtime = st.st_mtime_ns
+        if best is not None:
+            self._cache.remember_path(sid, best)
+            return best
+        # Bounded head peek on recent jsonl files whose filename omits sid.
+        recent: list[tuple[int, Path]] = []
+        try:
+            for cand in sdir.rglob("*.jsonl"):
+                ok = self._validated_path(cand, resolved_root)
+                if ok is None:
+                    continue
+                try:
+                    recent.append((ok.stat().st_mtime_ns, ok))
+                except OSError:
+                    continue
+        except OSError:
+            return None
+        recent.sort(key=lambda item: item[0], reverse=True)
+        for _, ok in recent[:_PI_FALLBACK_SCAN_MAX]:
+            meta_id, _ = pi_read_meta_head(ok)
+            if meta_id == sid:
+                self._cache.remember_path(sid, ok)
+                return ok
+        return None
+
+    def context_tokens(self, session: dict[str, Any] | Path | str | None) -> int:
+        path = self.transcript(session)
+        if path is None:
+            return 0
+        return self._cache.get_tokens(path, pi_context_tokens_file)
+
+    def flush(self) -> None:
+        self._cache.flush()
+
+    def turns(
+        self,
+        session: dict[str, Any] | Path | str | None,
+        before: int | None = None,
+        limit: int = DEFAULT_LIMIT,
+        after: int | None = None,
+    ) -> Turns:
+        if isinstance(session, dict) and session.get("kind") and session.get("kind") != self.kind:
+            raise UnsupportedSessionError(f"session kind {session.get('kind')!r} is not supported")
+        if before is not None and after is not None:
+            raise InvalidOffsetError("cannot specify both before and after")
+        if limit is None:
+            limit = DEFAULT_LIMIT
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0 or limit > MAX_LIMIT:
+            raise InvalidOffsetError(f"limit must be between 1 and {MAX_LIMIT}")
+        if before is not None and (isinstance(before, bool) or not isinstance(before, int) or before < 0):
+            raise InvalidOffsetError("before must be a non-negative byte offset")
+        if after is not None and (isinstance(after, bool) or not isinstance(after, int) or after < 0):
+            raise InvalidOffsetError("after must be a non-negative byte offset")
+
+        path = self.transcript(session)
+        if path is None:
+            raise SessionNotFoundError("session transcript not found")
+        sid = self._extract_id(session, path=path)
+        tidy = self._tidier()
+
+        try:
+            with open(path, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                if before is not None:
+                    if before > size:
+                        raise SessionChangedError("the transcript is shorter than that: it was replaced")
+                    if not line_start(f, before):
+                        raise InvalidOffsetError(f"no line of the transcript starts at byte {before}")
+                    return self._window(f, sid, before, limit, tidy, fresh=False, reset=False)
+                if after is not None and after <= size and line_start(f, after):
+                    return self._since(f, sid, size, after, tidy)
+                end = last_line_end(f, size)
+                out = self._window(f, sid, end, limit, tidy, fresh=True, reset=(after is not None))
+                out.started = _pi_session_started(f, size)
+                if out.context == 0 and out.from_ > 0:
+                    out.context = self._cache.get_tokens(path, pi_context_tokens_file)
+                return out
+        except SessionError:
+            raise
+        except OSError as exc:
+            raise SessionNotFoundError(f"the transcript could not be read: {exc}") from exc
+
+    def _window(
+        self,
+        f: Any,
+        sid: str,
+        end: int,
+        limit: int,
+        tidy: Tidier,
+        *,
+        fresh: bool,
+        reset: bool,
+    ) -> Turns:
+        lines: list[_ParsedLine] = []
+        count = 0
+        from_off = end
+        for raw, at, nxt in each_line_back(f, end, include_partial=False):
+            parsed = _parse_pi_transcript_line(raw, nxt, tidy)
+            lines.append(parsed)
+            count += len(parsed.items)
+            from_off = at
+            if count >= limit or end - at >= SESSION_BACK:
+                break
+        lines.reverse()
+        items, ended = _join_lines(lines, orphans=(from_off > 0))
+        ctx = _context_of(lines)
+        unknown = _unknown_kinds(lines, quiet=_PI_QUIET_ROWS) if (fresh and not items) else None
+        return Turns(
+            kind=self.kind,
+            id=sid,
+            started="",
+            ended=ended,
+            items=items,
+            from_=from_off,
+            offset=end,
+            earlier=(from_off > 0),
+            more=False,
+            reset=reset,
+            context=ctx,
+            unknown=unknown,
+        )
+
+    def _since(self, f: Any, sid: str, size: int, after: int, tidy: Tidier) -> Turns:
+        raw_lines, at, more = read_lines_forward(f, after, size, SINCE_MAX)
+        lines = [_parse_pi_transcript_line(raw, end, tidy) for raw, end in raw_lines]
+        items, ended = _join_lines(lines, orphans=(after > 0))
+        return Turns(
+            kind=self.kind,
+            id=sid,
+            started="",
+            ended=ended,
+            items=items,
+            from_=after,
+            offset=at,
+            earlier=(after > 0),
+            more=more,
+            reset=False,
+            context=_context_of(lines),
+            unknown=None,
+        )
+
+
+# ---- Multi-agent registry (Claude Code + agy + Codex + pi implemented; others unsupported) -----
 
 class SessionRegistry:
     """Dispatch Sessions calls by session['kind']; unknown kinds degrade safely."""
@@ -1626,9 +2899,13 @@ def default_sessions(
     home: str | Path | Callable[[], str] | None = None,
     cache_path: Path | Callable[[], Path | None] | None = None,
     agy_dir: Path | Callable[[], Path] | None = None,
+    codex_sessions: Path | Callable[[], Path] | None = None,
+    pi_sessions: Path | Callable[[], Path] | None = None,
 ) -> SessionRegistry:
-    """Default Sessions registry: Claude Code and agy enabled; Codex/pi unsupported."""
+    """Default Sessions registry: Claude Code, agy, Codex, and pi enabled; other kinds unsupported."""
     return SessionRegistry({
         "claude": ClaudeSessions(projects_dir=projects_dir, home=home, cache_path=cache_path),
         "agy": AgySessions(agy_dir=agy_dir, home=home, cache_path=cache_path),
+        "codex": CodexSessions(sessions_dir=codex_sessions, home=home, cache_path=cache_path),
+        "pi": PiSessions(sessions_dir=pi_sessions, home=home, cache_path=cache_path),
     })

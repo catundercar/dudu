@@ -17,8 +17,13 @@ import stat
 import sys
 import urllib.parse
 
+from .agents.pm_shell import shell_reason
+from .commands.approvals import gate_command
+from .agents.foreground import agy_decision, pretool_decision
+from .agents.foreground import SHELL as PM_SHELL_TOOLS, WAIT as PM_WAIT_TOOLS, tool_family
 from .context import Context
 from .discord import DiscordMirror
+from .errors import IdentityError
 from .events.deliver import DELIVER_SENDER, HC_SENT, SLASH_COMMAND, Delivery, prompt_kind, row_time, unwrap_pasted
 from .messaging.envelope import extract_env_id
 from .messaging.mailbox import PENDING_TURN
@@ -37,7 +42,9 @@ from .project.conversation import Conversation
 from .project.project import ProjectRegistry
 from .project.readmodel import IMAGE_MARK
 from .project.turn_state import TurnTracker
+from .quick.service import QuickSessions
 from .store import DOCUMENT_ROOTS, StoreError, registration_slug, replace_task_file, valid_task_id, write_atomic
+from .workers.send import acknowledge_tui_prompt
 from .workers.sessions import remember_pm_session_for, remember_worker_session_for
 
 
@@ -86,11 +93,17 @@ def read_hook_stdin():
 
 
 PM_QUESTION_TOOLS = frozenset({"AskUserQuestion", "request_user_input", "ask_user", "ask_question"})
-PM_SHELL_TOOLS = frozenset({"Bash", "shell", "local_shell_call", "run_command", "execute_command", "terminal"})
 WORKER_SUBPLAN_TOOLS = frozenset({
     "Edit", "Write", "MultiEdit", "NotebookEdit",
     "apply_patch", "write_file", "edit_file",
 })
+
+# Codex flattens non-default namespaces for hooks (clock + sleep -> clocksleep).
+PM_SLEEP_TOOLS = {"clocksleep", "clock.sleep", "clock__sleep", "mcp__clock__sleep", "sleep"}
+PM_EXEC_TOOLS = PM_SHELL_TOOLS | {"shell_command", "exec"}
+
+PM_GUARDED_TOOLS = PM_EXEC_TOOLS | PM_WAIT_TOOLS | PM_SLEEP_TOOLS | WORKER_SUBPLAN_TOOLS
+
 
 _QUOTED_STR_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 _CMD_SPLIT_RE = re.compile(r"(?:&&|\|\||[;\n|])")
@@ -167,20 +180,24 @@ def format_pm_slow_command_notice(category: str, detail: str, *, mode: str = "wa
             f"请用 `{cmd} approve <id>` 异步委派合并，不要在 PM 前台直接跑 `{detail}`。",
         ),
         "wait": tr(
-            "Do not block the PM foreground waiting on workers; rely on automatic `deliver` notifications (or run in background).",
-            "不要在 PM 前台同步等待；依赖 `deliver` 自动唤醒通知（或放到后台）。",
+            f"Do not block the PM foreground waiting on workers; rely on automatic `deliver` notifications, or set "
+            f"a timer (`{cmd} timer set --in 15m --note \"…\"`) and end the turn.",
+            f"不要在 PM 前台同步等待；依赖 `deliver` 自动唤醒通知，或用 `{cmd} timer set --in 15m --note \"…\"` "
+            f"设定时器后结束本轮。",
         ),
         "long_sleep": tr(
-            "Avoid long `sleep` in the PM foreground; finish the turn and wait for events or delegate to a background helper.",
-            "不要在 PM 前台长时间 `sleep`；先结束本轮等事件唤醒，或交给后台 helper。",
+            f"Avoid long `sleep` in the PM foreground; set a timer (`{cmd} timer set --in 15m --note \"…\"`) and "
+            f"finish the turn: it wakes you through your inbox when due.",
+            f"不要在 PM 前台长时间 `sleep`；用 `{cmd} timer set --in 15m --note \"…\"` 设定时器后结束本轮，"
+            f"到期会通过 Inbox 唤醒你。",
         ),
         "ssh": tr(
-            f"Offload remote `{detail}` operations to an async exec helper (`{cmd} helper start --exec --async`) or run in background.",
-            f"远程 `{detail}` 操作请交给异步 helper（`{cmd} helper start --exec --async`）或放后台运行。",
+            f"Offload remote `{detail}` operations to an async exec helper (`{cmd} helper start --exec --async`).",
+            f"远程 `{detail}` 操作请交给异步 helper（`{cmd} helper start --exec --async`）。",
         ),
         "install": tr(
-            f"Offload install/build (`{detail}`) to an async exec helper (`{cmd} helper start --exec --async`) or background job.",
-            f"安装/构建（`{detail}`）请交给异步 helper（`{cmd} helper start --exec --async`）或放后台运行。",
+            f"Offload install/build (`{detail}`) to an async exec helper (`{cmd} helper start --exec --async`).",
+            f"安装/构建（`{detail}`）请交给异步 helper（`{cmd} helper start --exec --async`）。",
         ),
         "test_suite": tr(
             f"Offload test execution (`{detail}`) to a worker or async helper (`{cmd} helper start --async`) instead of blocking the PM turn.",
@@ -188,8 +205,8 @@ def format_pm_slow_command_notice(category: str, detail: str, *, mode: str = "wa
         ),
     }
     advice = suggestions.get(category, tr(
-        "Run slow commands in the background or delegate to a worker/helper to keep the PM responsive.",
-        "耗时命令请放后台或委派给 worker/helper，保持 PM 前台随时接话。",
+        "Delegate slow commands to a worker or helper.",
+        "耗时命令请委派给 worker 或 helper。",
     ))
     if mode == "deny":
         return tr(
@@ -383,80 +400,188 @@ def worker_subplan_reminder(ctx):
     )
 
 
+def _pretool_output(ctx, decision, *, agy=False):
+    if agy:
+        # Agy does not consume Claude/Codex hookSpecificOutput.
+        if decision.get("permissionDecision") == "deny":
+            ctx.out.line(json.dumps({"decision": "deny", "reason": decision["permissionDecisionReason"]},
+                                    ensure_ascii=False))
+        return
+    ctx.out.line(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **decision}}, ensure_ascii=False))
+
+
+def _pm_advisory(ctx, hit, *, agy=False):
+    mode = pm_slow_cmd_guard_mode(ctx)
+    if hit and mode != "off":
+        reason = format_pm_slow_command_notice(*hit, mode=mode, ctx=ctx)
+        decision = {"additionalContext": reason}
+        if mode == "deny":
+            decision = {"permissionDecision": "deny", "permissionDecisionReason": reason}
+        _pretool_output(ctx, decision, agy=agy)
+
+
+def _tool_pm_record(ctx, cwd):
+    if not ctx.caller.in_tui():
+        return ctx.caller.own_pm_record(cwd)
+    # TUI pane IDs repeat across sessions, and a shell call can select its own cwd.
+    # Verify the live session/workspace/agent for candidate panes independently of that directory.
+    if ctx.caller.pm_record_for_pane():
+        try:
+            record = ctx.caller.own_registration()
+            if record and not record.get("archived"):
+                return record
+        except IdentityError:
+            pass
+    return None
+
+
+def timer_advice(ctx):
+    """What a PM that wanted to wait or sleep is told to do instead: set a durable timer and end the turn."""
+    cmd = ctx.procs.pm_command()
+    return ctx.config.tr(
+        f" To look again later, set a timer and end this turn: `{cmd} timer set --in 15m --note \"<what to check>\"`"
+        f" (or `--at <ISO time>`, `--every 1d`; add `--task <id>`); it wakes you through your inbox when due."
+        f" Workers' reports already wake you on their own.",
+        f" 需要稍后再看，请设定时器后结束本轮：`{cmd} timer set --in 15m --note \"<要看什么>\"`"
+        f"（也可 `--at <ISO 时间>`、`--every 1d`，可加 `--task <id>`），到期会通过 Inbox 唤醒你。"
+        f"worker 的汇报本来就会自动唤醒你。",
+    )
+
+
+def deny_pm_selfwork(ctx, category, *, agy=False):
+    reason = {
+        "wait": ("Waiting or polling would block the PM turn.", "前台等待或轮询会阻塞 PM 本轮。"),
+        "background": ("The PM cannot start a background job; a resident service (dev server, HTTP server, watcher) "
+                       "is started by a worker with `pm.py service start <name> -- <command>`.",
+                       "PM 不能自行启动后台任务；常驻服务（开发服务器、HTTP 服务、watch）请让 worker 用 "
+                       "`pm.py service start <名称> -- <命令>` 在独立终端托管。"),
+        "edit": ("Direct file edits belong to a worker.", "直接编辑文件应交给 worker。"),
+        "execution": ("The PM shell is for coordination and read-only checks.",
+                      "PM 的 shell 仅用于协调和轻量只读查验。"),
+    }[category]
+    cmd = ctx.procs.pm_command()
+    advice = ctx.config.tr(
+        f" Use `{cmd} dispatch` or `{cmd} update <id> --send` to delegate, or end this turn.",
+        f"请用 `{cmd} dispatch` 或 `{cmd} update <id> --send` 交给 worker，或结束本轮。",
+    )
+    if category == "wait":
+        advice += timer_advice(ctx)
+    _pretool_output(ctx, {"permissionDecision": "deny", "permissionDecisionReason": ctx.config.tr(*reason) + advice},
+                    agy=agy)
+
+
 def cmd_hook_pre_tool(a, ctx=None):
-    """PreToolUse hook: in a registered PM session, deny built-in interactive user-question tools
-    (`AskUserQuestion`, `request_user_input`, etc.) and redirect the PM to post a ledger question card;
+    """PreToolUse hook: deny self-work in a registered PM terminal and route its questions to ledger cards;
     in a dispatched worker session, emit a one-time gentle reminder on the first edit/write tool call
     if no `subplan` has been recorded yet."""
     ctx = Context.from_env() if ctx is None else ctx
+    if ctx.env.get("PM_FOREGROUND_POLICY"):
+        data = read_hook_stdin()
+        decision = agy_decision(data) if "toolCall" in data else pretool_decision(data.get("tool_name"))
+        ctx.out.line(json.dumps(decision))
+        return
     if not in_herdr_session(ctx):
         return
     data = read_hook_stdin()
+    call = data.get("toolCall")
+    agy = isinstance(call, dict)
+    if agy:
+        data = {**data, "tool_name": call.get("name"), "tool_input": call.get("args")}
     field = lambda name: data[name] if isinstance(data.get(name), str) else ""
     tool_name = field("tool_name")
+    if tool_name.removeprefix("functions.") in PM_EXEC_TOOLS:
+        # P3: a high-risk command of a PM or worker becomes an approval request instead of running (`approval_gate`).
+        gate_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        command = gate_input.get("command") or gate_input.get("cmd") or gate_input.get("CommandLine")
+        if isinstance(command, list):
+            command = " ".join(str(x) for x in command)
+        if isinstance(command, str) and command.strip():
+            refusal = gate_command(ctx, command, description=str(gate_input.get("description") or ""))
+            if refusal:
+                _pretool_output(ctx, {"permissionDecision": "deny", "permissionDecisionReason": refusal}, agy=agy)
+                return
     if tool_name in PM_QUESTION_TOOLS:
         tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
         rec = ctx.caller.own_pm_record(field("cwd") or None)
         if rec:
             reason = format_pm_question_redirect(tool_input, tool_name=tool_name, repo=rec.get("repo") or "", ctx=ctx)
+        elif agy:
+            return  # The native hook is installed for PM policy only.
         else:
+            qid = QuickSessions(ctx).identify_caller_session(cwd=field("cwd"))
+            if qid:
+                questions = _extract_tool_questions(tool_input, tr=ctx.config.tr)
+                unfailing(
+                    QuickSessions(ctx).record_question,
+                    qid,
+                    tool_name=tool_name,
+                    tool_input=tool_input,
+                    questions=questions,
+                )
+                return
             worker_task = _active_worker_task(ctx)
             if not worker_task:
                 return
             reason = format_worker_question_redirect(worker_task["id"], tool_input, tool_name=tool_name, ctx=ctx)
-        ctx.out.line(json.dumps({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        }, ensure_ascii=False))
+        _pretool_output(ctx, {"permissionDecision": "deny", "permissionDecisionReason": reason}, agy=agy)
         return
-    if tool_name in PM_SHELL_TOOLS:
-        tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-        if tool_input.get("run_in_background") is True:
-            return
-        rec = ctx.caller.own_pm_record(field("cwd") or None)
+    # Normalize native aliases only for PM decisions. Preserve workers' existing hook behavior.
+    pm_tool = tool_name.removeprefix("functions.")
+    if agy:
+        pm_tool = {"write_to_file": "Write", "replace_file_content": "edit_file",
+                   "multi_replace_file_content": "edit_file", "send_command_input": "write_stdin"}.get(pm_tool, pm_tool)
+    if pm_tool in PM_GUARDED_TOOLS:
+        rec = _tool_pm_record(ctx, field("cwd") or None)
         if not rec:
+            if not agy and tool_name in WORKER_SUBPLAN_TOOLS and not QuickSessions(ctx).identify_caller_session(cwd=field("cwd")):
+                unfailing(_emit_worker_subplan_reminder, ctx)
             return
-        guard_mode = pm_slow_cmd_guard_mode(ctx)
-        if guard_mode == "off":
-            return
-        shell_cmd = str(tool_input.get("command") or tool_input.get("CommandLine") or tool_input.get("cmd") or "").strip()
-        hit = detect_slow_pm_command(shell_cmd)
-        if not hit:
-            return
-        category, detail = hit
-        reason = format_pm_slow_command_notice(category, detail, mode=guard_mode, ctx=ctx)
-        if guard_mode == "deny":
-            ctx.out.line(json.dumps({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": reason,
-                }
-            }, ensure_ascii=False))
-        else:
-            ctx.out.line(json.dumps({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "additionalContext": reason,
-                }
-            }, ensure_ascii=False))
-        return
-    if tool_name in WORKER_SUBPLAN_TOOLS:
-        if ctx.caller.own_pm_record(field("cwd") or None):
-            return
-        def _subplan_remind():
-            msg = worker_subplan_reminder(ctx)
-            if msg:
-                ctx.out.line(json.dumps({
-                    "hookSpecificOutput": {
-                        "hookEventName": "PreToolUse",
-                        "additionalContext": msg,
-                    }
-                }, ensure_ascii=False))
-        unfailing(_subplan_remind)
+        tool_input = data.get("tool_input")
+        tool_input = tool_input if isinstance(tool_input, dict) else {}
+        shell_cmd = tool_input.get("command") or tool_input.get("cmd") or tool_input.get("CommandLine")
+        # The pi extension forwards tool_call here too. Keep its existing configurable policy.
+        if rec.get("agent") == "pi" and not field("hook_event_name"):
+            hit = ("wait", pm_tool) if pm_tool in PM_WAIT_TOOLS else detect_slow_pm_command(shell_cmd)
+            return _pm_advisory(ctx, hit)
+        if pm_tool in WORKER_SUBPLAN_TOOLS:
+            # The native Write tools also author coordination Markdown such as briefs and ledger drafts.
+            path = tool_input.get("TargetFile" if agy else "file_path")
+            if pm_tool == "Write" and isinstance(path, str) and Path(path).suffix == ".md":
+                try:
+                    home = ctx.home.root.resolve()
+                    roots = [home / "briefs"]
+                    if rec.get("repo"):
+                        roots.append(Path(rec["repo"]).resolve() / "briefs")
+                    slug = registration_slug(rec)
+                    if slug:
+                        roots.append(ctx.home.projects.resolve() / slug / "docs")
+                    target = (Path(field("cwd")) / path).resolve()
+                    for root in roots:
+                        if (target.suffix == ".md" and target.is_relative_to(root)
+                                and ".history" not in target.relative_to(root).parts):
+                            return
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            return deny_pm_selfwork(ctx, "edit", agy=agy)
+        if pm_tool in PM_SLEEP_TOOLS or tool_family(pm_tool) == "wait":
+            return deny_pm_selfwork(ctx, "wait", agy=agy)
+        if isinstance(tool_input.get("action"), dict) and shell_cmd is None:
+            shell_cmd = tool_input["action"].get("command")
+        reason = shell_reason(shell_cmd, background=tool_input.get("run_in_background") is True,
+                              sent_dir=ctx.home.sent_dir)
+        if reason == "pm_land":
+            _pm_advisory(ctx, ("pm_land", "pm.py land"), agy=agy)
+        elif reason == "ssh_read":
+            _pm_advisory(ctx, ("ssh", "ssh"), agy=agy)
+        elif reason:
+            deny_pm_selfwork(ctx, reason, agy=agy)
+
+
+def _emit_worker_subplan_reminder(ctx):
+    msg = worker_subplan_reminder(ctx)
+    if msg:
+        ctx.out.line(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}},
+                                ensure_ascii=False))
 
 
 def cmd_hook_pre_compact(a, ctx=None):
@@ -504,6 +629,17 @@ def cmd_hook_session_start(a, ctx=None):
         return
     if helper_session_start(ctx=ctx):
         return
+    data = read_hook_stdin()
+    field = lambda name: data[name] if isinstance(data.get(name), str) else ""
+    qid = QuickSessions(ctx).identify_caller_session(cwd=field("cwd"))
+    if qid:
+        unfailing(
+            QuickSessions(ctx).handle_session_start,
+            qid,
+            transcript_path=field("transcript_path"),
+            session_id=field("session_id"),
+        )
+        return
     pm = ProjectRegistry(ctx).find_pm()
     if not pm:
         # A restarted PM loses its herdr name; restore it from the registration for this pane.
@@ -514,11 +650,9 @@ def cmd_hook_session_start(a, ctx=None):
             name_later(ctx.pane, rec["name"], ctx=ctx)  # too early: herdr does not see this agent in its pane yet
             pm = {"pane_id": ctx.pane, "name": rec["name"]}
         else:
-            unfailing(remember_worker_session_for, ctx)
+            unfailing(remember_worker_session_for, ctx, field("transcript_path"), field("session_id"), field("cwd"))
             return
     if pm["pane_id"] == ctx.pane:
-        data = read_hook_stdin()
-        field = lambda name: data[name] if isinstance(data.get(name), str) else ""
         rec = ctx.caller.own_pm_record(field("cwd") or None)
         repo = (rec or {}).get("repo") or ""
         pslug = registration_slug(rec) or (ctx.store.folder_project_slug(repo) if repo else "")
@@ -534,7 +668,7 @@ def cmd_hook_session_start(a, ctx=None):
         if repo or pslug:
             Delivery(ctx, repo, slug=pslug or None).ensure_running()  # events that came while no PM ran
         return
-    unfailing(remember_worker_session_for, ctx)
+    unfailing(remember_worker_session_for, ctx, field("transcript_path"), field("session_id"), field("cwd"))
     ctx.out.line(f"A PM coordinator ({pm.get('name')}) runs in {pm['pane_id']}. Before implementing a non-trivial change, "
                  "load the pm skill: register the task in the ledger (or hand it to the PM if the user asks), "
                  "and mark it `review` when it is ready to merge.")
@@ -784,7 +918,20 @@ def cmd_hook_turn(a, ctx=None):
             else:
                 unfailing(lambda: tracker.note_activity(kind="thinking", src="hook:pi"))
         return
+    if not rec and event == "UserPromptSubmit":
+        unfailing(acknowledge_tui_prompt, ctx, field("prompt"), field("cwd"))
     if not rec and event in ("UserPromptSubmit", "Stop"):
+        qid = QuickSessions(ctx).identify_caller_session(cwd=field("cwd"))
+        if qid:
+            unfailing(
+                QuickSessions(ctx).handle_turn_hook,
+                qid,
+                event=event,
+                transcript_path=field("transcript_path"),
+                session_id=field("session_id"),
+                last_message=field("last_assistant_message"),
+            )
+            return
         unfailing(remember_worker_session_for, ctx, field("transcript_path"), field("session_id"), field("cwd"))
     if event == "Stop" and not rec:
         def _worker_stopped():
@@ -814,7 +961,9 @@ def cmd_hook_turn(a, ctx=None):
         matched_ids: list[str] = []
         unlogged_prompt = prompt
         if kind == "user" and tracker is not None and prompt:
-            consumed_ui, matched_ids, unlogged_prompt = tracker.consume_ui_prompt(prompt)
+            consumed_ui, matched_ids, unlogged_prompt = tracker.consume_ui_prompt(
+                prompt, env_id=field("env_id"), msg_id=field("msg_id"),
+            )
         if repo or pslug:
             # Words a turn took in while it worked and that no Stop hook recorded (the user stopped that turn):
             # before this prompt, where they were said. Bounded to 512 KiB on synchronous UserPromptSubmit so a
@@ -1118,7 +1267,9 @@ def record_taken_in(rec, transcript, ended, prompt="", *, ctx=None, max_scan_byt
         if kind not in ("user", "agent") or not text:
             continue
         if kind == "user":
-            consumed_ui, matched_ids, remainder = tracker.consume_ui_prompt(text, turn_id=turn_ref)
+            consumed_ui, matched_ids, remainder = tracker.consume_ui_prompt(
+                text, turn_id=turn_ref, observed_ms=int(said.timestamp() * 1000),
+            )
             if consumed_ui:
                 continue
             text = remainder or text
@@ -1128,6 +1279,7 @@ def record_taken_in(rec, transcript, ended, prompt="", *, ctx=None, max_scan_byt
         # them again (a late Stop of a session that has been replaced).
         early, late = local(min(said, written) - near), local(max(said, written) + near)
         same = next((i for i, e in enumerate(logged) if i not in used and e.get("type") in ("user", "agent")
+                     and e.get("source") != "ui"
                      and str(e.get("text") or "") == text and early <= str(e.get("at") or "") <= late), None)
         if same is not None:
             used.add(same)

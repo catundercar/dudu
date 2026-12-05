@@ -6,7 +6,7 @@ import contextlib
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from ..agents.profiles import WorkerSpec, fable_fallback, fallback_said, review_models, worker_record
 from ..caller import Caller
@@ -18,11 +18,14 @@ from ..ledger.ledger import Change, Ledger
 from ..ledger.plan import auto_review_max_rounds, has_pending_review_step, step_anchor
 from ..ledger.question import QUESTION_FIELDS
 from ..ledger.task import Task
+from ..messaging.principal import Principal
 from ..memory.layer import MemoryLayer
 from ..osutil import Options, clip, file_text, slugify
 from ..project.project import ProjectRegistry
 from ..store import StoreError, project_folders, valid_task_id
 from ..terminals.tabs import bug_of, hc_name, new_tabs, not_renamed, tab_short, tab_title, tabs_cfg, task_bug
+from ..workers.send import send_tui_operation
+from ..workers.brief import task_query
 from ..workers.dispatch import review_placement_for
 from ..workers.escalate import review_reports, task_workspace_for, tui_prompt_for, tui_tab_agent_for
 from ..workers.lifecycle import end_worker_for, live_worker_for
@@ -346,7 +349,8 @@ class Reviews:
         spec.fallback = fable_fallback(spec.kind, spec.model, "reviewer", cfg=cfg)
         return spec, by_table
 
-    def start(self, req: ReviewRequest) -> ReviewStarted:
+    def start(self, req: ReviewRequest, *, operation_id: str = "", resume_terminal: str = "",
+              checkpoint: Callable[[], None] | None = None) -> ReviewStarted:
         """Start a read-only reviewer on a task's branch, as a thread of its own: task <id>-review.
 
         Raises `ReviewFailed` (a `PmError`, exit 1 on stderr) when nothing could be started or the brief was not
@@ -410,6 +414,9 @@ class Reviews:
                 raise fail(f"task {rid} exists and is not a review of {tid}")
             worker = task.get("agent") or slugify(tid)
             tui = self._caller.in_tui()
+            if operation_id:
+                project = self.ctx.store.task_project_slug(task)
+                tui = (self.ctx.store.registration(project) or {}).get("runtime") == "tui"
             # A herdr TUI agent name, and an hc terminal name, has at most 32 characters (hc's: a-z 0-9 - _).
             name = req.name or (f"{worker[:25].rstrip('-')}-review" if tui else f"{hc_name(worker, 25)}-review")
             # With tabs.new_tab, its tab: "<terminal>-<BUG>-<tabs.review>-<the task's short>".
@@ -450,14 +457,16 @@ class Reviews:
             pslug = self.ctx.store.task_project_slug(task)
             sent.write_text(
                 self.brief(task, rid, worktree, since=since)
-                + MemoryLayer(self.ctx, task.get("repo"), slug=pslug or None).memory_part(),
+                + MemoryLayer(self.ctx, task.get("repo"), slug=pslug or None).memory_part(task_query(task)),
                 encoding="utf-8",
             )
             workspace, agent, fast = "", name, ""
-            argv = workers.worker_argv(spec, reads, task["repo"], extra, wrap=not tui)
+            argv = workers.worker_argv(spec, reads, task["repo"], extra, wrap=not tui, local_cwd=worktree)
             if tui:
                 # In the herdr TUI: a tab beside the task's worker, as escalate makes one. Never herdr-core, even where
                 # `hc` is installed: the desktop app would run it where this PM cannot see it.
+                if checkpoint:
+                    checkpoint()
                 workspace = task_workspace_for(self.ctx, task)
                 pane, failed = tui_tab_agent_for(self.ctx, workspace, worktree, name, spec.kind, argv)
                 workers.pool_started(spec, task["repo"])
@@ -467,7 +476,15 @@ class Reviews:
                                   f"没有起审查 worker：没能在工作区 {workspace or '（无）'} 开出标签页" if failed == "no tab"
                                   else f"没有起审查 worker：在 {pane} 启动 agent 失败"))
             else:
-                made = self.ctx.hc.start_terminal(name, worktree, argv, review_placement_for(self.ctx, task))
+                if resume_terminal:
+                    info = self.ctx.hc.get_raw(resume_terminal) or {}
+                    if (not operation_id or info.get("state") != "live" or info.get("cwd") != str(worktree)
+                            or (info.get("labels") or {}).get("operation") != operation_id):
+                        raise fail("previous_effect_unverified")
+                if checkpoint:
+                    checkpoint()
+                made = resume_terminal or self.ctx.hc.start_terminal(name, worktree, argv, review_placement_for(self.ctx, task),
+                                                  **({"labels": ["operation=" + operation_id]} if operation_id else {}))
                 workers.pool_started(spec, task["repo"])
                 if not made:
                     raise fail("hc run failed; no reviewer was started")
@@ -521,7 +538,14 @@ class Reviews:
         self._ledger.change(rid, _start_review, create=True)
         self.sync_on_start(tid)
         if tui:
-            got = tui_prompt_for(self.ctx, name, pane, sent.read_text())
+            if checkpoint:
+                checkpoint()
+            if operation_id:
+                reviewer = self._ledger.load(rid).raw
+                send_tui_operation(self.ctx, reviewer, rev_reg, sent.read_text(), operation_id, "cmd.brief")
+                got = "" if self.ctx.tui.agent_wait(name, "--until", "working", "--timeout", "20000") else "idle"
+            else:
+                got = tui_prompt_for(self.ctx, name, pane, sent.read_text())
             if got in ("refused", "gone"):
                 seen_text = (tr("(no agent in the pane)", "（窗格里已经没有 agent）") if got == "gone" else
                              tr("(the prompt was refused)", "（提示没送进去）"))
@@ -529,12 +553,22 @@ class Reviews:
                 raise fail(f"the review brief was not sent to {pane}: {seen_text}\nOnce it is ready, send it by hand: "
                            f"herdr agent prompt {name} {file_text(sent)}")
             if got == "idle":
+                if operation_id:
+                    raise fail("worker_consumption_unverified")
                 warn(f"warning: {name} did not start working; read its screen")
         else:
             seen: dict[str, Any] = {}
+            delivery = {}
+            if operation_id:
+                sender = Principal.pm(pslug, epoch=(rev_reg or {}).get("epoch") or 1)
+                delivery = {"checkpoint": checkpoint, "sender": sender}
             sent_ok = send_when_ready_for(self.ctx, pane[3:], sent.read_text(), tries=30, pause=2,
                                           strict=spec.kind in ("claude", "codex"), trust=worktree,
-                                          kind=spec.kind, seen=seen)
+                                          kind=spec.kind, seen=seen, **delivery)
+            if seen.get("hook_review"):
+                workers._hold_hook_review(rid, pane[3:])
+                workers._deliver_later(task.get("repo"), slug=pslug)
+                raise fail(tr(f"Codex hooks in {pane} require manual review", f"{pane} 的 Codex hooks 需要人工审核"))
             if not stalls.round_sent(rid, pane[3:], sent_ok, seen):
                 seen_text = self.ctx.hc.screen_line(pane[3:])
                 self._note(rid, tr(f"brief not sent; the reviewer's screen: {seen_text}",
@@ -549,6 +583,9 @@ class Reviews:
         else:
             say(tr(f"{rid}: reviewer in {pane}. Get its findings with `pm.py wait {rid}`.",
                    f"{rid}：审查 worker 在 {pane}。用 `pm.py wait {rid}` 拿结论。"))
+        if operation_id:
+            self.ctx.store.change_task(rid, lambda cur: {**cur, "brief_operation_id": operation_id}
+                                       if cur and cur.get("pane") == pane else None)
         out.review_id = rid
         return out
 

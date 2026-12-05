@@ -6,6 +6,13 @@ import {
   groupDiffHunks, splitFilePath, changeStateMessage, formatCommitDate, diffLineNumWidth,
 } from './model.js';
 
+import { CHANGE_SCOPES } from './shared/normalize/taskDiff.js';
+
+function displayText(text, keepTabs = false) {
+  return String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
+    ch => keepTabs && ch === '\t' ? ch : '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
 function statusTone(status, t) {
   const addColor = t.ansi2 || t.working || t.accent;
   const delColor = t.ansi1 || t.blocked;
@@ -49,6 +56,24 @@ export function renderThreadChangeView({
   const st = state || {};
   const level = st.level || 'commits';
   const summary = st.summary || null;
+  const manifest = st.manifest;
+  const repo = manifest?.repos.find(r => r.repo_id === st.repoId);
+  const label = code => {
+    const value = word(lang, 'change_' + code);
+    return value === 'change_' + code ? code : value;
+  };
+  const stageAttribution = (file, part = file) => {
+    if (repo?.ownership !== 'shared') return '';
+    const attribution = part.attribution ?? file.attribution;
+    if (attribution === 'task' && part.stage === 'committed') return word(lang, 'changeVerifiedCommit');
+    if (attribution === 'observed' || (!attribution && st.observed)) return word(lang, 'changeObserved');
+    return '';
+  };
+  const errorText = code => {
+    const message = { stale_snapshot: 'changeSnapshotStale', expired: 'changeSnapshotExpired',
+      invalid_diff_response: 'changeInvalidResponse' }[code];
+    return message ? word(lang, message) : word(lang, 'changeError', code);
+  };
   const dark = isDarkTheme(t);
   const addColor = t.ansi2 || t.working || t.accent;
   const delColor = t.ansi1 || t.blocked;
@@ -56,7 +81,7 @@ export function renderThreadChangeView({
   const backTip = level === 'diff'
     ? word(lang, 'changeBackFiles')
     : level === 'files'
-      ? word(lang, 'changeBackCommits')
+      ? word(lang, repo && !st.commitHash ? 'changeBackRepos' : 'changeBackCommits')
       : word(lang, 'changeBackDetail');
 
   let headerTitle = summary?.branch || task?.branch || word(lang, 'changeTitle');
@@ -72,7 +97,10 @@ export function renderThreadChangeView({
     headerTitle = fp.name || st.filePath || word(lang, 'changeTitle');
   }
 
-  const loadingNow = (level === 'commits' && st.summaryLoading)
+  if (repo) headerTitle = [repo.alias, level === 'diff' ? st.filePath : st.commitHash?.slice(0, 10)].filter(Boolean).map(displayText).join(' · ');
+  else if (manifest && level === 'commits') headerTitle = word(lang, 'changeTitle');
+
+  const loadingNow = st.busy || st.summaryLoading
     || (level === 'files' && st.scope === 'commit' && st.commitLoading)
     || (level === 'diff' && st.diffLoading);
 
@@ -169,16 +197,64 @@ export function renderThreadChangeView({
   };
 
   const bodyChildren = [];
+  const note = (id, text, color = t.muted) => div().id(id).px(4).py(2)
+    .whitespace_normal().text_size(11.5).text_color(color).child(text);
+  const actionRow = (id, text, action, selected = false) => h_flex().id(id).px(8).py(5).rounded(6)
+    .bg(selected ? t.raised : t.surface).items_center().gap(5).text_size(12)
+    .text_color(selected ? t.accent : t.foreground).whitespace_normal().accessibility_label(text)
+    .when(Boolean(action), el => el.cursor_pointer().hover(s => s.bg(t.hover))
+      .on_click((_event, cx) => action(cx))).child(text);
+  const more = (id, busy, action) => actionRow(id, word(lang, busy ? 'changeLoading' : 'changeMore'), busy ? null : action);
+  if (st.pageError || st.summaryError) {
+    bodyChildren.push(note('change-error', errorText(st.pageError || st.summaryError), delColor));
+  }
+  if (manifest && level === 'commits') {
+    for (const card of manifest.repos) {
+      const id = 'change-repo-' + card.repo_id;
+      const branch = card.branch || card.head?.slice(0, 10) || word(lang, card.state === 'unavailable' ? 'changeUnavailable' : 'changeEmptyRepo');
+      const counts = CHANGE_SCOPES.map(scope => label(scope) + ' ' + (card.counts[scope] ?? '—')).join(' · ');
+      const ownership = word(lang, card.ownership === 'exclusive' ? 'changeExclusive' : 'changeShared');
+      const details = [word(lang, 'changeFilesCount', card.files ?? '—'),
+        '+' + (card.plus ?? '—') + ' / −' + (card.minus ?? '—'),
+        !card.stats_complete && word(lang, 'changePartialStats')].filter(Boolean).join(' · ');
+      const canOpen = card.state !== 'unavailable';
+      bodyChildren.push(v_flex().id(id).w_full().px(10).py(7).gap(3).rounded(8).bg(t.surface)
+        .accessibility_label([card.alias, branch, ownership, details].join(' · '))
+        .when(canOpen, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => actions.onPickRepo(card, cx)))
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(displayText(card.alias) + ' · ' + displayText(branch)))
+        .child(div().text_size(11.5).text_color(t.muted).child(details))
+        .child(div().text_size(11.5).text_color(t.muted).child(counts))
+        .child(div().text_size(11.5).text_color(t.dim).child(ownership))
+        .when(card.ownership === 'shared' && card.unconfirmed > 0, el => el.child(
+          note(id + '-unconfirmed', word(lang, 'changeUnconfirmedCount', card.unconfirmed))))
+        .when(!canOpen, el => el.child(note(id + '-unavailable', word(lang, 'changeUnavailable'))))
+        .when(card.state === 'detected_only', el => el.child(note(id + '-observed', word(lang, 'changeDetected'), t.accent))));
+    }
+    for (const [i, warning] of manifest.warnings.entries()) {
+      const name = manifest.repos.find(r => r.repo_id === warning.repo_id)?.alias;
+      bodyChildren.push(note('change-warning-' + i, [displayText(name), label(warning.code)].filter(Boolean).join(' · ')));
+    }
+    if (manifest.touched.length) {
+      bodyChildren.push(note('change-touched', word(lang, 'changeTouched'), t.foreground));
+      manifest.touched.forEach((file, i) => bodyChildren.push(note('change-touch-' + i,
+        [displayText(file.path), label(file.operation), label(file.availability)].join(' · '))));
+    }
+    if (manifest.next_cursor) bodyChildren.push(more('change-more-touched', st.summaryLoading, actions.onMoreTouched));
+  }
+  if (manifest && (level === 'commits' || repo)) {
+    if (manifest.collected_at) bodyChildren.push(note('change-collected', word(lang, 'changeCollected', new Date(manifest.collected_at * 1000).toLocaleString())));
+    if (repo?.ownership === 'shared') {
+      const ownership = level === 'diff' && stageAttribution(st.fileMeta);
+      bodyChildren.push(note('change-shared', ownership || word(lang, 'changeShared')));
+    }
+  }
+  if (level === 'commits' && summary?.legacy && !manifest) bodyChildren.push(note('change-legacy', word(lang, 'changeLegacy')));
 
   if (level === 'commits') {
     if (st.summaryLoading && !summary) {
       bodyChildren.push(h_flex().pt(8).gap(8).items_center().text_size(12.5).text_color(t.dim)
         .child(svg(SPINNER).size(14).flex_none().spin(900)).child(word(lang, 'changeLoading')));
-    } else if (st.summaryError && !summary) {
-      bodyChildren.push(div().id('change-error').p(10).rounded(9).bg(withAlpha(delColor, 0.10))
-        .border_1().border_color(withAlpha(delColor, 0.28)).whitespace_normal().text_size(12.5)
-        .text_color(delColor).child(word(lang, 'changeError', st.summaryError)));
-    } else if (summary) {
+    } else if (summary && !summary.schema) {
       if (summary.state !== 'ok') {
         bodyChildren.push(div().id('change-state-note').p(10).rounded(9).bg(t.surface)
           .border_1().border_color(t.border).whitespace_normal().text_size(12.5).text_color(t.muted)
@@ -250,6 +326,44 @@ export function renderThreadChangeView({
         }
       }
     }
+  } else if (repo && level === 'files') {
+    if (manifest.repos.length > 1) {
+      bodyChildren.push(h_flex().gap(4).flex_wrap().children(manifest.repos.map(card => actionRow(
+        'change-switch-' + card.repo_id, [displayText(card.alias), card.state === 'detected_only' && word(lang, 'changeDetected')].filter(Boolean).join(' · '),
+        card.state === 'unavailable' ? null : cx => actions.onPickRepo(card, cx), card.repo_id === repo.repo_id))));
+    }
+    if (!st.commitHash) {
+      const filters = ['', ...CHANGE_SCOPES, 'commits'];
+      bodyChildren.push(h_flex().gap(4).flex_wrap().children(filters.map(filter => actionRow(
+        'change-filter-' + (filter || 'all'), filter === 'commits' ? word(lang, 'changeHistory')
+          : filter ? label(filter) : word(lang, 'changeAllFiles'), cx => actions.onFilter(filter, cx), filter === st.filter))));
+    }
+    const page = st.filesPage;
+    if (st.busy && !page) bodyChildren.push(note('change-files-loading', word(lang, 'changeLoadingFiles')));
+    for (const scope of CHANGE_SCOPES) {
+      const files = (page?.files || []).filter(f => f.scope === scope);
+      if (!files.length) continue;
+      bodyChildren.push(note('change-section-' + scope, label(scope), t.foreground));
+      for (const f of files) {
+        const name = displayText(f.old_path ? f.old_path + ' → ' + f.path : f.path);
+        if (f.parts.length > 1) bodyChildren.push(note('change-path-' + scope + f.path_key, name, t.foreground));
+        for (const part of f.parts) {
+          const canPreview = part.preview === 'text';
+          const caption = [label(part.stage), part.commit?.slice(0, 10), stageAttribution(f, part),
+            !canPreview && label(part.preview), part.plus != null && '+' + part.plus,
+            part.minus != null && '−' + part.minus].filter(Boolean).join(' · ');
+          bodyChildren.push(actionRow('change-part-' + part.file_id, f.parts.length === 1 ? name + ' · ' + caption : caption,
+            canPreview ? cx => actions.onPickPart(f, part, cx) : null));
+        }
+      }
+    }
+    for (const commit of page?.commits || []) {
+      bodyChildren.push(actionRow('change-commit-' + commit.oid, commit.oid.slice(0, 12), cx => actions.onRepoCommit(commit.oid, cx)));
+    }
+    if (page && !(page.files || page.commits).length) bodyChildren.push(note('change-empty',
+      page.commits ? word(lang, 'changeCommitsCount', 0) : word(lang, 'changeNoFiles')));
+    if (page?.truncated) bodyChildren.push(note('change-index-limit', label('index_limit')));
+    if (page?.next_cursor && !['stale_snapshot', 'expired'].includes(st.pageError)) bodyChildren.push(more('change-more-files', st.busy, actions.onMoreFiles));
   } else if (level === 'files') {
     const isCommit = st.scope === 'commit';
     const commitMeta = isCommit ? (st.commitData?.commit || (summary?.commits || []).find(k => k.hash === st.commitHash) || summary?.recorded_commit) : null;
@@ -305,11 +419,11 @@ export function renderThreadChangeView({
     const totalLines = st.diffData?.total_lines || 0;
 
     bodyChildren.push(v_flex().gap(4)
-      .child(div().w_full().font_family('monospace').text_size(11).text_color(t.dim).whitespace_normal().child(fullPath))
+      .child(div().w_full().font_family('monospace').text_size(11).text_color(t.dim).whitespace_normal().child(repo ? displayText(fullPath) : fullPath))
       .child(h_flex().flex_wrap().gap(6).items_center().text_size(11.5).text_color(t.dim)
         .child(h_flex().flex_none().h(18).px(6).rounded(5).items_center()
           .bg(withAlpha(sColor, 0.14)).text_color(sColor).text_size(11).font_medium()
-          .child(word(lang, `changeStatus_${status}`) || status))
+          .child(repo ? (st.fileMeta.stage === 'untracked' ? label('untracked') : fileInfo.status.trim()) : word(lang, `changeStatus_${status}`) || status))
         .when(!fileInfo?.binary && fileInfo?.insertions != null, el => el.child(renderCounts(fileInfo.insertions, fileInfo.deletions, 11.5)))
         .when(totalLines > loadedLines, el => el.child(div().text_size(11).text_color(t.muted)
           .child(word(lang, 'changeLinesShown', loadedLines, totalLines))))));
@@ -323,7 +437,8 @@ export function renderThreadChangeView({
           : word(lang, 'changeMergeNote')));
     }
 
-    if (st.diffLoading && !st.diffData) {
+    if (repo) bodyChildren.push(note('change-stage', label(st.fileMeta.stage)));
+    if ((st.diffLoading || st.busy) && !st.diffData) {
       bodyChildren.push(h_flex().pt(8).gap(8).items_center().text_size(12.5).text_color(t.dim)
         .child(svg(SPINNER).size(14).flex_none().spin(900)).child(word(lang, 'changeLoadingDiff')));
     } else if (st.diffError && !st.diffData) {
@@ -334,11 +449,13 @@ export function renderThreadChangeView({
       bodyChildren.push(div().id('change-binary-note').p(10).rounded(9).bg(t.surface)
         .border_1().border_color(t.border).text_size(12.5).text_color(t.muted)
         .child(word(lang, 'changeBinaryFile')));
+    } else if (repo && st.diffData?.reason && !st.diffData.lines.length) {
+      bodyChildren.push(note('change-preview-reason', label(st.diffData.reason)));
     } else if (st.diffData) {
       if (grouped.meta.length > 0) {
         bodyChildren.push(v_flex().p(8).gap(2).rounded(8).bg(t.surface).border_1().border_color(t.border)
           .children(grouped.meta.map((m, i) => div().id(`change-meta-${i}`).font_family('monospace')
-            .text_size(11).text_color(t.dim).whitespace_normal().child(m.text || ''))));
+            .text_size(11).text_color(t.dim).whitespace_normal().child(repo ? displayText(m.text) : m.text || ''))));
       }
       if (hunks.length === 0 && grouped.meta.length === 0) {
         bodyChildren.push(div().p(10).rounded(9).bg(t.surface).border_1().border_color(t.border)
@@ -354,7 +471,7 @@ export function renderThreadChangeView({
             .on_click((_e, cx) => actions.onToggleHunk(h.id, cx))
             .child(icon(folded ? 'chevron' : 'expand', 12).text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().font_family('monospace').text_size(11).text_color(t.muted)
-              .child(h.header || `@@ #${h.index + 1} @@`))
+              .child(h.header ? (repo ? displayText(h.header) : h.header) : repo ? label(st.fileMeta.stage) : `@@ #${h.index + 1} @@`))
             .child(renderCounts(h.insertions, h.deletions, 10.5)), word(lang, folded ? 'changeUnfoldHunk' : 'changeFoldHunk'), { panel: true, placement: 'above-left' }));
 
         if (!folded && h.lines.length > 0) {
@@ -383,13 +500,16 @@ export function renderThreadChangeView({
               .child(div().w(numW).flex_none().whitespace_nowrap().text_right().text_color(t.dim).child(newStr))
               .child(div().w(10).flex_none().text_color(signColor).child(sign))
               .child(div().flex_1().min_w(0).whitespace_normal().text_color(textColor)
-                .child(line.text ? line.text : ' '));
+                .child((repo ? displayText(line.text, true) : line.text) || ' '));
           });
           hunkEl.child(v_flex().w_full().py(2).border_t(1).border_color(t.border).children(lineRows));
         }
         bodyChildren.push(hunkEl);
       }
 
+      if (repo && st.diffData.lines.at(-1)?.eol === 'none') {
+        bodyChildren.push(note('change-end-of-file', word(lang, 'changeNoNewline')));
+      }
       if (st.diffData.truncated_lines) {
         bodyChildren.push(div().px(4).text_size(11.5).text_color(t.dim).whitespace_normal()
           .child(word(lang, 'changeTruncatedLines')));
@@ -397,12 +517,12 @@ export function renderThreadChangeView({
       if (st.diffData.truncated) {
         bodyChildren.push(div().id('change-truncated-bytes').px(10).py(6).rounded(8)
           .bg(withAlpha(t.ansi3 || t.accent, 0.12)).text_size(11.5).text_color(t.foreground)
-          .whitespace_normal().child(word(lang, 'changeTruncatedBytes')));
+          .whitespace_normal().child(word(lang, repo ? 'changePartialPatch' : 'changeTruncatedBytes')));
       }
-      if (st.diffData.has_more) {
+      if (st.diffData.has_more && !['stale_snapshot', 'expired'].includes(st.pageError)) {
         const remaining = Math.max(0, (st.diffData.total_lines || 0) - loadedLines);
-        const busyMore = Boolean(st.diffLoadingMore);
-        const label = busyMore ? word(lang, 'changeLoadingMore') : word(lang, 'changeLoadMore', remaining);
+        const busyMore = Boolean(st.diffLoadingMore || st.busy);
+        const label = busyMore ? word(lang, 'changeLoadingMore') : word(lang, repo ? 'changeMore' : 'changeLoadMore', remaining);
         bodyChildren.push(tip('change-load-more', h_flex().id('change-load-more').h(32).px(10).gap(7).rounded(8).items_center()
           .bg(t.surface).border_1().border_color(t.border)
           .when(!busyMore, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))

@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
 from ..agents.reads import HERDR_DOCS, docs_line, outside_reads, read_settings, wide_folder
 from ..context import Context
 from ..home import project_slug
 from ..ledger.ledger import Ledger
 from ..memory.layer import MemoryLayer
+from ..procs import skill_dir
 from ..store import project_folders, valid_slug, valid_task_id
+from .dispatch import _THIN_FALLBACK_EN, _THIN_FALLBACK_ZH
 
 __all__ = [
     "HERDR_DOCS",
@@ -22,6 +25,10 @@ __all__ = [
     "read_settings",
     "report_section",
     "report_section_for",
+    "brief_query",
+    "task_query",
+    "node_memories",
+    "NODE_MEMORY_FIELDS",
     "sent_repo",
     "sent_repo_for",
     "wide_folder",
@@ -42,6 +49,23 @@ def report_section_for(ctx: Context, task_id: str) -> str:
     cmd = ctx.procs.pm_command()
     task = ctx.store.task(task_id) if valid_task_id(task_id) else None
     ref = Ledger(ctx).task_ref(task) if task else task_id
+    if (task or {}).get("brief_mode") == "readonly":  # nothing to commit: the findings are the report
+        return "\n\n" + ctx.config.tr(
+            f"Reporting (task {ref}):\n"
+            f"- Before you start, write 2-6 verifiable sub-steps (silent write, does not wake the PM): "
+            f"`{cmd} update {task_id} --plan \"[>] current; [ ] next; [ ] verify\"`, and update as you progress.\n"
+            f"- When done: `{cmd} update {task_id} --status review --note \"<findings and evidence; where the "
+            "evidence file is; what was not verified>\"` (read-only: no --commit).\n"
+            f"- When a person has to decide something: `{cmd} update {task_id} --status blocked --note \"<the question>\"`\n"
+            "The PM reads only this report, never your screen. Keep the note under 600 characters, and write it, "
+            "like every ledger note, in the user's language: the user reads it in the thread panel.",
+            f"汇报（任务 {ref}）：\n"
+            f"- 开工先写 2~6 个可检验子步骤（静默落盘，不唤醒 PM）："
+            f"`{cmd} update {task_id} --plan \"[>] 当前步; [ ] 下一步; [ ] 验证\"`，推进时同步更新。\n"
+            f"- 做完时：`{cmd} update {task_id} --status review --note \"<结论与证据；证据文件位置；哪些没验证>\"`"
+            "（只读任务：不带 --commit）。\n"
+            f"- 需要人来决定时：`{cmd} update {task_id} --status blocked --note \"<问题>\"`\n"
+            "PM 只看这条汇报，不会读你的屏幕。写在 600 字以内；这条和所有台账记录都用中文写，用户会在线程侧栏里读到。") + "\n"
     return "\n\n" + ctx.config.tr(
         f"Reporting (task {ref}):\n"
         f"- Before coding, write 3-8 verifiable sub-steps (required; trivial/single-step edits may skip or write 1-2 steps; "
@@ -62,6 +86,90 @@ def report_section_for(ctx: Context, task_id: str) -> str:
         "PM 只看这条汇报，不会读你的屏幕。写在 600 字以内；这条和所有台账记录都用中文写，用户会在线程侧栏里读到。") + "\n"
 
 
+# Where a brief's generic part starts (its rules and red lines): nothing below says what the task is about.
+_RULES_HEADINGS = ("Investigation & working rules:", "调查与开工要求：", "Red lines:", "红线：")
+_RULES_PREFIXES = ("Red lines (an explicit", "红线（上面", "(dispatch --mode ", "（dispatch --mode ")
+# A recent-conversation pointer is about whatever the user and the PM last said, not necessarily this task.
+_POINTER = re.compile(r"^- \[(?:seq #|\d{4}-)|^- (?:User|PM|用户)[:：] ")
+_EMPTY = {"(none)", "- (none)", "（无）", "- （无）", "- (no prior conversation)", "- （暂无历史对话）"}
+_TEMPLATE: tuple[frozenset, tuple] | None = None
+
+
+def _template_lines() -> tuple[frozenset, tuple]:
+    """(the brief templates' fixed lines, the fixed starts of their lines with a placeholder): a brief's own words
+    are what is left once these are gone, so `branch`, `worktree`, `verbatim` and the like weigh nothing."""
+    global _TEMPLATE
+    if _TEMPLATE is None:
+        fixed, starts = set(_EMPTY), set()
+        thin = [_THIN_FALLBACK_EN, _THIN_FALLBACK_ZH]
+        full: list[str] = []
+        for folder, names, into in (("references", ("thin-brief-template.md", "thin-brief-template.zh.md"), thin),
+                                    ("assets", ("brief-template.md", "brief-template.zh.md"), full)):
+            for name in names:
+                try:
+                    into.append((skill_dir() / folder / name).read_text(encoding="utf-8"))
+                except OSError:
+                    pass
+        for text in thin:
+            for line in (x.strip() for x in text.splitlines()):
+                if "{" in line:
+                    if len(line[:line.index("{")]) >= 3:
+                        starts.add(line[:line.index("{")])
+                elif line:
+                    fixed.add(line)
+        fixed.update(x.strip() for text in full for x in text.splitlines() if x.strip())
+        _TEMPLATE = (frozenset(fixed), tuple(sorted(starts)))
+    return _TEMPLATE
+
+
+def brief_query(title: str, brief: str) -> str:
+    """The text a brief's memories are matched on: the task's title and the brief's own words (the user's, the PM's
+    note, the files and folders they name). Left out: every line a brief template gives (headings, where it works,
+    its branch and worktree), the rules and red lines, and the recent-conversation pointers."""
+    fixed, starts = _template_lines()
+    kept: list[str] = []
+    for line in str(brief or "").splitlines():
+        bare = line.strip()
+        if bare in _RULES_HEADINGS or bare.startswith(_RULES_PREFIXES):
+            break
+        if not bare or bare in fixed or bare.startswith(starts) or _POINTER.match(bare):
+            continue
+        kept.append(line)
+    return f"{title or ''}\n" + "\n".join(kept)
+
+
+def task_query(task: dict | None) -> str:
+    """`brief_query` for a task on record: its title and the brief it was dispatched with (review, escalation)."""
+    task = task or {}
+    text = ""
+    path = str(task.get("brief") or "")
+    if path:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+    return brief_query(str(task.get("title") or ""), text)
+
+
+NODE_MEMORY_FIELDS = ("name", "type", "description", "body", "topic", "modified")
+
+
+def node_memories(ctx: Context, task: dict, *, personal: bool | list = True) -> list[dict]:
+    """The memories a worker on another machine can `recall` from its `context.json` (its own ledger there is
+    empty): every one of this project's, and the person's that its brief lists (marked `shared: personal`)."""
+    repo = str(task.get("repo") or "")
+    pslug = ctx.store.task_project_slug(task) if ctx.store is not None else ""
+    if not (repo or pslug):
+        return []
+    layer = MemoryLayer(ctx, repo or None, slug=pslug or None)
+    rows = [{k: m.get(k) for k in NODE_MEMORY_FIELDS if m.get(k) not in (None, "")} for m in layer.memories()]
+    mine = MemoryLayer(ctx, None).dir
+    for m in layer.relevant_memories(task_query(task), personal=personal):
+        if Path(m["path"]).parent == mine:
+            rows.append({**{k: m.get(k) for k in NODE_MEMORY_FIELDS if m.get(k) not in (None, "")}, "shared": "personal"})
+    return rows
+
+
 def keep_sent_for(ctx: Context, task_id: str, brief: str) -> Path:
     """The brief as the worker gets it, report section included, kept as sent/<id>.md for a resend."""
     path = ctx.home.sent_dir / f"{task_id}.md"
@@ -74,7 +182,8 @@ def keep_sent_for(ctx: Context, task_id: str, brief: str) -> Path:
         if (repo and (not pslug or project_slug(repo) == pslug))
         else (str(ctx.home.project(pslug).root) if valid_slug(pslug) else repo)
     )
-    mem = MemoryLayer(ctx, mem_ref).memory_part() if mem_ref else ""
+    query = brief_query(str((task or {}).get("title") or ""), brief)
+    mem = MemoryLayer(ctx, mem_ref).memory_part(query) if mem_ref else ""
     siblings_block = ""
     if pslug and valid_slug(pslug):
         reg = ctx.store.registration(pslug)

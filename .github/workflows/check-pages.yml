@@ -1,0 +1,38 @@
+name: Check Pages
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '**/*.md'
+      - 'LICENSE'
+      - 'scripts/sync_pages.rb'
+      - 'tests/check_pages.rb'
+      - 'tests/probe_pages_scope.rb'
+      - 'tests/pages_browser.cjs'
+      - '.github/workflows/check-pages.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ruby scripts/sync_pages.rb --check
+      - name: Add unregistered inputs to the build fixture
+        run: |
+          cp -R docs pages-fixture
+          ruby tests/probe_pages_scope.rb pages-fixture
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: pages-fixture
+          destination: preview/dudu
+      - run: ruby tests/check_pages.rb preview/dudu
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check navigation and diagrams in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pages-test" --ignore-scripts --no-audit --no-fund playwright-core@1.65.1 serve-handler@6.1.6
+          "$RUNNER_TEMP/pages-test/node_modules/.bin/playwright-core" install --with-deps --only-shell chromium
+          NODE_PATH="$RUNNER_TEMP/pages-test/node_modules" node tests/pages_browser.cjs preview

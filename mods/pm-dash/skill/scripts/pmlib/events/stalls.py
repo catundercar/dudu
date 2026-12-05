@@ -108,11 +108,12 @@ class StallWatcher:
         self._worker_proc_state: dict[str, dict[str, Any]] = {}
 
 
-    def _unblock(self, term: str, keys: Any) -> bool | None:
+    def _unblock(self, term: str, keys: Any, screen: str) -> bool | None:
         """Press a known prompt's keys in worker terminal `term`, only while holding its typist lease. None: another
         sender is typing into it right now, so nothing was pressed (look again; that is not a stuck worker)."""
         ep = parse_legacy_endpoint(f"hc:{term}", runtime_hint="hc")
-        return False if ep is None else unblock_endpoint(self.ctx, ep, list(keys))
+        return False if ep is None else unblock_endpoint(self.ctx, ep, list(keys), expected_screen=screen)
+
     def _land_approve_timeout(self) -> float:
         if self._land_approve_timeout_override is not None:
             return float(self._land_approve_timeout_override)
@@ -474,6 +475,13 @@ class StallWatcher:
         state.update(new_state)
         return True, due_actions
 
+    def _worker_prompt_action(self, task: Mapping[str, Any], screen: str, cfg: TurnConfig):
+        tree = task.get("worktree")
+        return known_prompt_action(
+            screen, allow_trust=cfg.recovery_allow_trust and self.ctx.git.is_owned_worktree(tree),
+            trust_dir=tree, agent_kind=(task.get("worker") or {}).get("kind"),
+        )
+
     def _try_unblock_safe_prompt(
         self,
         fresh: dict[str, Any],
@@ -486,14 +494,13 @@ class StallWatcher:
         screen = self.ctx.hc.read(term) if term else ""
         if not screen:
             return None
-        allow_trust = self.ctx.git.is_owned_worktree(fresh.get("worktree")) and bool(cfg.recovery_allow_trust)
-        pkind, keys = known_prompt_action(screen, allow_trust=allow_trust)
+        pkind, keys = self._worker_prompt_action(fresh, screen, cfg)
         if not (pkind and keys):
             return None
         auto_key = ("auto", fresh["id"], term, pkind)
         if stops.get(auto_key, 0) >= 2:
             return None
-        pressed = self._unblock(term, keys)
+        pressed = self._unblock(term, keys, screen)
         if pressed is None:
             return "busy"
         if not pressed:
@@ -585,11 +592,10 @@ class StallWatcher:
                     )
                     continue
                 screen = self.ctx.hc.read(term) if term else ""
-                allow_trust = self.ctx.git.is_owned_worktree(fresh.get("worktree")) and bool(cfg.recovery_allow_trust)
-                pkind, keys = known_prompt_action(screen, allow_trust=allow_trust) if screen else (None, None)
+                pkind, keys = self._worker_prompt_action(fresh, screen, cfg)
                 auto_key = ("auto", fresh["id"], term, pkind)
                 if keys and stops.get(auto_key, 0) < 2:
-                    pressed = self._unblock(term, keys)
+                    pressed = self._unblock(term, keys, screen)
                     if pressed is None:
                         continue
                     store.append_observation(
@@ -663,8 +669,7 @@ class StallWatcher:
             if action == "classify_screen":
                 screen = self.ctx.hc.read(term) if term else ""
                 classified = classify_stuck_screen(screen) if screen else {"kind": "unknown", "summary": ""}
-                allow_trust = self.ctx.git.is_owned_worktree(fresh.get("worktree")) and bool(cfg.recovery_allow_trust)
-                pkind, keys = known_prompt_action(screen, allow_trust=allow_trust) if screen else (None, None)
+                pkind, keys = self._worker_prompt_action(fresh, screen, cfg)
                 dk = str(classified.get("kind") or "unknown")
                 if dk != "unknown" or pkind:
                     res_obs["outcome"] = "dialog"
@@ -674,7 +679,7 @@ class StallWatcher:
                     if keys:
                         auto_key = ("auto", fresh["id"], term, pkind)
                         if stops.get(auto_key, 0) < 2:
-                            pressed = self._unblock(term, keys)
+                            pressed = self._unblock(term, keys, screen)
                             if pressed:
                                 stops[auto_key] = stops.get(auto_key, 0) + 1
                                 stops.pop(fresh["id"], None)
@@ -1022,11 +1027,9 @@ class StallWatcher:
             if base is not None and (state != "idle" or ((info or {}).get("turn") or 0) > base):
                 screen = self.ctx.hc.read(term) if state != "gone" else ""
                 if state in ("blocked", "error") and screen:
-                    pkind, keys = known_prompt_action(
-                        screen, allow_trust=self.ctx.git.is_owned_worktree(fresh.get("worktree"))
-                    )
+                    pkind, keys = self._worker_prompt_action(fresh, screen, cfg)
                     auto_key = ("auto", fresh["id"], term, pkind)
-                    pressed = self._unblock(term, keys) if keys and stops.get(auto_key, 0) < 2 else False
+                    pressed = self._unblock(term, keys, screen) if keys and stops.get(auto_key, 0) < 2 else False
                     if pressed is None:  # another typist on this terminal right now: look again, not stuck yet
                         due = min(due, self._stall_grace)
                         return due

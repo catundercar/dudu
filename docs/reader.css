@@ -1,0 +1,54 @@
+.reader { max-width: 1220px; margin: auto; padding: 40px 28px 96px; display: grid; grid-template-columns: 215px minmax(0, 1fr); gap: clamp(28px, 5vw, 76px); }
+.reader aside { align-self: start; position: sticky; top: 80px; max-height: calc(100dvh - 96px); overflow-y: auto; scrollbar-width: thin; }
+.chapter-group { padding: 5px 0; }
+.chapter-group > summary { display: list-item; padding: 6px 8px; cursor: pointer; color: var(--ink2); font-size: .87rem; font-weight: 600; }
+.chapter-group a { margin-inline-start: 12px; }
+.chapters-list a { display: block; padding: 6px 10px; margin: 2px 0; border-radius: 7px; color: var(--ink2); font-size: .93rem; text-decoration: none; }
+.chapters-list a:hover, .chapters-list a[aria-current] { background: var(--code); color: var(--ink); }
+.chapters-list a[aria-current] { font-weight: 620; }
+.chapters > summary { display: none; }
+.reader main { min-width: 0; }
+article { line-height: 1.75; overflow-wrap: anywhere; }
+article h1, article h2, article h3 { line-height: 1.3; letter-spacing: -.025em; text-wrap: pretty; }
+article h1 { margin: 0 0 24px; font-size: clamp(1.8rem, 4vw, 2.6rem); }
+article h2 { margin: 2em 0 .6em; padding-bottom: .35em; border-bottom: 1px solid var(--line); font-size: 1.5rem; }
+article h3 { margin: 1.6em 0 .5em; font-size: 1.15rem; }
+article p, article ul, article ol { margin: .9em 0; }
+article ul, article ol { padding-inline-start: 1.6em; }
+article a { text-decoration-color: var(--ink3); }
+.permalink { margin-left: .4em; font-size: .75em; text-decoration: none; opacity: 0; color: var(--ink2); }
+:is(h2, h3, h4, h5, h6):hover .permalink, .permalink:focus-visible { opacity: 1; }
+article pre, .diagram-view, .table-scroll { max-width: 100%; overflow-x: auto; }
+article pre, .diagram { padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+article pre { background: var(--code); font-size: .88rem; line-height: 1.55; }
+article pre code { padding: 0; font-size: inherit; border: 0; }
+.table-scroll { margin: 1rem 0; }
+article table { border-collapse: collapse; font-size: .92rem; line-height: 1.6; }
+article th, article td { text-align: start; vertical-align: top; border: 1px solid var(--line); padding: .55em .8em; min-width: 5em; }
+article th { background: var(--code); font-weight: 630; }
+article blockquote { border-inline-start: 3px solid var(--line); margin: 1em 0; padding: .1em 1em; color: var(--ink2); }
+article .alert { border-color: var(--accent); }
+.alert[data-alert="note"] { border-color: light-dark(#376aa6, #80afdc); }
+.alert[data-alert="tip"] { border-color: var(--ok); }
+.alert[data-alert="important"] { border-color: light-dark(#7954a4, #b896dd); }
+.alert[data-alert="warning"] { border-color: light-dark(#926812, #d2a851); }
+.alert[data-alert="caution"] { border-color: light-dark(#b43b45, #ed8e98); }
+.alert strong:first-child { display: block; color: var(--ink); }
+article .toc { margin: 1.5em 0; }
+article summary { cursor: pointer; font-weight: 600; }
+.toc ul { list-style: none; padding: 0; }
+.diagram { margin: 1em 0; }
+.diagram svg { margin: auto; }
+.diagram button { display: block; margin: 0 0 8px auto; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--card); color: var(--ink2); font: inherit; font-size: .75rem; cursor: pointer; }
+.diagram button[aria-pressed="true"] { background: var(--code); color: var(--ink); }
+.diagram-view[data-zoom] svg { width: var(--diagram-width); max-width: none !important; }
+.highlight .c, .highlight .c1 { color: var(--ink2); }
+.highlight .k, .highlight .nt, .highlight .nl { color: var(--accent); }
+@media (max-width: 740px) {
+  .reader { display: block; padding: 14px 16px 64px; }
+  .reader aside { position: static; max-height: none; margin-bottom: 24px; }
+  .chapters { padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 9px; }
+  .chapters > summary { display: list-item; cursor: pointer; font-size: .93rem; }
+  .chapters-list { margin-top: 16px; }
+  article th, article td { min-width: 8em; }
+}

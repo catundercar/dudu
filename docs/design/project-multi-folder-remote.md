@@ -10,7 +10,7 @@
 ### 0.1 三大核心架构定稿
 
 1. **Remote Machine + `agy` 一体化创建**：
-   - `New project` 弹窗新增 `Machine` 选择（`Local` / 已连接 `hc` 远端机器如 `dev`；若当前聚焦远端 Space 则自动预选该机器，无远端机器时自动隐藏该行）。
+   - `New project` 弹窗新增 `Machine` 选择（`Local` / 已连接 `hc` 远端机器如 `remote-a`；若当前聚焦远端 Space 则自动预选该机器，无远端机器时自动隐藏该行）。
    - 远端支持路径输入、单次探针校验（目录存在性 + 是否 Git + 不存在时一键 `Create folder`）与内联轻量远端目录浏览弹层；采用**「远端 `pm.py start --no-app-space --json` 起受守护 Seat + 本机客户端挂载 `machine` 专属 Space」**两阶段幂等协议。
    - `Manager` 内置补齐 `agy`（对齐 `Claude Code / agy / Codex / pi` 四大运行时，遵循目标机器 `config.json` 默认配置与可用性探测），并解除远端项目的桌面端 `Archive` / `Restore` 限制。
 2. **确立 `1 Project = 1 Dedicated Space` 一对一关系**：
@@ -27,7 +27,7 @@
 | 编号 | 决策主题 | 已锁定方案（Final Decision） |
 | :--- | :--- | :--- |
 | **D1** | **归档项目（Archive）时的专属 Space 处置** | **智能条件关闭（Clean-close when idle）**：停止 PM 会话后，若专属 Space 内仅剩 PM 标签页或无前台任务的空闲默认 Shell，自动关闭该 Space；若用户在其中手开了未退出的进程（如 `nvim`/编译/独立会话），仅关 PM 标签页并保留 Space。恢复（Restore）时优先复用仍在的原 `space_id`，已关则按原名重建。 |
-| **D2** | **远端机器（如 `dev`）下的文件夹选择交互** | **路径输入框 + 轻量远端目录浏览弹层（Input + Remote Subfolder Picker）**：支持直接粘贴路径失焦即时探针校验，同时点击右侧目录按钮可通过 `hc exec --on <machine>` 展开远端非隐藏子目录列表（标出 `git` 徽章，单击下钻或回车添加）。 |
+| **D2** | **远端机器（如 `remote-a`）下的文件夹选择交互** | **路径输入框 + 轻量远端目录浏览弹层（Input + Remote Subfolder Picker）**：支持直接粘贴路径失焦即时探针校验，同时点击右侧目录按钮可通过 `hc exec --on <machine>` 展开远端非隐藏子目录列表（标出 `git` 徽章，单击下钻或回车添加）。 |
 | **D3** | **多文件夹下的 `dispatch` 规则与权限边界** | **平权文件夹 + 单 Git 仓自动选、多 Git 仓显式 `--folder`**：PM 会话对全部关联文件夹拥有免确认只读权限；`dispatch` 在项目**仅有 1 个 Git 仓库时自动选用该仓**，存在 **≥2 个 Git 仓库时必须传 `--folder <alias>` 显式指定**（绝不暗自偏袒列表第 1 项）；`1 Thread = 1 目标仓库`，同项目其余关联文件夹自动加入 Worker `outside_reads` 供跨仓联调只读查阅。 |
 | **D4** | **创建/切换项目时的底层 Space 同步策略** | **静默绑定 `space_id`，按需聚焦终端**：创建或切换项目时直接秒切 `pm-project` 对话视图，不抢占底层 `space.select` 终端焦点（彻底杜绝误触发 `pm-nav` 跳回纯终端页的 bug）；仅当点击顶栏 `>_`（打开 PM 终端）或主动切回终端工作区时精准切入该项目绑定的 `space_id`。 |
 | **D5** | **文件夹角色模型与数量边界** | **彻底取消 Primary（主仓库）概念**：所有关联文件夹在产品与 UI 上 100% 平等，支持 `0 / 1 / 多个` 文件夹；去掉一切 Primary 标签与删改限制；底层仅保留可选 `repo = folders[0].path` 兼容旧脚本。 |
@@ -55,14 +55,14 @@
 
 1. **`Machine` 选择器**：
    - 并行读取 `hc machine ls --json` 与 `spaces()`：列出 `Local` 与已添加的远端机器（`connected` 可选；`unreachable` / `needs_login` 灰显不可选并悬停提示恢复命令）。若未配置任何远端机器，自动隐藏 `Machine` 行。
-   - **上下文智能预选**：若用户当前激活的 Space 属于某台 `connected` 远端机器（如停留在 `dev` 的 Space 点 `+`），默认自动选中 `dev`。
+   - **上下文智能预选**：若用户当前激活的 Space 属于某台 `connected` 远端机器（如停留在 `remote-a` 的 Space 点 `+`），默认自动选中 `remote-a`。
 2. **`Folders`（平权可选列表，`0..N` 个）**：
    - **Local 态**：点击 `+ Add folder…` 调起原生 `pickFolder()`（亦支持直接粘贴路径），每次添加一行平权文件夹；若 `Name` 尚为空，第一次添加文件夹时自动以其目录名预填 `Name`（之后增删文件夹不再篡改已填的 `Name`）。
-   - **Remote 态（如 `dev`）**：
-     - 点击 `+ Add folder on dev…` 展开等宽路径输入行（支持 `~/...` 与绝对路径），右侧带目录浏览图标按钮；
+   - **Remote 态（如 `remote-a`）**：
+     - 点击 `+ Add folder on remote-a…` 展开等宽路径输入行（支持 `~/...` 与绝对路径），右侧带目录浏览图标按钮；
      - **轻量远端目录浏览弹层（Remote Subfolder Picker）**：通过 `exec('sh', ['-c', REMOTE_LIST_DIRS_SH, 'sh', prefix], { on: machine, timeout: 4000 })` 列出远端子目录（标注 `git · <branch>` 徽章），单击下钻、回车或点 `Add` 加入列表；
      - **单次探针校验（`<150ms`）**：一次性校验远端 `$HOME`、`pm.py` 是否就绪、各路径是否存在及是否为 Git 仓库；若某路径尚不存在，行内提供 **`[Create folder]`** 一键 `mkdir -p`。
-   - **零文件夹直建**：即使 `Folders` 为空（`0` 个），只要填写了 `Name`（如 `Q3 Planning`），提交按钮即就绪可创建！
+   - **零文件夹直建**：即使 `Folders` 为空（`0` 个），只要填写了 `Name`（如 `project-e`），提交按钮即就绪可创建！
 3. **`Manager` 四引擎（含 `agy`）**：
    - 内置 `KINDS = ['claude', 'agy', 'codex', 'pi']`，`AGENT_KINDS` 在 `pmlib/agents/base.py` 补齐内置项：
      ```python
@@ -82,7 +82,7 @@
    - 本机收到 `terminal`（远端拼为 `<machine>/<tXX>`），后台创建或收编专属 Space（`machine`, `name`, `folder: cwd`, `focus: false`），将 PM 终端挂入 `PM-<name>` 标签页，把 `space_id` 写回目标机 `pms/<slug>.json`；
    - 刷新状态缓存后立即调用 `openProject(qualifiedPmName, machine)` 进入项目对话视图。
 3. **远端项目 Archive / Restore 解禁**：
-   - `mods/pm-dash/projects.js` 与 `mods/pm-list/main.js` 去掉 `!c.machine` / `!row.machine` 限制，统一通过 `exec(...remotePmArgv(['archive' | 'restore', slug]), { on: machine })` 执行远端归档与恢复，并联动管理本机对应的 `dev/sp...` Space。
+   - `mods/pm-dash/projects.js` 与 `mods/pm-list/main.js` 去掉 `!c.machine` / `!row.machine` 限制，统一通过 `exec(...remotePmArgv(['archive' | 'restore', slug]), { on: machine })` 执行远端归档与恢复，并联动管理本机对应的 `remote-a/sp...` Space。
 
 ---
 
@@ -100,7 +100,7 @@
 
 - **归档（Archive，锁定 D1 方案 A）**：结束 PM 会话并暂停未结任务；检查 `space_id` 内标签页——若仅剩已退出的 PM 标签页或无前台子进程的空闲默认 Shell，自动 `space.close` 关闭该 Space；若存在用户手开的活跃进程，仅关 PM 标签页并保留 `space_id`。
 - **恢复（Restore）**：若原 `space_id` 仍在且未被占用，直接复用该 Space 启动新 PM 标签页；否则新建同名专属 Space 并更新 `space_id`（杜绝重复创建同名 Space）。
-- **存量项目无感回填**：对现有尚无 `space_id` 的项目（如本机 `dudu`、`app` 与 `dev` 上的 `web-i18n`），在 `pm.py state` / `claim` / `rotate` 读到存活 PM 终端时自动提取 `labels["herdr.space"]` 原子回填至 `pms/<slug>.json`。
+- **存量项目无感回填**：对现有尚无 `space_id` 的项目（如本机 `project-a`、`project-b` 与 `remote-a` 上的 `project-d`），在 `pm.py state` / `claim` / `rotate` 读到存活 PM 终端时自动提取 `labels["herdr.space"]` 原子回填至 `pms/<slug>.json`。
 
 ---
 
@@ -112,30 +112,30 @@
 
 ```json
 {
-  "slug": "dudu",
-  "name": "pm-dudu",
-  "project": "dudu",
-  "space_id": "sp49745294ebb489c32b5babebe641b041",
-  "space_name": "dudu",
+  "slug": "project-a",
+  "name": "pm-project-a",
+  "project": "project-a",
+  "space_id": "sp-example",
+  "space_name": "project-a",
   "agent": "agy",
   "runtime": "hc",
-  "terminal": "t1k6",
+  "terminal": "t1",
   "seat": true,
   "folders": [
     {
-      "path": "/Users/dev/project/repos/dudu",
-      "alias": "dudu",
+      "path": "/workspace/project-a",
+      "alias": "project-a",
       "git": true,
       "default_branch": "main"
     },
     {
-      "path": "/Users/dev/project/repos/herdr",
-      "alias": "herdr",
+      "path": "/workspace/project-b",
+      "alias": "project-b",
       "git": true,
       "default_branch": "main"
     }
   ],
-  "repo": "/Users/dev/project/repos/dudu"
+  "repo": "/workspace/project-a"
 }
 ```
 
@@ -149,22 +149,22 @@
 
 ```json
 {
-  "id": "dudu-fix-pty-resize",
+  "id": "project-a-fix-pty-resize",
   "number": 376,
   "title": "修复 PTY 窗口尺寸同步竞态",
-  "project": "dudu",
-  "project_slug": "dudu",
-  "repo": "/Users/dev/project/repos/herdr",
-  "folder_alias": "herdr",
+  "project": "project-a",
+  "project_slug": "project-a",
+  "repo": "/workspace/project-b",
+  "folder_alias": "project-b",
   "branch": "fix/pty-resize",
   "base": "main",
-  "worktree": "/Users/dev/.herdr/worktrees/herdr/fix-pty-resize",
+  "worktree": "/workspace/worktrees/project-b/fix-pty-resize",
   "status": "in_progress"
 }
 ```
 
 - **项目级路由走 `project_slug`**：`Change.note_on()`（写 `projects/<slug>/conversation.jsonl`）、`allocate_task_number()`（读 `projects/<slug>/task-seq.json`）、`owner_of()`、`Ledger.project_tasks()`、`Delivery` 与 `MemoryLayer` 均优先以 `project_slug`（兼容回退 `folders[].path` 匹配）定位项目。
-- **代码树操作走 `task["repo"]`**：`git worktree add`、`pm.py review`、`pm.py land`、右侧 `Change` Diff 视图继续直接操作 `task["repo"]`（`/Users/dev/project/repos/herdr`），零侵入复用全部现有 Git 逻辑。
+- **代码树操作走 `task["repo"]`**：`git worktree add`、`pm.py review`、`pm.py land`、右侧 `Change` Diff 视图继续直接操作 `task["repo"]`（`/workspace/project-b`），零侵入复用全部现有 Git 逻辑。
 
 ---
 
@@ -202,8 +202,8 @@
 6. **项目内动态增删关联文件夹（顶栏原位胶囊 + `Workspace folders` 浮层 + CLI）**：
    - 顶栏项目名旁原位触发器（零右侧新增按钮）：
      - `0` 个文件夹：淡显 `[ 🗂+ Add folder… ]`；
-     - `1` 个文件夹：显示 `[ 🗂 ~/project/repos/dudu ]`；
-     - `≥2` 个文件夹：显示 `[ 🗂 ~/project/repos/dudu  +1 ▾ ]`（或短别名并列）。
+     - `1` 个文件夹：显示 `[ 🗂 <workspace>/dudu ]`；
+     - `≥2` 个文件夹：显示 `[ 🗂 <workspace>/dudu  +1 ▾ ]`（或短别名并列）。
    - 点击弹出无描边微表面 **`Workspace folders (N)`** 浮层：所有目录平权排列，每行均可内联改 `alias` 或点 `×` 解除关联（无“主目录不可删”限制；若有在途活跃线程运行在该目录下，内联二次确认后即可解绑，绝不删盘上文件），底部提供 `+ Add folder…`。
    - 对等 CLI：`pm.py project folders <slug> [add <path> [--alias <a>] | rm <alias|path> [--force] | alias <old> <new>]`。
 
@@ -243,7 +243,7 @@
 | `optionalFoldersHint` | `Optional · link 0 or more folders` | `可选 · 支持关联 0 或多个文件夹` |
 | `addFolder` | `Add folder…` | `添加文件夹…` |
 | `noFoldersLinked` | `No folders linked yet` | `暂未关联文件夹` |
-| `enterRemotePath` | `m => \`Path on ${m}, e.g. ~/project/repo…\`` | `m => \`${m} 上的路径，如 ~/project/repo…\`` |
+| `enterRemotePath` | `m => \`Path on ${m}, e.g. /workspace/…\`` | `m => \`${m} 上的路径，如 /workspace/…\`` |
 | `browseRemoteTip` | `m => \`Browse folders on ${m}\`` | `m => \`浏览 ${m} 上的文件夹\`` |
 | `folderNotFoundRemote` | `m => \`Directory does not exist on ${m}\`` | `m => \`${m} 上不存在该目录\`` |
 | `createRemoteFolder` | `Create folder` | `新建此目录` |

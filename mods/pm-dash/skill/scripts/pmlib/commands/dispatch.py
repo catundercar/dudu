@@ -8,6 +8,7 @@ from typing import Any
 from ..agents.profiles import WorkerSpec
 from ..context import Context
 from ..errors import IdentityError, PmError, StoreError
+from ..workers.dispatch import BRIEF_MODES
 from ..workers.service import DispatchRequest, Workers, _parse_new_plan
 from .emit import exit_with
 
@@ -25,6 +26,7 @@ def _accepts_kwarg(fn: Any, name: str) -> bool:
 
 def _request_from_args(a: Any) -> DispatchRequest:
     return DispatchRequest(
+        repo_entry=getattr(a, "repo_entry", None),
         title=getattr(a, "title", None),
         repo=getattr(a, "repo", ".") or ".",
         folder=getattr(a, "folder", None),
@@ -56,6 +58,7 @@ def _request_from_args(a: Any) -> DispatchRequest:
         outer_plan=getattr(a, "outer_plan", None),
         subplan=getattr(a, "subplan", None),
         no_review=bool(getattr(a, "no_review", False)),
+        mode=getattr(a, "mode", None),
         async_=bool(getattr(a, "async_", False)),
         on=getattr(a, "on", None),
         remote_repo=getattr(a, "remote_repo", None),
@@ -155,6 +158,7 @@ def register_dispatch_command(sub):
     d = sub.add_parser("dispatch")
     d.add_argument("title", nargs="?", help="the task's title (default with --task: that task's)")
     d.add_argument("--repo", default=".")
+    d.add_argument("--repo-entry", action="append", metavar="JSON")
     d.add_argument("--folder", help="target folder alias or path when a project links multiple workspace folders")
     d.add_argument("--branch", help="the worktree's new branch (not with --here)")
     d.add_argument("--label", help="the worktree's label (default: from the task id or title)")
@@ -193,6 +197,9 @@ def register_dispatch_command(sub):
     d.add_argument("--step", action="append", metavar="TEXT", help="one outer plan step (repeat for more)")
     d.add_argument("--outer-plan", action="append", metavar="STEPS", help="explicitly set outer task plan steps")
     d.add_argument("--no-review", action="store_true", help="skip plan-driven automatic review when worker reports --commit")
+    d.add_argument("--mode", choices=BRIEF_MODES,
+                   help="with --ask: the kind of work, which sets the brief's rules and red lines: code (default), "
+                        "readonly (audit, research), deploy (install, sync, restart) or merge")
     d.add_argument("--on", metavar="MACHINE",
                    help="experimental, off unless config.json sets experimental.remote_workers: run the worker on "
                         "a machine added to hc (`hc machine ls`): worktree and terminal there (`<machine>/t7`), PM and "

@@ -249,9 +249,8 @@ class HcHost:
         else:
             time.sleep(seconds)
 
-    def bin(self) -> str:
-        """The herdr-core CLI path from config, else `hc` from PATH."""
-        return str(self._cfg_dict().get("hc") or "hc")
+    def bin(self, env: Mapping[str, str] | None = None) -> str:
+        return osutil.resolve_hc_bin(self._cfg_dict().get("hc"), env)
 
     def __call__(self, *args: Any, errors: bool = False, env: Any = None, timeout: float = 60) -> Any:
         return self.call(*args, errors=errors, env=env, timeout=timeout)
@@ -274,7 +273,7 @@ class HcHost:
         try:
             cut = args.index("--") if "--" in args else len(args)
             out = subprocess.run(
-                [_exec_bin(self.bin(), env=env), *args[:cut], "--json", *args[cut:]],
+                [_exec_bin(self.bin(env), env=env), *args[:cut], "--json", *args[cut:]],
                 capture_output=True, text=True, timeout=timeout, env=env, input=input,
             )
             if out.returncode != 0:
@@ -741,10 +740,8 @@ class HcHost:
         return events_mod.ChangeWaiter(paths, hc_args, files=files, hc=self.bin(), **more)
 
 
-def hc_bin():
-    """The herdr-core CLI: config.json's "hc" (its path, for a machine where hc is on an interactive shell's PATH
-    only, so a hook or a script started from elsewhere does not find it), else `hc` from PATH."""
-    return str(config_mod.config().get("hc") or "hc")
+def hc_bin(env=None):
+    return osutil.resolve_hc_bin(config_mod.config().get("hc"), env)
 
 
 def hc(*args, errors=False, env=None, timeout=60):
@@ -755,7 +752,7 @@ def hc(*args, errors=False, env=None, timeout=60):
     try:
         # --json goes before a "--": what follows that belongs to the program being started.
         cut = args.index("--") if "--" in args else len(args)
-        out = subprocess.run([_exec_bin(hc_bin(), env=env), *args[:cut], "--json", *args[cut:]], capture_output=True, text=True,
+        out = subprocess.run([_exec_bin(hc_bin(env), env=env), *args[:cut], "--json", *args[cut:]], capture_output=True, text=True,
                              timeout=timeout, env=env)
         if out.returncode != 0:
             return json.loads(out.stderr or "null") if errors else None

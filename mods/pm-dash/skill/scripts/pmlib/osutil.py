@@ -1,6 +1,7 @@
 """System tools that know nothing of the ledger: the platform, command lines, process groups, small text helpers.
 Standard library only (layer 0)."""
 import contextlib
+import ntpath
 import os
 import re
 import shlex
@@ -13,6 +14,40 @@ from pathlib import Path, PurePath, PureWindowsPath
 
 # The UTF-8 re-run on Windows and `pm.py --home <dir>` happen in the launcher (scripts/pm.py), before this is imported.
 WINDOWS = os.name == "nt"
+VERSION = "0.1.0"
+
+
+def engine_search_path(env):
+    """Include standard CLI and interpreter installs omitted by a non-login process."""
+    path = ntpath if WINDOWS else os.path
+    if WINDOWS:
+        env = {key.upper(): value for key, value in env.items()}
+    paths = env.get("PATH", path.defpath).split(path.pathsep)
+    user_dir = env.get("HOME") or env.get("USERPROFILE")
+    if user_dir:
+        paths.append(path.join(user_dir, ".local", "bin"))
+    if WINDOWS:
+        if env.get("APPDATA"):
+            paths.append(path.join(env["APPDATA"], "npm"))
+        if env.get("PROGRAMFILES"):
+            paths.append(path.join(env["PROGRAMFILES"], "nodejs"))
+    else:
+        if sys.platform == "darwin":
+            paths.append("/opt/homebrew/bin")
+        paths.append("/usr/local/bin")
+    return path.pathsep.join(dict.fromkeys(p for p in paths if path.isabs(p)))
+
+
+def resolve_hc_bin(configured=None, env=None) -> str:
+    """Honor explicit configuration and PATH first, then the per-user POSIX install for non-login callers."""
+    if configured or WINDOWS:
+        return str(configured or "hc")
+    environ = os.environ if env is None else env
+    if shutil.which("hc", path=environ.get("PATH", os.defpath)):
+        return "hc"
+    home = environ.get("HOME") or Path.home()
+    candidate = Path(home) / ".local" / "bin" / "hc"
+    return str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else "hc"
 
 
 def python_command(windows=None):

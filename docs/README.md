@@ -1,7 +1,11 @@
+---
+---
 # dudu docs
 
 - [guide.md](guide.md): user guide (install, first project, everyday use).
-- Project site: [index.html](index.html), published with GitHub Pages.
+- [Browse the documentation](https://catundercar.github.io/dudu/guide.html) on GitHub Pages.
+
+GitHub Pages automatically builds the published branch’s `/docs` directory with Jekyll. The [catalog](_data/chapters.yml) groups the repository’s documents and interactive prototype. Only registered paths are published. Review the text, links and figures for private identifiers when adding or editing a chapter. Run `ruby scripts/sync_pages.rb` from the repository root after editing the catalog or an out-of-tree source to refresh the path filter and publication copies. Pull requests check the catalog against Git, compare the copies, scan the built site and open every chapter in Chromium. Mermaid uses a version-pinned CDN with an integrity check.
 
 The documents below are design notes and research reports written while building dudu, an app where one coding agent manages a project and dispatches work to other agents. Any coding agent (Claude Code, Codex, pi, …) can be the manager or a worker. Each document opens with a short background block stating what it covers and how much of it is built. Command and file names (`pm.py`, `PM_HOME`, `pm-dash`, …) are the real ones in this repository.
 
@@ -15,6 +19,7 @@ The documents below are design notes and research reports written while building
 | [pm-py-refactor.md](design/pm-py-refactor.md) | Splitting the 16,800-line `pm.py` into a layered package (`pmlib`): a map of what is in it and how tangled it is, the target modules and domain objects with IO behind ports, the contracts that must not change (command line, ledger files, hooks, mods, install), a nine-stage migration that keeps the existing tests green through a forwarding shim, and two bugs fixed on the way. |
 | [auto-dream.md](design/auto-dream.md) | Background memory consolidation (`autoDream`): a review of the earlier draft and the final design. A read-only helper proposes merges, candidate adoption and removals as a JSON plan; `pm.py dream apply` validates every operation in code, touches only worker-written pitfalls and references, keeps history, and can undo a whole run. Triggered by a deliverer watcher, off by default, never wakes the manager. Implemented. |
 | [library-repo-docs.md](design/library-repo-docs.md) | Unifying repository design docs with ledger project documents in Library: adds a curated read-only `repo_docs` root (four-stage discovery/filtering with `library.json` overrides and 200-doc tier cap), `superseded_by` graduation/demotion for unarchived ledger drafts, `@Library`/`@Files` deduplication, cross-root link resolution, and merge-triggered auto-refresh. Implemented. |
+| [always-on-pm-research.md](design/always-on-pm-research.md) | Research and phased evolution blueprint for an always-on PM (P0–P4): detaching long-running services from the PM process tree, persistent Timers, rate-limited Outbox with 24h stale reminders, deferred approvals, and idle PM dormancy with cold native resume. |
 
 ## research/: investigations and mechanism comparisons
 

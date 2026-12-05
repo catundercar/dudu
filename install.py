@@ -39,6 +39,7 @@ HERDR_LISTS_ACTION = f"layout.toggle:{HERDR_LISTS_ID}"
 HERDR_LISTS_KEY_SECTION = f"layout:{LAYOUT_NAME}"
 PROJECT_SEARCH_ACTION = "pm-project.search"
 PROJECT_SEARCH_TERMINAL_ACTION = "terminal"
+QUICK_NEW_ACTION = "pm-nav.quick-new"
 # The project view: a column in the pm-stage stack with its title bar in a separate window_drag
 # block above the selectable body block. Herdr's window_drag is node-level and ShellRoot paints
 # TextSelectionLayer before mod content, so keeping window_drag on the header block alone lets
@@ -199,6 +200,11 @@ def default_project_search_key(platform=None):
     return "cmd-k" if plat == "darwin" else "ctrl-k"
 
 
+def default_quick_new_key(platform=None):
+    plat = sys.platform if platform is None else platform
+    return "cmd-shift-n" if plat == "darwin" else "ctrl-shift-n"
+
+
 def _is_herdr_lists_action(action):
     if action == HERDR_LISTS_ACTION:
         return True
@@ -214,6 +220,14 @@ def _is_project_search_action(action):
         return True
     if isinstance(action, dict):
         return action.get("command") == PROJECT_SEARCH_ACTION
+    return False
+
+
+def _is_quick_new_action(action):
+    if action == QUICK_NEW_ACTION:
+        return True
+    if isinstance(action, dict):
+        return action.get("command") == QUICK_NEW_ACTION
     return False
 
 
@@ -256,6 +270,7 @@ def install_keys(desktop, args, prefix, platform=None):
         return True
 
     bind_layout_action(default_herdr_lists_key(platform), HERDR_LISTS_ACTION, _is_herdr_lists_action)
+    bind_layout_action(default_quick_new_key(platform), QUICK_NEW_ACTION, _is_quick_new_action)
     search_key = default_project_search_key(platform)
     if bind_layout_action(search_key, PROJECT_SEARCH_ACTION, _is_project_search_action):
         term_sec = data.get("terminal")
@@ -286,9 +301,10 @@ def uninstall_keys(desktop, args, prefix):
         return
     removed_herdr = [k for k, v in sec.items() if v == HERDR_LISTS_ACTION]
     removed_search = [k for k, v in sec.items() if v == PROJECT_SEARCH_ACTION]
-    if not removed_herdr and not removed_search:
+    removed_quick = [k for k, v in sec.items() if v == QUICK_NEW_ACTION]
+    if not removed_herdr and not removed_search and not removed_quick:
         return
-    for k in removed_herdr + removed_search:
+    for k in removed_herdr + removed_search + removed_quick:
         del sec[k]
     if not sec:
         del data[HERDR_LISTS_KEY_SECTION]
@@ -304,6 +320,8 @@ def uninstall_keys(desktop, args, prefix):
         print(f"{prefix}Remove {HERDR_LISTS_ACTION} binding from {keys_path}")
     if removed_search:
         print(f"{prefix}Remove {PROJECT_SEARCH_ACTION} binding from {keys_path}")
+    if removed_quick:
+        print(f"{prefix}Remove {QUICK_NEW_ACTION} binding from {keys_path}")
     if not args.dry_run:
         write_json(keys_path, data)
 

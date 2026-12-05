@@ -290,6 +290,12 @@ def record_endpoint(rec: Mapping[str, Any] | None) -> Endpoint | None:
     if isinstance(raw_ep, Mapping):
         ep = endpoint_from_dict(raw_ep)
         if ep is not None:
+            # Older restores rebound the hc seat but left its structured route on the retired terminal.
+            # Never combine the new seat's foreground probe with that old endpoint or process identity.
+            seat_term = str(rec.get("terminal") or "")
+            if rec.get("seat") and rec.get("runtime") == "hc" and seat_term and seat_term != ep.hc_target:
+                return parse_legacy_endpoint(f"hc:{seat_term}", ws, agent_kind, session_id=session_id,
+                                             epoch=max(ep.epoch, epoch))
             return Endpoint(
                 runtime=ep.runtime,
                 machine=ep.machine,

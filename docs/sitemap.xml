@@ -1,3 +1,6 @@
+---
+layout: null
+---
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
@@ -6,4 +9,7 @@
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
+{% for group in site.data.chapters %}{% for chapter in group.chapters %}
+  <url><loc>https://catundercar.github.io/dudu/{{ chapter.path | replace: '.md', '.html' }}</loc></url>
+{% endfor %}{% endfor %}
 </urlset>
