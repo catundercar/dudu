@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from ..agents.codex_hooks import worker_hook_args
 from ..agents.profiles import WorkerSpec
 from ..context import Context
 from ..errors import Refused
@@ -157,6 +158,7 @@ def _reattach_plan_impl(ctx: Context, task: Any, old_cwd: str = "") -> dict[str,
             argv[1:1] = ["-p", provider]
         cwd = session["cwd"] if Path(session["cwd"] or "").is_dir() else ""
         cwd = cwd or next(p for p in session_places_for(ctx, raw, old_cwd) + [str(Path.home())] if Path(p).is_dir())
+        argv[1:1] = worker_hook_args(ctx, session["kind"], cwd, raw.get("repo"))
         return {
             "how": "resume", "kind": session["kind"], "argv": argv, "cwd": cwd,
             "session": session["id"], "prompt": reattach_prompt_for(ctx, raw, cwd, True),
@@ -169,6 +171,7 @@ def _reattach_plan_impl(ctx: Context, task: Any, old_cwd: str = "") -> dict[str,
     ) + ctx.agents.read_settings(kind, reads)
     if kind == "codex" and provider:
         argv[1:1] = ["-p", provider]
+    argv[1:1] = worker_hook_args(ctx, kind, cwd, raw.get("repo"))
     return {
         "how": "fresh", "kind": kind, "argv": argv, "cwd": cwd,
         "session": "", "prompt": reattach_prompt_for(ctx, raw, cwd, False),
@@ -201,7 +204,7 @@ def _start_beside_pm_impl(ctx: Context, task: Any, plan: dict[str, Any], name: s
         ctx.tui.bootstrap_pane_exec(
             made.group(1),
             shell_join(
-                plan["argv"] + ([plan["prompt"]] if ctx.agents.takes_prompt(plan["kind"]) else []),
+                plan["argv"] + ([plan["prompt"]] if plan["prompt"] and ctx.agents.takes_prompt(plan["kind"]) else []),
                 powershell=True,
             ),
         )
@@ -211,8 +214,9 @@ def _start_beside_pm_impl(ctx: Context, task: Any, plan: dict[str, Any], name: s
         placement = review_placement_for(ctx, reviewed, fallback_pane=pane)
     else:
         placement = ["--parent", pane[3:], "--outlive-parent", "--no-notify"] if pane.startswith("hc:") else ["--no-parent"]
+    labels = {"labels": ["task=" + raw["id"], "operation=" + plan["approval_operation"]]} if plan.get("approval_operation") else {}
     made = ctx.hc.start_terminal(
-        hc_name(name), plan["cwd"], ctx.agents.launch_wrap(plan["kind"], plan["argv"]), placement
+        hc_name(name), plan["cwd"], ctx.agents.launch_wrap(plan["kind"], plan["argv"]), placement, **labels
     )
     return (f"hc:{made}", "") if made else ("", "")
 

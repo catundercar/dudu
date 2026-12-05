@@ -68,6 +68,7 @@ class EndpointSnapshot:
     since_last_type_ms: int = 999_999
     step_quiet_ms: int = 0
     cpu_quiet_ms: int = 0
+    rotation_hold: str = ""
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,8 @@ def evaluate_batch_readiness(
         return False, False, "no_endpoint"
     if ep_snap.link_state != "connected":
         return False, False, "machine_disconnected"
+    if ep_snap.rotation_hold:
+        return False, False, ep_snap.rotation_hold
     if ep_snap.seat_starting or ep_snap.turn_phase == "starting":
         return False, False, "starting"
     if ep_snap.live_state != "live":
@@ -407,6 +410,10 @@ class Router:
                 if_idle_only=False,
                 rule_id="R-DEDUPE",
             )
+
+        if rec.kind == "pm" and ep_snap and ep_snap.rotation_hold:
+            return RouteDecision(action="hold", endpoint=ep, priority=env.priority, wake=True, if_idle_only=False,
+                                 hold_reason=ep_snap.rotation_hold, rule_id="R-PM-ROTATION")
 
         # R-USER-PM: chat.user -> pm://<slug>
         if env.kind == "chat.user" and rec.kind == "pm":

@@ -10,6 +10,8 @@ from typing import Any
 
 from ..context import Context
 from ..errors import PmError
+from ..helpers.advisor import AdviseRequest, Advisor
+from ..helpers.config import ADVISOR_MAX_CALLS, ADVISOR_TIMEOUT, update_advisor_config
 from ..helpers.service import HelperStartRequest, Helpers, helper_brief  # noqa: F401
 from ..reports import LocalFacts, ReportClient, helper_done_report
 from .emit import exit_with
@@ -115,6 +117,92 @@ def cmd_helper_stop(a: Any, ctx: Any = None) -> None:
         ctx.out.line(line)
 
 
+def _format_advisor_config_lines(ctx: Context, payload: dict[str, Any], *, target: str | None = None) -> list[str]:
+    eff = payload["effective"]
+    glob = payload["global"]
+    proj = payload["project"]
+    avail = ", ".join(p["name"] for p in payload.get("available_profiles") or []) or "-"
+    eff_prof = eff["profile"] or ctx.config.tr("off", "关闭")
+    glob_prof = glob["profile"] or ctx.config.tr("off", "关闭")
+    if target:
+        lines = [
+            ctx.config.tr(
+                f"advisor ({target}): profile={eff_prof}, max_calls={eff['max_calls']} (source={eff['source']})",
+                f"advisor（{target}）：档位={eff_prof}，单任务上限={eff['max_calls']}（来源={eff['source']}）",
+            ),
+        ]
+        if proj is None:
+            lines.append(ctx.config.tr("  project override: (none)", "  项目覆盖：（无）"))
+        else:
+            p_prof = (
+                ctx.config.tr("(inherit)", "（继承全局）")
+                if proj["profile"] is None
+                else (proj["profile"] or ctx.config.tr("off", "关闭"))
+            )
+            p_mc = ctx.config.tr("(inherit)", "（继承全局）") if proj["max_calls"] is None else str(proj["max_calls"])
+            lines.append(ctx.config.tr(
+                f"  project override: profile={p_prof}, max_calls={p_mc}",
+                f"  项目覆盖：档位={p_prof}，单任务上限={p_mc}",
+            ))
+        lines.append(ctx.config.tr(
+            f"  global: profile={glob_prof}, max_calls={glob['max_calls']}",
+            f"  全局配置：档位={glob_prof}，单任务上限={glob['max_calls']}",
+        ))
+    else:
+        lines = [
+            ctx.config.tr(
+                f"advisor (global): profile={eff_prof}, max_calls={eff['max_calls']} (source={eff['source']})",
+                f"advisor（全局）：档位={eff_prof}，单任务上限={eff['max_calls']}（来源={eff['source']}）",
+            ),
+        ]
+    lines.append(ctx.config.tr(f"  available profiles: {avail}", f"  可用档位：{avail}"))
+    return lines
+
+
+def cmd_advise_config(a: Any, ctx: Any = None) -> dict[str, Any]:
+    """Show, set, or clear global or per-project advisor configuration."""
+    ctx = Context.from_env() if ctx is None else ctx
+    project = getattr(a, "project", None)
+    pm_arg = getattr(a, "pm", None)
+    pm_name = pm_arg if isinstance(pm_arg, str) else None
+    try:
+        payload = update_advisor_config(
+            ctx,
+            profile=getattr(a, "profile", None),
+            max_calls=getattr(a, "max_calls", None),
+            clear=bool(getattr(a, "clear", False)),
+            project=project,
+            pm=pm_name,
+            force=bool(getattr(a, "force", False)),
+        )
+    except PmError as err:
+        _emit_helper_error(ctx, err)
+    if getattr(a, "json", False):
+        ctx.out.line(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        target = project or pm_name
+        for line in _format_advisor_config_lines(ctx, payload, target=target):
+            ctx.out.line(line)
+    return payload
+
+
+def cmd_advise(a: Any, ctx: Any = None) -> dict[str, Any]:
+    """Consult a reusable read-only high-reasoning advisor helper synchronously, or manage advisor config."""
+    if getattr(a, "advise_cmd", None) == "config":
+        return cmd_advise_config(a, ctx=ctx)
+    ctx = Context.from_env() if ctx is None else ctx
+    try:
+        res = Advisor(ctx).advise(AdviseRequest.from_args(a))
+    except PmError as err:
+        _emit_helper_error(ctx, err)
+    payload = res.to_json_dict()
+    if getattr(a, "json", False):
+        ctx.out.line(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        ctx.out.line(res.advice)
+    return payload
+
+
 def cmd_helper(a: Any, ctx: Any = None) -> Any:
     dispatch = {
         "start": cmd_helper_start,
@@ -187,3 +275,75 @@ def register_helper_commands(sub: Any) -> None:
     hst.add_argument("--task", help="stop helpers of this task")
     hst.add_argument("--pm", action="store_true", help="stop PM's helpers")
     hst.add_argument("--repo", default=".", help="project folder (default: .)")
+
+
+def register_advise_command(sub: Any) -> None:
+    adv = sub.add_parser(
+        "advise",
+        help="consult a reusable read-only high-reasoning advisor helper synchronously (cross-model Advisor mode)",
+    )
+    adv.add_argument("--ask", help="question to ask the advisor (required unless --from-file is given)")
+    adv.add_argument("--from-file", dest="from_file", help="read question/context from this file")
+    adv.add_argument(
+        "--profile",
+        help="advisor profile name (default: config.json advisor.profile or advisor_profile)",
+    )
+    adv.add_argument(
+        "--diff",
+        action="store_true",
+        help="attach controlled-length git diff --stat and git diff from the working directory",
+    )
+    adv.add_argument(
+        "--files",
+        nargs="+",
+        help="attach controlled-length content snippets of the specified file(s)",
+    )
+    adv.add_argument(
+        "--timeout",
+        type=int,
+        default=ADVISOR_TIMEOUT,
+        help=f"wait timeout in seconds (default: {ADVISOR_TIMEOUT})",
+    )
+    adv.add_argument(
+        "--json",
+        action="store_true",
+        help="output structured JSON {advice, calls_used, max_calls, helper, profile, terminal, reused}",
+    )
+    adv.add_argument(
+        "--force",
+        action="store_true",
+        help="allow consulting the advisor past config advisor.max_calls (PM/user override)",
+    )
+    adv.add_argument("--task", help="explicit task id to associate advisor budget and helper with")
+    adv.add_argument("--pm", action="store_true", help="consult as the project PM instead of a task worker")
+    adv.add_argument("--repo", default=".", help="project folder (default: .)")
+    adv.add_argument("--cwd", help="working directory for diff/files/advisor (default: task worktree or cwd)")
+    adv_cmds = adv.add_subparsers(dest="advise_cmd", required=False)
+    acfg = adv_cmds.add_parser(
+        "config",
+        help="show, set, or clear global or per-project advisor configuration",
+    )
+    acfg.add_argument("--show", action="store_true", help="show current advisor configuration (default when no setter given)")
+    acfg.add_argument(
+        "--profile",
+        help="advisor profile name (pass '', 'off', or 'none' to disable)",
+    )
+    acfg.add_argument(
+        "--max-calls",
+        dest="max_calls",
+        type=int,
+        help=f"default consultation cap per task (positive integer, default: {ADVISOR_MAX_CALLS})",
+    )
+    acfg.add_argument(
+        "--clear",
+        action="store_true",
+        help="clear advisor settings for the selected scope (global config.json or project override)",
+    )
+    acfg.add_argument("--project", help="project slug/name for per-project override (pms/<slug>.json)")
+    acfg.add_argument("--pm", help="PM name for per-project override (pms/<slug>.json)")
+    acfg.add_argument("--force", action="store_true", help="allow saving a profile name not listed in profiles")
+    acfg.add_argument(
+        "--json",
+        action="store_true",
+        help="output structured JSON {global, project, effective, available_profiles}",
+    )

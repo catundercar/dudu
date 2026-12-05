@@ -386,8 +386,23 @@ class PiAgent(GenericAgent):
         return cleaned
 
 
+class AgyAgent(GenericAgent):
+    """Antigravity CLI (`agy`): supports `--resume <cid>` for session resumption."""
+
+    def resume_argv(
+        self,
+        session_id: str,
+        model: str = "",
+        effort: str = "",
+        advisor: str = "",
+        fallback: str = "",
+    ) -> list[str]:
+        return self.start_argv(model, effort, advisor=advisor, fallback=fallback) + ["--resume", session_id]
+
+
 _AGENT_CLASSES: dict[str, type[GenericAgent]] = {
     "claude": ClaudeAgent,
+    "agy": AgyAgent,
     "codex": CodexAgent,
     "pi": PiAgent,
 }

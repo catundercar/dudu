@@ -26,7 +26,8 @@ An agent is set up when its home folder (`~/.claude`, `~/.codex`, `~/.pi/agent`)
 
 The hooks are `SessionStart`, which tells a new session whether the project has a PM, and `UserPromptSubmit` and `Stop`, which note each turn of a PM session for the board and remind a PM to hand over when its context is large. Hook commands from earlier installs that ran `pm.py hook-mirror` are replaced. Existing settings and unrelated hooks are preserved. Before the first change to an existing hooks file, the installer saves its original bytes as `settings.json.pm-backup` or `hooks.json.pm-backup`; later runs keep that backup. If any hooks file is invalid, nothing is written.
 
-Codex runs a new hook only after you trust it: it asks when it next starts. Hooks also need the `hooks` feature, which is on by default (`codex features list` shows it; `[features]` in `~/.codex/config.toml` can turn it off). The installer does not edit `config.toml`.
+> [!NOTE]
+> Codex runs a new hook only after you trust it: it asks when it next starts. Hooks also need the `hooks` feature, which is on by default (`codex features list` shows it; `[features]` in `~/.codex/config.toml` can turn it off). The installer does not edit `config.toml`.
 
 With `./install.sh`, if `~/.config/herdr-app` exists, the installer also copies `pm-dash`, `pm-nav`, `pm-list`, `pm-toast` and `pm-project` into its `mods/` directory and creates `layouts/dudu.json` from `layouts/main.json` (or, for existing installs that still have `layouts/pm.json` containing `pm-nav`, migrates it to `layouts/dudu.json` while keeping `layouts/pm.json` untouched so a running `pm` layout is not disrupted). The original layout is unchanged. An existing `dudu` layout containing `pm-nav` is kept; if it has no `pm-list` block yet, the installer adds only that block (right under `pm-nav`, after saving the first `dudu.json.pm-backup`); a `pm-list` block that is still right above `agents`, where earlier versions put it, stays there and the installer prints how to move it; likewise adds a missing `pm-project` block to the `pm-stage` stack; and adds `"window_drag": true` to its `pm-board` and `pm-project` blocks when they have no such field, so their title bars move the window; it leaves your other edits alone. Before replacing another existing `dudu.json`, the installer saves the first `dudu.json.pm-backup`. Generated layouts are marked with `generated_by: "dudu install.sh"` and include `cloned_from` metadata when the main layout has a version. If the base layout is missing or has an incompatible structure, the skill and mods still install and the script prints manual layout steps.
 
@@ -99,7 +100,7 @@ Below, `pm.py` means `python3 <skill folder>/scripts/pm.py`, for example `python
 
    The installer only prints this command; it does not switch your layout or touch running windows. `herdr-app commands` lists the commands supported by your installed version.
 
-   For a browser board, run `pm.py dash` and open `http://127.0.0.1:7317/`.
+   For a browser board, run `pm.py dash` and open `http://localhost:7317/`.
 
 Use `pm.py --help` for the ledger commands, and `pm.py dispatch --help` and `pm.py start --help` for agent options.
 

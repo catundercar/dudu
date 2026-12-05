@@ -1,8 +1,11 @@
+// GENERATED from mods/_shared/gpui/steps.js@9e1887f11910 — DO NOT EDIT DIRECTLY
 // Shared Steps & Waiting Card UI components (detail pods + Threads & Board compact hover cards).
 // Pure UI builder with zero direct imports from gpui-kit/gpui-base/herdr so Node tests can import it directly.
-// Keep mods/pm-project/steps.js and mods/pm-dash/steps.js byte-for-byte identical.
+// `mods/_shared/gpui/steps.js` is the single source; `scripts/sync_shared.py` syncs identical copies
+// into `mods/pm-dash/steps.js` and `mods/pm-project/steps.js`.
 
-import { word, withAlpha, tonalSurfaces } from './model.js';
+import { withAlpha, tonalSurfaces } from './shared/tokens/surfaces.js';
+import { planWord as word } from './shared/domain/steps.js';
 
 export function renderStepsCard({
   ui,

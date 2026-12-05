@@ -428,6 +428,18 @@ def retire_workspace_for(
             done.append(ended)
         elif ended:
             kept += f"; {ended}"
+    will_stay_active = keep_active or (bool(task.get("landed")) and has_unfinished_plan(task) and not force)
+    if not will_stay_active:
+        for h in task.get("helpers") or []:
+            if not isinstance(h, dict) or h.get("status") != "running":
+                continue
+            hterm = str(h.get("terminal") or "")
+            if not hterm or f"hc:{hterm}" == ctx.pane:
+                continue
+            hinfo = ctx.hc.get_raw(hterm, errors=True) or {}
+            if hinfo and not hinfo.get("error") and not (hinfo.get("labels") or {}).get("pm"):
+                if hinfo.get("state") == "live":
+                    ctx.hc.kill(hterm)
     summary = "retired: removed " + (", ".join(done) or "nothing") + kept
     if gone and branch and not force:
         summary += ctx.config.tr(f"; checked as merged into {target}{gone}", f"；按已合并进 {target} 判断{gone}")

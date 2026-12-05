@@ -104,7 +104,7 @@ def _map_send_reply(
 
     if send_succeeded(sent, pre_info):
         started_val = sent.get("started")
-        if not has_status and sent.get("status") is None:
+        if started_val is not True and not has_status and sent.get("status") is None:
             started_flag: bool | None = None
         else:
             started_flag = bool(started_val) if started_val is not None else True
@@ -392,7 +392,7 @@ class LocalHcTransport:
         pre_sms = int(pre_info.get("status_ms") or 0) if (isinstance(pre_info, Mapping) and pre_info.get("status_ms") is not None) else None
         use_if_idle = bool(if_idle and _can_report_status(pre_info))
         payload = self._build_payload(item, occupation_hint=occupation_hint, retry_note=retry_note)
-        hc_bin = self.ctx.hc.bin() if hasattr(self.ctx.hc, "bin") else "hc"
+        hc_bin = self.ctx.hc.bin(self.ctx.env or None)
         argv = [_exec_bin(hc_bin, env=self.ctx.env), "send"]
         if use_if_idle:
             argv.extend(("--if", "idle"))

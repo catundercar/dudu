@@ -1,0 +1,7 @@
+# Keep LF line endings across macOS, Linux, and Windows (core.autocrlf) for shared ESM and scripts.
+*.js text eol=lf
+*.mjs text eol=lf
+*.d.ts text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.sh text eol=lf

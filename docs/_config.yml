@@ -1,0 +1,225 @@
+# GitHub Pages uses Jekyll 3. Its include list also matches basenames.
+# Keep the layout lookup separate from the public source tree.
+include:
+  - "[p]ages/reader.html"
+  # The optional-front-matter plugin skips these special document names
+  # unless their source-relative paths are explicitly registered.
+  - "design/prototypes/repo-discussion/[R]EADME.md"
+  - "reference/[c]ontributing.md"
+pages_assets:
+  - index.html
+  - site.css
+  - site.js
+  - reader.css
+  - reader.js
+  - dudu.svg
+  - robots.txt
+  - sitemap.xml
+  - demo.gif
+  - og.png
+  - preview.png
+  - shot-threads.png
+  - shot-workspace.png
+  - threads-lifecycle.png
+  - threads-lifecycle.mp4
+  - quote-and-at.mp4
+  - library-memory.mp4
+  - header-chrome-redesign-mock.png
+  - design/no-workspace-agent-mock.png
+
+baseurl: /dudu
+theme: null
+markdown: GFM
+commonmark:
+  extensions: [table, strikethrough, autolink, tagfilter, tasklist]
+optional_front_matter:
+  remove_originals: true
+titles_from_headings:
+  strip_title: false
+relative_links:
+  enabled: false
+readme_index:
+  enabled: false
+defaults:
+  - scope:
+      path: ""
+      type: pages
+    values:
+      layout: pages/reader
+
+# Generated path filter
+exclude: [
+  "*-[d]", "*-[e]", "*-[f]", "*-[g]", "*-[h]", "*-[l]",
+  "*-[s]", "*-[t]", "*-ad[!v]*", "*-ag[!e]*", "*-age[!n]*", "*-agent[!.-]*",
+  "*-ar[!c]*", "*-arc[h]", "*-arch[!i]*", "*-at[!.]*", "*-b[!r]*", "*-br[!i]*",
+  "*-c[h]", "*-che[!c]*", "*-cl[!a]*", "*-con[!t]*", "*-contr[!a]*", "*-del[!i]*",
+  "*-deliver[!y]*", "*-desig[n]", "*-design[!.]*", "*-e[!n]*", "*-en[!.]*", "*-fi[!x]*",
+  "*-g[!p]*", "*-h[!e]*", "*-he[!l]*", "*-i[!n]*", "*-in[!t]*", "*-la[!n]*",
+  "*-lo[!c]*", "*-model-[!a]*", "*-o[n]", "*-on-[!p]*", "*-on[!-]*", "*-or[!c]*",
+  "*-pa[!s]*", "*-pl[!a]*", "*-pla[!y]*", "*-pm-[!r]*", "*-red[!e]*", "*-ref[!a]*",
+  "*-repo-d[!o]*", "*-researc[h]", "*-review.[!m]*", "*-sk[!i]*", "*-sp[!l]*", "*-st[!u]*",
+  "*-ta[!b]*", "*-te[!m]*", "*-tem[!p]*", "*-threads[!.]*", "*-to[!k]*", "*-tu[!r]*",
+  "*-tur[!n]*", "*-u[!i]*", "*-ui-[!s]*", "*-ui[!-]*", "*-v[!s]*", "*-wa[!i]*",
+  "*-wo[!r]*", "*-workspace-[!a]*", "*.[g]", "*.[h]", "*.[s]", "*.[t]",
+  "*.c[!s]*", "*.cs[!s]*", "*.g[!i]*", "*.h[!t]*", "*.j[!s]*", "*.mp[!4]*",
+  "*.p[!n]*", "*.s[!v]*", "*.t[!x]*", "*.x[!m]*", "*/[d]", "*/[h]",
+  "*/[l]", "*/[n]", "*/[s]", "*/[t]", "*/ag[!e]*", "*/age[!n]*",
+  "*/agent[!s]*", "*/al[!w]*", "*/at[!-]*", "*/au[!t]*", "*/b[!o]*", "*/bo[!a]*",
+  "*/board[!-]*", "*/c[!hor]*", "*/c[h]", "*/ch[!a]*", "*/co[!no]*", "*/contr[!i]*",
+  "*/d[!e]*", "*/del[!i]*", "*/deliver[!-]*", "*/des[!i]*", "*/desig[n]", "*/design-[!r]*",
+  "*/design-research[!-]*", "*/design[!-]*", "*/h[!u]*", "*/i[!n]*", "*/interface[!-]*", "*/l[!i]*",
+  "*/li[!b]*", "*/mi[!t]*", "*/mo[!d]*", "*/mod[!e]*", "*/model-[!s]*", "*/n[!o]*",
+  "*/no[!-]*", "*/pm-[!mopst]*", "*/pr[!o]*", "*/pu[!l]*", "*/re[!np]*", "*/ren[!d]*",
+  "*/repo-d[!i]*", "*/ro[!t]*", "*/rot[!a]*", "*/s[!hi]*", "*/sh[!ao]*", "*/sho[!r]*",
+  "*/si[!d]*", "*/t[!ae]*", "*/ta[!s]*", "*/te[!r]*", "*/ter[!m]*", "*/u[!i]*",
+  "*/ui-[!r]*", "*/ui[!-]*", "*/w[!o]*", "*/wo[!r]*", "*/workspace-[!r]*", "*/workspace[!-]*",
+  "*4?*", "*7[!d]*", "*7[d]", "*7d-[!a]*", "*7d-a[!n]*", "*7d[!-]*",
+  "*A[!D]*", "*D[!M]*", "*E.[!m]*", "*E.m[!d]*", "*ME[!.]*", "*M[!E]*",
+  "*RE[!A]*", "*R[!E]*", "*[-]", "*[.]", "*[7]", "*[A]",
+  "*[D]", "*[E]", "*[M]", "*[R]", "*[a]", "*[b]",
+  "*[c]", "*[i]", "*[j]", "*[k]", "*[m]", "*[o]",
+  "*[p]", "*[q]", "*[r]", "*[u]", "*[v]", "*[w]",
+  "*[x]", "*[y]", "*[z]", "*a[d]", "*a[g]", "*a[l]",
+  "*a[n]", "*a[s]", "*a[t]", "*ac[e]", "*ade[!r]*", "*ader-[!c]*",
+  "*ader-ch[!r]*", "*ag[n]", "*agn[!o]*", "*ain[!-]*", "*ait[!.]*", "*al-[!i]*",
+  "*am[!.]*", "*an[g]", "*ana[!l]*", "*anal[!y]*", "*and[!-]*", "*ap[!.]*",
+  "*ar-[!cm]*", "*ar-c[!l]*", "*are[!d]*", "*ared[!-]*", "*ary-re[!p]*", "*ary[!-]*",
+  "*as[s]", "*ash[!b]*", "*ask[!-]*", "*ass-[!t]*", "*ass[!-]*", "*at-[!m]*",
+  "*at-m[!e]*", "*at.m[!p]*", "*ate.[!m]*", "*ate[!.]*", "*ati[!o]*", "*ato[!r]*",
+  "*ator[!-]*", "*aud[!e]*", "*aut[!o]*", "*ays[!-]*", "*b-[!a]*", "*b-a[!n]*",
+  "*b-an[!d]*", "*b-and-[!d]*", "*b-and-d[!a]*", "*b[s]", "*ba[!r]*", "*bar[!-]*",
+  "*bi[!l]*", "*bil[!i]*", "*boo[!k]*", "*bot[!s]*", "*bra[!r]*", "*bri[!e]*",
+  "*bs.[!m]*", "*bs[!.]*", "*bu[!t]*", "*but[!i]*", "*c[l]", "*c[s]",
+  "*c[t]", "*ce-a[!g]*", "*ce-d[!i]*", "*ce-r[!e]*", "*ce-re[!c]*", "*ce-recipe[!.]*",
+  "*ce.m[!d]*", "*ce[s]", "*cen[!s]*", "*ces[!.]*", "*cha[!n]*", "*chr[!o]*",
+  "*ci[!p]*", "*cke[!d]*", "*cla[!u]*", "*cle[!.]*", "*co[n]", "*com[!p]*",
+  "*con[!ft]*", "*coo[!r]*", "*cr[!o]*", "*cro[!s]*", "*cs.[!m]*", "*css?*",
+  "*ct-m[!u]*", "*cti[!o]*", "*ction[!.]*", "*cto[!r]*", "*ctor[!.]*", "*cts.[!m]*",
+  "*cts[!.]*", "*ctu[!r]*", "*ctur[!e]*", "*cu[!s]*", "*cy[!c]*", "*d-an[!a]*",
+  "*d-analy[!s]*", "*d-de[!l]*", "*d-do[!m]*", "*d-t[!o]*", "*d-token-[!a]*", "*d.[!m]*",
+  "*d.m[!d]*", "*d[e]", "*d[s]", "*da[!s]*", "*das[!h]*", "*de-[!d]*",
+  "*de-d[!e]*", "*de.[!m]*", "*de.m[!d]*", "*de[s]", "*deli[!v]*", "*dem[!o]*",
+  "*demo[!.]*", "*dia[!g]*", "*din[!a]*", "*dina[!t]*", "*dis[!c]*", "*doc[!s]*",
+  "*dom[!a]*", "*dr[!e]*", "*dre[!a]*", "*drea[!m]*", "*ds-[!l]*", "*ds-l[!i]*",
+  "*ds.[!p]*", "*dud[!u]*", "*dul[!e]*", "*dv[!i]*", "*dvi[!s]*", "*e-an[!d]*",
+  "*e-and-[!a]*", "*e-c[!o]*", "*e-co[!n]*", "*e-de[!s]*", "*e-des[!k]*", "*e-di[!a]*",
+  "*e-ro[!u]*", "*e/[!cdhimprstuw]*", "*e/cross-[!l]*", "*e/de[!s]*", "*e/in[!t]*", "*e/m[!i]*",
+  "*e/p[!ru]*", "*e/pro[!j]*", "*e/project-[!o]*", "*e/r[!u]*", "*e/s[!h]*", "*e/shared-domain-[!m]*",
+  "*e[d]", "*e[f]", "*e[l]", "*e[n]", "*ear[!c]*", "*eb[!a]*",
+  "*eck-[!l]*", "*eck.[!m]*", "*ed-[!dg]*", "*ed-d[!o]*", "*ede[!s]*", "*edes[!i]*",
+  "*edesig[n]", "*edesign-research[!.]*", "*edesign[!-]*", "*efac[!t]*", "*efe[!r]*", "*ele[!c]*",
+  "*elo[!g]*", "*ema[!p]*", "*emp[!l]*", "*en-a[!n]*", "*en-an[!a]*", "*end[!e]*",
+  "*ende[!r]*", "*ens[!e]*", "*enti[!o]*", "*ep[!o]*", "*epo[!-]*", "*equ[!e]*",
+  "*er-c[!h]*", "*er.[!cj]*", "*ere[!n]*", "*eren[!c]*", "*ery-[!r]*", "*ery-re[!l]*",
+  "*ery[!-]*", "*es.[!m]*", "*es[s]", "*ese[!a]*", "*esi[!g]*", "*esk[!t]*",
+  "*essio[n]", "*ession[!s]*", "*ev[!i]*", "*evi[!e]*", "*eview[!.]*", "*ex.[!h]*",
+  "*ex[!.]*", "*f-[!ez]*", "*f[e]", "*fa[!c]*", "*face-[!d]*", "*face.[!m]*",
+  "*fact[!o]*", "*fec[!y]*", "*fer[!e]*", "*fig[!u]*", "*fo[!l]*", "*g.m[!d]*",
+  "*g[e]", "*ge-r[!o]*", "*gel[!o]*", "*gen[!t]*", "*gents[!-]*", "*gi[!f]*",
+  "*gif?*", "*gn-[!mr]*", "*gn-mo[!c]*", "*gn/[!abclmnprs]*", "*gno[!s]*", "*gp[!u]*",
+  "*gpu[!i]*", "*gui[!d]*", "*gur[!a]*", "*h-p[!l]*", "*h-s[!k]*", "*h.[!m]*",
+  "*h.m[!d]*", "*h/[!adlpr]*", "*h/a[!gt]*", "*h/de[!l]*", "*h/library-[!d]*", "*h/p[!m]*",
+  "*h/pm-[!t]*", "*h/pm-t[!o]*", "*h/r[!eo]*", "*h/re[!n]*", "*h/render-check[!-]*", "*h[e]",
+  "*h[t]", "*han[!g]*", "*hang[!e]*", "*har[!e]*", "*hb[!o]*", "*hbo[!a]*",
+  "*hboard[!.]*", "*he[s]", "*hea[!d]*", "*head[!e]*", "*header[!-]*", "*hec[!k]*",
+  "*hel[!p]*", "*hes[!t]*", "*hest[!r]*", "*hi[!t]*", "*hit[!e]*", "*hite[!c]*",
+  "*hor[!t]*", "*hot-[!tw]*", "*hot[!-]*", "*hre[!a]*", "*hrea[!d]*", "*hread[!s]*",
+  "*hro[!m]*", "*ht[!m]*", "*hu[!b]*", "*i-c[!o]*", "*i-co[!m]*", "*i-comp[!o]*",
+  "*i-f[!o]*", "*i-r[!e]*", "*i-re[!s]*", "*i-research-[!s]*", "*i-research[!-]*", "*i-s[!y]*",
+  "*i-t[!a]*", "*i[d]", "*i[e]", "*i[g]", "*i[l]", "*i[n]",
+  "*i[s]", "*i[t]", "*iab[!i]*", "*iag[!n]*", "*ibr[!a]*", "*ic[e]",
+  "*ice[!n]*", "*ics[!.]*", "*id[!e]*", "*ief[!-]*", "*if[!e]*", "*ife[!c]*",
+  "*igu[!r]*", "*ili[!t]*", "*ilit[!y]*", "*ill[!.]*", "*im[!e]*", "*ime-re[!c]*",
+  "*ime[!-]*", "*in-a[!n]*", "*in-an[!d]*", "*in-and-[!u]*", "*in-mo[!d]*", "*in[g]",
+  "*inal[!-]*", "*ind[!e]*", "*inde[!x]*", "*ing[!.]*", "*int[!e]*", "*io[!n]*",
+  "*ip[!e]*", "*ipe[s]", "*ipes[!.]*", "*is-[!r]*", "*is.[!m]*", "*it-[!l]*",
+  "*it.m[!d]*", "*ite.[!cj]*", "*item[!a]*", "*ity[!.]*", "*iv[!e]*", "*ix.[!m]*",
+  "*ix[!.]*", "*j[e]", "*je[!c]*", "*jec[!t]*", "*ject[!-]*", "*js?*",
+  "*k-l[!o]*", "*k-r[!o]*", "*k-ro[!o]*", "*k.m[!d]*", "*k[e]", "*k[s]",
+  "*k[t]", "*ked[!.]*", "*ken[!-]*", "*ki[!l]*", "*kil[!l]*", "*ks[!p]*",
+  "*ksp[!a]*", "*kt[!o]*", "*kto[!p]*", "*l-a[!d]*", "*l-interface[!.]*", "*l-r[!e]*",
+  "*l-re[!q]*", "*l-s[!e]*", "*l-se[!l]*", "*l.[!m]*", "*l.m[!d]*", "*l[d]",
+  "*l[e]", "*l[l]", "*l[t]", "*lan[!g]*", "*lang[!u]*", "*lat[!e]*",
+  "*lau[!d]*", "*lay[!b]*", "*ld[!e]*", "*lde[!r]*", "*lder-[!r]*", "*lder[!-]*",
+  "*le.[!mp]*", "*le.m[!p]*", "*le[s]", "*lec[!t]*", "*lect[!i]*", "*les[!.]*",
+  "*li[f]", "*lia[!b]*", "*lib[!r]*", "*lic[!e]*", "*ll-[!r]*", "*loc[!k]*",
+  "*lock[!e]*", "*log.[!m]*", "*lp[!e]*", "*lpe[!r]*", "*lt[!i]*", "*lti[!-]*",
+  "*lw[!a]*", "*lwa[!y]*", "*lys[!i]*", "*m-m[!e]*", "*m-me[!s]*", "*m-o[!r]*",
+  "*m-p[!y]*", "*m-r[!e]*", "*m-re[!s]*", "*m-research[!.]*", "*m-s[!t]*", "*m-token-[!7]*",
+  "*m.[!m]*", "*m.m[!d]*", "*m[e]", "*mai[!n]*", "*md?*", "*me-[!r]*",
+  "*me-r[!e]*", "*me-recipe[!s]*", "*me[s]", "*mem[!o]*", "*memo[!r]*", "*men[!t]*",
+  "*ment[!i]*", "*mes[!s]*", "*mess[!a]*", "*min[!a]*", "*mina[!l]*", "*mit[!-]*",
+  "*ml?*", "*mo.[!g]*", "*moc[!k]*", "*mock[!.]*", "*mor[!y]*", "*mot[!e]*",
+  "*mote[!.]*", "*mpa[!c]*", "*mpac[!t]*", "*mpl[!a]*", "*mpla[!t]*", "*mpo[!n]*",
+  "*mu[!l]*", "*mul[!t]*", "*n-analy[!t]*", "*n-and-d[!e]*", "*n-m[!o]*", "*n-mod[!u]*",
+  "*n-p[!m]*", "*n-r[!e]*", "*n-re[!s]*", "*n-research-[!p]*", "*n-s[!e]*", "*n-se[!s]*",
+  "*n-vs-[!c]*", "*n.[!m]*", "*n.m[!d]*", "*n/a[!lu]*", "*n/c[!r]*", "*n/cross-[!m]*",
+  "*n/in[!d]*", "*n/library-[!r]*", "*n/m[!o]*", "*n/p[!mr]*", "*n/pm-t[!u]*", "*n/project-[!im]*",
+  "*n/r[!e]*", "*n/render-check[!.]*", "*n/repo-discussio[n]", "*n/repo-discussion[!-]*", "*n/sh[!a]*", "*n/shared-[!d]*",
+  "*n/shared-domain-[!a]*", "*n[d]", "*n[e]", "*n[f]", "*n[s]", "*n[t]",
+  "*nat[!o]*", "*nc[!e]*", "*nce[!/]*", "*nd-a[!t]*", "*nder-[!c]*", "*nder-ch[!e]*",
+  "*nder[!-]*", "*ne[!n]*", "*nen[!t]*", "*nent[!s]*", "*nents[!.]*", "*nf[!i]*",
+  "*nfi[!g]*", "*ng.[!m]*", "*nge[!l]*", "*ngu[!a]*", "*no-[!w]*", "*nos[!i]*",
+  "*ns.[!m]*", "*nse[!.]*", "*nt-[!m]*", "*nt-m[!o]*", "*nt.m[!d]*", "*nte[!r]*",
+  "*nter[!f]*", "*ntion[!.]*", "*ntra[!c]*", "*nts.[!m]*", "*o-di[!s]*", "*o-do[!c]*",
+  "*o-w[!o]*", "*o-workspace[!-]*", "*o.m[!d]*", "*o[d]", "*o[g]", "*o[l]",
+  "*o[s]", "*o[t]", "*oa[!r]*", "*oar[!d]*", "*ob[!o]*", "*obo[!t]*",
+  "*ock.[!p]*", "*ocs[!.]*", "*ode[!l]*", "*odel[!-]*", "*odu[!l]*", "*og[!.]*",
+  "*oj[!e]*", "*ok.[!m]*", "*oke[!n]*", "*ol[!d]*", "*oma[!i]*", "*ome-re[!d]*",
+  "*ome[!-]*", "*on-a[!r]*", "*on/[!Ri]*", "*ons[!.]*", "*ont[!r]*", "*ook[!.]*",
+  "*oor[!d]*", "*oot-[!f]*", "*oot[!-]*", "*op[!-]*", "*or-[!ps]*", "*or.[!m]*",
+  "*orc[h]", "*orch[!e]*", "*ord[!i]*", "*ory[!.]*", "*os[s]", "*osi[!s]*",
+  "*osis[!.]*", "*oss[!-]*", "*ot-t[!h]*", "*ota[!t]*", "*ote.[!m]*", "*oto[!t]*",
+  "*ots.[!t]*", "*ots[!.]*", "*oty[!p]*", "*ou[!t]*", "*out[!i]*", "*ov[!e]*",
+  "*over[!v]*", "*p-[!s]*", "*p-s[!p]*", "*p.[!x]*", "*p[e]", "*p[l]",
+  "*p[n]", "*pace.[!p]*", "*pact[!i]*", "*pas[!s]*", "*pe.[!m]*", "*pe.m[!d]*",
+  "*per[!s]*", "*pli[!t]*", "*plit[!.]*", "*pm[!-]*", "*pn[!g]*", "*png?*",
+  "*po-[!d]*", "*po[n]", "*pon[!e]*", "*pre[!v]*", "*preview.[!p]*", "*pro[!jt]*",
+  "*prot[!o]*", "*pui-[!c]*", "*pui[!-]*", "*pul[!l]*", "*py-[!pr]*", "*py-re[!f]*",
+  "*py[!-]*", "*q[!u]*", "*r-m[!u]*", "*r-multi-[!t]*", "*r-p[!l]*", "*r-r[!e]*",
+  "*r-re[!m]*", "*r-s[!k]*", "*r-vs-[!w]*", "*r.m[!d]*", "*r[d]", "*r[e]",
+  "*r[f]", "*r[n]", "*r[s]", "*r[t]", "*rac[!t]*", "*ract[!s]*",
+  "*rar[!y]*", "*rat[!i]*", "*ration-[!a]*", "*rc[!h]*", "*rche[!s]*", "*rd-[!t]*",
+  "*rdi[!n]*", "*re.[!m]*", "*re.m[!d]*", "*re[s]", "*reader[!.]*", "*rec[!i]*",
+  "*rel[!i]*", "*reli[!a]*", "*rem[!o]*", "*remo[!t]*", "*res[!e]*", "*rf[!a]*",
+  "*rfac[!e]*", "*rib[!u]*", "*rie[!f]*", "*rk[!s]*", "*rm[!i]*", "*rmi[!n]*",
+  "*rn-[!a]*", "*rn-a[!n]*", "*rn-an[!d]*", "*rn-and-[!d]*", "*rn[!-]*", "*rom[!e]*",
+  "*roo[!t]*", "*ros[!s]*", "*rs.[!m]*", "*rs[!.]*", "*rt-[!b]*", "*rt[!-]*",
+  "*ru[!n]*", "*rv[!i]*", "*rvi[!e]*", "*rview[!-]*", "*ry.m[!p]*", "*s-c[!o]*",
+  "*s-co[!m]*", "*s-comp[!a]*", "*s-li[!f]*", "*s-m[!o]*", "*s-mo[!d]*", "*s-mod[!e]*",
+  "*s-o[!n]*", "*s-r[!e]*", "*s-re[!v]*", "*s-t[!w]*", "*s-w[!a]*", "*s.m[!d]*",
+  "*s/[!r]*", "*s/r[!e]*", "*s/re[!p]*", "*s/repo-discussion[!/]*", "*s[e]", "*s[h]",
+  "*s[t]", "*sa[!g]*", "*sag[!e]*", "*sage-[!r]*", "*sage[!-]*", "*sc[!u]*",
+  "*se.[!m]*", "*se.m[!d]*", "*se[s]", "*sea[!r]*", "*sel[!e]*", "*ses[!s]*",
+  "*sess[!i]*", "*sha[!r]*", "*side[!b]*", "*sig[!n]*", "*sion-[!s]*", "*sis[!.-]*",
+  "*sit[!e]*", "*site[!.m]*", "*sk-[!b]*", "*so[!r]*", "*sor[!.]*", "*spa[!c]*",
+  "*spac[!e]*", "*spl[!i]*", "*ss-l[!a]*", "*ssi[!o]*", "*st-[!t]*", "*st-t[!e]*",
+  "*ste[!m]*", "*stem[!.]*", "*str[!a]*", "*stra[!t]*", "*stu[!c]*", "*sv[!g]*",
+  "*sy[!s]*", "*sys[!t]*", "*t-f[!i]*", "*t-interface[!s]*", "*t-l[!i]*", "*t-li[!c]*",
+  "*t-me[!n]*", "*t-mo[!c]*", "*t-multi-[!f]*", "*t-o[!v]*", "*t-w[!o]*", "*t-workspace[!.]*",
+  "*t.[!m]*", "*t[e]", "*t[h]", "*t[s]", "*tab[!s]*", "*tas[!k]*",
+  "*tat[!i]*", "*tation-[!v]*", "*tation[!-]*", "*te-[!a]*", "*te-a[!n]*", "*te.m[!d]*",
+  "*tec[!t]*", "*tect[!u]*", "*th[!r]*", "*thr[!e]*", "*tic[!s]*", "*tin[!g]*",
+  "*tio[n]", "*tm[!l]*", "*to-[!d]*", "*to-d[!r]*", "*tok[!e]*", "*tot[!y]*",
+  "*tration[!-]*", "*tri[!b]*", "*ts-[!h]*", "*tw[!o]*", "*two[!.]*", "*tx[!t]*",
+  "*ty.m[!d]*", "*u.[!s]*", "*u[d]", "*u[e]", "*u[l]", "*u[n]",
+  "*u[s]", "*u[t]", "*ua[!g]*", "*uag[!e]*", "*uage-[!c]*", "*uage[!-]*",
+  "*ub[!-]*", "*uc[!k]*", "*uck-[!r]*", "*uck[!-]*", "*ude[!-]*", "*udu[!.]*",
+  "*ue[!s]*", "*ue[s]", "*ues[!t]*", "*uest[!-]*", "*uide[!.]*", "*ule[!s]*",
+  "*ull[!-]*", "*un[!t]*", "*unt[!i]*", "*unti[!m]*", "*uo[!t]*", "*uot[!e]*",
+  "*uote[!-]*", "*ura[!t]*", "*uration[!.]*", "*ure[!.]*", "*us[!s]*", "*us[s]",
+  "*uss[!i]*", "*uti[!n]*", "*uto[!-]*", "*v[e]", "*v[s]", "*ve[!r]*",
+  "*ver-[!v]*", "*vg?*", "*vie[!w]*", "*vis[!o]*", "*vs[!-]*", "*w-[!ez]*",
+  "*w.m[!d]*", "*wai[!t]*", "*way[!s]*", "*wo.[!m]*", "*wor[!k]*", "*x.m[!d]*",
+  "*xm[!l]*", "*xt?*", "*y-d[!e]*", "*y-de[!s]*", "*y-des[!i]*", "*y-m[!e]*",
+  "*y-me[!m]*", "*y-p[!a]*", "*y-r[!e]*", "*y.[!m]*", "*y[s]", "*y[t]",
+  "*yb[!o]*", "*ybo[!o]*", "*yc[!l]*", "*ycl[!e]*", "*yp[!e]*", "*ype[!s]*",
+  "*ypes[!/]*", "*ys-[!o]*", "*ysi[!s]*", "*yst[!e]*", "*yt[!i]*", "*yti[!c]*",
+  "*z[!h]*", "*z[h]", "*zh[!.]*", "[!Rdghilopqrst]*", "[d]", "[g]",
+  "[h]", "[l]", "[s]", "[t]", "d[!eu]*", "de[!ms]*",
+  "des[!i]*", "design[!/]*", "du[!d]*", "g[!u]*", "gu[!i]*", "h[!e]*",
+  "he[!a]*", "i[!n]*", "in[!d]*", "l[!i]*", "li[!b]*", "library-[!m]*",
+  "o[!g]*", "og.[!p]*", "p[!r]*", "pr[!e]*", "qu[!o]*", "r[!eo]*",
+  "re[!afs]*", "rea[!d]*", "read[!e]*", "ref[!e]*", "research[!/]*", "ro[!b]*",
+  "s[!hi]*", "sh[!o]*", "sho[!t]*", "si[!t]*", "t[!h]*", "threads[!-]*"
+]

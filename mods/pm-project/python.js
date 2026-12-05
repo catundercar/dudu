@@ -1,5 +1,6 @@
-// Which Python runs the PM scripts. pm-dash's python.js is the source; pm-nav, pm-list and
-// pm-project carry identical copies (a mod cannot import another's code; model.test.mjs checks).
+// GENERATED from mods/_shared/runtime/python.js@7a3e17e51077 — DO NOT EDIT DIRECTLY
+// Which Python runs the PM scripts. `mods/_shared/runtime/python.js` is the single source;
+// `scripts/sync_shared.py` syncs identical copies into pm-dash, pm-nav, pm-list and pm-project.
 //
 // Tried in order: python3 (macOS, Linux), py -3 (the Windows launcher), python. Each is asked to
 // run a line of Python; the first that does, at 3.8 or newer, wins. Windows' python/python3 stubs

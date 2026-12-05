@@ -80,9 +80,9 @@ class TestLegacyEndpointParser(unittest.TestCase):
         self.assertIsNotNone(tui_slash)
         self.assertEqual((tui_slash.runtime, tui_slash.terminal), ("tui", "sess/%5"))
 
-        remote = parse_legacy_endpoint("mac-mini/t3")
+        remote = parse_legacy_endpoint("remote-a/t3")
         self.assertIsNotNone(remote)
-        self.assertEqual((remote.runtime, remote.machine, remote.terminal), ("hc", "mac-mini", "t3"))
+        self.assertEqual((remote.runtime, remote.machine, remote.terminal), ("hc", "remote-a", "t3"))
 
         sh = parse_legacy_endpoint("sh:gpu1/w2")
         self.assertIsNotNone(sh)

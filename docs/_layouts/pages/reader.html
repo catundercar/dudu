@@ -1,0 +1,43 @@
+{% for group in site.data.chapters -%}
+  {% assign entry = group.chapters | where: 'path', page.path | first -%}
+  {% if entry %}{% assign active_group = group.en %}{% break %}{% endif -%}
+{% endfor -%}
+<!doctype html>
+<html lang="{{ entry.lang | default: 'en' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ page.title | default: entry.en | escape }} · dudu Docs</title>
+  <link rel="icon" href="{{ '/dudu.svg' | relative_url }}" type="image/svg+xml">
+  <script src="{{ '/site.js' | relative_url }}"></script>
+  <link rel="stylesheet" href="{{ '/site.css' | relative_url }}">
+  <link rel="stylesheet" href="{{ '/reader.css' | relative_url }}">
+  <script defer src="{{ '/reader.js' | relative_url }}"></script>
+</head>
+<body>
+  {% include navigation.html %}
+  <div class="reader">
+    <aside>
+      <details class="chapters" open>
+        <summary><span data-en>Contents</span><span data-zh lang="zh">文档目录</span></summary>
+        <div class="chapters-list">
+          {% for group in site.data.chapters %}
+            <details class="chapter-group"{% if group.en == active_group %} open{% endif %}>
+              <summary><span data-en>{{ group.en }}</span><span data-zh>{{ group.zh }}</span></summary>
+              {% for chapter in group.chapters %}
+                <a href="{{ chapter.path | replace: '.md', '.html' | relative_url }}" data-source="{{ chapter.source }}"{% if page.path == chapter.path %} aria-current="page"{% endif %}><span lang="en" data-en>{{ chapter.en }}</span><span lang="zh" data-zh>{{ chapter.zh }}</span></a>
+              {% endfor %}
+            </details>
+          {% endfor %}
+        </div>
+      </details>
+    </aside>
+    <main>
+      <article data-source="{{ entry.source }}">
+        {% unless content contains '<h1' %}<h1>{{ entry.en | escape }}</h1>{% endunless %}{% if entry.source contains '/' %}{{ content }}{% else %}{{ content | replace: 'src="demo.gif"', 'src="../demo.gif"' | replace: 'src="preview.png"', 'src="../preview.png"' }}{% endif %}
+      </article>
+    </main>
+  </div>
+</body>
+</html>

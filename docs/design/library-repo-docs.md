@@ -284,7 +284,7 @@ flowchart LR
 
 4. **跨机器远程查看（`hc`）与新旧版本斜交兼容**：
    - `repo_docs` 元数据随原有的单次 `pm.py project library <slug>` JSON 一并返回，点击正文走原有的 `pm.py project file --root repo_docs -- <slug> <path>`，在 `this.machine` 模式下经 `remotePmArgv` 在远端机器本地完成读取，**零新增 `hc` 往返**。
-   - **双向向后兼容**（适配 `dev` 机按需更新策略）：
+   - **双向向后兼容**（适配 `remote-a` 机按需更新策略）：
      - 新桌面端连旧远端 `pm.py`：返回 JSON 无 `repo_docs` 条目，前端自然不显示 `仓库文档` 分组，无报错；
      - 旧桌面端连新远端 `pm.py`：旧版 `validLibraryPayload` 按旧 `LIBRARY_ROOTS` 过滤，自动忽略不认识的 `root: "repo_docs"`，不崩不乱；
      - 本地无仓库目录（`_repo_dir(slug) is None`）：`_repo_docs_items` 返回空数组，台账 `docs` 与 `research` 正常展示。

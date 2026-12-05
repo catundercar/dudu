@@ -9,7 +9,6 @@ from typing import Any
 from ..agents.base import HOOKED_KINDS, terminal_kind
 from ..context import Context
 from ..events import stalls as stalls_mod
-from ..home import project_slug
 from ..ledger.ledger import Change, Ledger
 from ..ledger.task import Task
 from ..messaging.address import parse_legacy_endpoint
@@ -43,7 +42,7 @@ class HelperWatcher:
         if not repo:
             return set()
         repo_str = str(repo)
-        slug = project_slug(repo_str)
+        slug = self.ctx.store.folder_project_slug(repo_str)
         reg = self.ctx.store.registration(slug)
         terms = {
             h["terminal"] for h in helper_entries(reg)
@@ -67,7 +66,7 @@ class HelperWatcher:
         if not repo:
             return float(RECONCILE)
         repo_str = str(repo)
-        slug = project_slug(repo_str)
+        slug = self.ctx.store.folder_project_slug(repo_str)
         reg = self.ctx.store.registration(slug)
         owners: list[tuple[str, str, str, str, Any]] = []
         if any(h.get("status") == "running" or h.get("cleanup_term") for h in helper_entries(reg)):
@@ -110,9 +109,11 @@ class HelperWatcher:
                 if not term:
                     continue
                 rem = helper_remaining(h, clock=self.ctx.clock)
+                is_advisor = h.get("mode") == "advisor"
                 if rem <= 0:
                     _harvest_entry_for(
-                        self.ctx, owner_kind, owner_id, oslug, orepo, h, reason="timeout", kill_term=True, notify=True,
+                        self.ctx, owner_kind, owner_id, oslug, orepo, h,
+                        reason="timeout", kill_term=True, notify=not is_advisor,
                     )
                     continue
                 due = min(due, rem)
@@ -126,8 +127,12 @@ class HelperWatcher:
                         or (info.get("reported") and not info.get("status")))
                 if gone:
                     _harvest_entry_for(
-                        self.ctx, owner_kind, owner_id, oslug, orepo, h, reason="gone", kill_term=False, notify=True,
+                        self.ctx, owner_kind, owner_id, oslug, orepo, h,
+                        reason="gone", kill_term=False, notify=not is_advisor,
                     )
+                    continue
+                if is_advisor:
+                    # Persistent advisor helpers stay idle between `pm.py advise` rounds to preserve prompt cache.
                     continue
                 state = (info.get("status") or {}).get("state")
                 turn = info.get("turn") or 0
@@ -147,11 +152,12 @@ class HelperWatcher:
                         continue
                     raw_screen = self.ctx.hc.read(term)
                     pkind, keys = known_prompt_action(
-                        raw_screen, allow_trust=self.ctx.git.is_owned_worktree(h.get("cwd") or ""),
+                        raw_screen, allow_trust=self.ctx.git.is_owned_worktree(h.get("cwd") or ""), trust_dir=h.get("cwd"),
+                        agent_kind=h.get("kind"),
                     )
                     auto_key = ("helper-auto", term, pkind)
                     ep = parse_legacy_endpoint(f"hc:{term}", runtime_hint="hc")
-                    pressed = (unblock_endpoint(self.ctx, ep, keys)
+                    pressed = (unblock_endpoint(self.ctx, ep, keys, expected_screen=raw_screen)
                                if keys and stops.get(auto_key, 0) < 2 and ep is not None else False)
                     if pressed is None:  # another typist on this terminal right now: look again, not stuck yet
                         due = min(due, stall_grace)

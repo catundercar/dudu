@@ -9,10 +9,12 @@ from __future__ import annotations
 import contextlib
 import datetime
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -309,6 +311,21 @@ def normalize_folder_alias(raw: object) -> str:
     if "/" in alias or "\\" in alias or "\x00" in alias or any(ord(ch) < 32 or ord(ch) == 127 for ch in alias):
         raise ValueError(f"invalid folder alias: {alias!r}")
     return alias
+
+
+def change_global_config(ctx: context.Context, mutate_fn: Callable[[dict], dict | None]) -> dict[str, Any]:
+    """Atomically read-modify-write `config.json` under `locks/config.lock`."""
+    cfg_path = ctx.config.path()
+    lock_path = ctx.home.locks / "config.lock"
+    with file_lock(lock_path, timeout=ctx.store.lock_timeout, lock_fn=lock_file, unlock_fn=unlock_file):
+        current = _read_json_strict(cfg_path)
+        data = dict(current) if isinstance(current, dict) else {}
+        updated = mutate_fn(data)
+        if updated is None:
+            return data
+        payload = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        write_atomic(cfg_path, payload, replace_fn=replace_task_file)
+        return updated
 
 
 def registration_slug(rec: Mapping[str, Any] | None, stem: str = "") -> str:
@@ -968,7 +985,10 @@ class Store(Protocol):
         *,
         timeout: float | None = None,
     ) -> dict | None: ...
-    def append_event(self, slug: str, event: dict, *, timeout: float | None = None) -> int: ...
+    def append_event(self, slug: str, event: dict, *, timeout: float | None = None,
+                     dedup_since: int | None = None) -> int: ...
+    def append_event_receipt(self, slug: str, event: dict, *, timeout: float | None = None, dedup_since: int | None = None,
+                             dedup_field: str = "event_key", lookup_only: bool = False) -> tuple[int, dict]: ...
     def events(self, slug: str, before: int | None = None, after: int | None = None, limit: int = 200) -> dict: ...
     def all_events(self, slug: str) -> list[dict]: ...
     def receipts(self, slug: str) -> list[dict]: ...
@@ -1021,6 +1041,9 @@ class FileStore:
     def _dirs(self) -> tuple[Path, Path, Path, Path]:
         state, pms, tasks, projects = self._paths()
         return Path(state), Path(pms), Path(tasks), Path(projects)
+
+    def diff_cache_dir(self) -> Path:
+        return self._dirs()[0] / "cache" / "task-diff"
 
     def _locks_dir(self) -> Path:
         state, _, _, _ = self._dirs()
@@ -1142,35 +1165,95 @@ class FileStore:
             return updated
 
     @staticmethod
-    def _next_event_seq(log_path: Path) -> int:
-        """Scan up to 64 trailing JSONL lines for the newest `seq` under the project's event lock and return `last_seq + 1`."""
+    def _prepare_event_tail(log) -> int:
+        """Repair interrupted appends while holding the event lock, before lookup or sequence allocation."""
+        end = log.seek(0, os.SEEK_END)
+        if not end:
+            return 0
+        log.seek(end - 1)
+        if log.read(1) == b"\n":
+            return end
+        whole = _last_whole_end(log, end)
+        log.seek(whole)
         try:
-            with open(log_path, "rb") as rf:
-                size = os.fstat(rf.fileno()).st_size
-                if size <= 0:
-                    return 1
-                end = _last_whole_end(rf, size)
-                if end <= 0:
-                    return 1
-                scanned = 0
-                for raw, _start, nxt in _each_line_back(rf, end):
-                    if raw is None:
-                        continue
-                    parsed = _parse_event_line(raw, nxt)
-                    if parsed is None:
-                        continue
-                    prev_seq = valid_task_number(parsed.get("seq"))
-                    if prev_seq is not None:
-                        return prev_seq + 1
-                    scanned += 1
-                    if scanned >= 64:
-                        break
-        except OSError:
-            return 1
+            complete = isinstance(json.loads(log.read()), dict)
+        except (ValueError, UnicodeError):
+            complete = False
+        if complete:
+            log.seek(end)
+            log.write(b"\n")
+            log.flush()
+            whole = end + 1
+        else:
+            log.truncate(whole)
+        os.fsync(log.fileno())
+        return whole
+
+    @staticmethod
+    def _next_event_seq(log, end: int) -> int:
+        """Find the last sequenced row; an arbitrary number of unsequenced events may follow it."""
+        for raw, start, nxt in _each_line_back(log, end):
+            if raw is None:  # Oversized rows are omitted from UI windows but still own their seq.
+                log.seek(start)
+                raw = log.read(nxt - start)
+            parsed = _parse_event_line(raw, nxt)
+            if parsed is not None:
+                seq = valid_task_number(parsed.get("seq"))
+                if seq is not None:
+                    return seq + 1
         return 1
 
-    def append_event(self, slug: str, event: dict, *, timeout: float | None = None) -> int:
+    @staticmethod
+    def _user_event_offset(log, end: int, msg_id: str, cache: Path) -> int:
+        """Seek by msg_id across the whole project history without rescanning it on every send.
+
+        The event lock serializes catch-up with appends. The index contains only complete user
+        rows and always lags or matches the JSONL. Losing the index just requires another scan.
+        """
+        def boundary(at: int) -> bytes:
+            length = min(at, 128)
+            log.seek(at - length)
+            return hashlib.sha256(log.read(length)).digest()
+
+        st = os.fstat(log.fileno())
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(cache, timeout=0)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, start INTEGER NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS cursor (dev TEXT, ino TEXT, end INTEGER, stamp INTEGER, tail BLOB)")
+            cur = db.execute("SELECT dev, ino, end, stamp, tail FROM cursor").fetchone()
+            pos = 0
+            if cur and cur[:2] == (str(st.st_dev), str(st.st_ino)) and 0 <= cur[2] <= end:
+                # Detect replacement/truncation, including regrowth across an earlier checkpoint.
+                if boundary(cur[2]) == cur[4] and (cur[2] < end or cur[3] == st.st_mtime_ns):
+                    pos = cur[2]
+            if pos == 0 and cur:
+                db.execute("DELETE FROM users")
+            if cur is None or pos != end:
+                log.seek(pos)
+                for line in log:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        row = None
+                    if isinstance(row, dict) and row.get("type") == "user" and isinstance(row.get("msg_id"), str):
+                        db.execute("INSERT OR IGNORE INTO users VALUES (?, ?)", (row["msg_id"], pos))
+                    pos += len(line)
+                db.execute("DELETE FROM cursor")
+                db.execute("INSERT INTO cursor VALUES (?, ?, ?, ?, ?)",
+                           (str(st.st_dev), str(st.st_ino), end, st.st_mtime_ns, boundary(end)))
+            hit = db.execute("SELECT start FROM users WHERE id = ?", (msg_id,)).fetchone()
+            return hit[0] if hit else end
+
+    def append_event(self, slug: str, event: dict, *, timeout: float | None = None,
+                     dedup_since: int | None = None) -> int:
         """Append one event to projects/<slug>/conversation.jsonl under a per-project lock; return end byte offset."""
+        offset, _ = self.append_event_receipt(slug, event, timeout=timeout, dedup_since=dedup_since)
+        return offset
+
+    def append_event_receipt(self, slug: str, event: dict, *, timeout: float | None = None,
+                             dedup_since: int | None = None, dedup_field: str = "event_key",
+                             lookup_only: bool = False) -> tuple[int, dict]:
+        """Return the end offset and stored fields from the same locked append or matching prior row."""
         if not valid_slug(slug):
             raise ValueError(f"invalid project slug: {slug!r}")
         if not isinstance(event, dict):
@@ -1181,35 +1264,58 @@ class FileStore:
         log_path = folder / "conversation.jsonl"
         lock_path = state_dir / "locks" / f"events-{slug}.lock"
         wait = self.lock_timeout if timeout is None else timeout
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
         enrich_chat = event.get("type") in ("user", "pm", "agent")
         now_ms = self._now_ms() if enrich_chat else 0
         tz_str = local_tz_offset(self._now_dt()) if enrich_chat else ""
         with file_lock(lock_path, wait, lock_fn=self._lock_fn, unlock_fn=self._unlock_fn):
-            if enrich_chat:
-                stored = dict(event)
-                if valid_task_number(stored.get("seq")) is None:
-                    stored["seq"] = self._next_event_seq(log_path)
-                raw_ms = stored.get("at_ms")
-                if not (isinstance(raw_ms, int) and not isinstance(raw_ms, bool) and raw_ms > 0):
-                    stored["at_ms"] = _stamp_to_ms(stored.get("at"), now_ms)
-                if not isinstance(stored.get("tz"), str) or not stored["tz"]:
-                    stored["tz"] = tz_str
-            else:
-                stored = event
-            payload = (json.dumps(stored, ensure_ascii=False) + "\n").encode("utf-8")
-            fd = os.open(log_path, flags, 0o644)
-            try:
+            if lookup_only and not log_path.exists():
+                return 0, {}
+            with os.fdopen(os.open(log_path, flags, 0o644), "r+b") as log:
+                end = self._prepare_event_tail(log)
+                if dedup_since is not None:
+                    key = event[dedup_field]
+                    start = dedup_since if dedup_since <= end else 0
+                    if dedup_field == "msg_id" and event.get("type") == "user":
+                        # Small logs fit in one block. For large logs resume a disposable offset index.
+                        start = 0
+                        if end > BLOCK_SIZE:
+                            cache = state_dir / "cache" / "conversation-users" / f"{slug}.sqlite3"
+                            with contextlib.suppress(OSError, sqlite3.Error, UnicodeError):
+                                start = self._user_event_offset(log, end, key, cache)
+                    log.seek(start)
+                    for line in log:
+                        try:
+                            prior = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(prior, dict) and prior.get(dedup_field) == key:
+                            if dedup_field == "event_key" or prior.get("type") == event.get("type"):
+                                return log.tell(), prior
+                if lookup_only:
+                    return 0, {}
+                if enrich_chat:
+                    stored = dict(event)
+                    if valid_task_number(stored.get("seq")) is None:
+                        stored["seq"] = self._next_event_seq(log, end)
+                    raw_ms = stored.get("at_ms")
+                    if not (isinstance(raw_ms, int) and not isinstance(raw_ms, bool) and raw_ms > 0):
+                        stored["at_ms"] = _stamp_to_ms(stored.get("at"), now_ms)
+                    if not isinstance(stored.get("tz"), str) or not stored["tz"]:
+                        stored["tz"] = tz_str
+                else:
+                    stored = event
+                payload = (json.dumps(stored, ensure_ascii=False) + "\n").encode("utf-8")
                 view = memoryview(payload)
                 written = 0
                 while written < len(view):
-                    n = os.write(fd, view[written:])
+                    n = os.write(log.fileno(), view[written:])
                     if n <= 0:
                         raise OSError("short write appending conversation event")
                     written += n
-                return os.fstat(fd).st_size
-            finally:
-                os.close(fd)
+                if dedup_since is not None:
+                    os.fsync(log.fileno())
+                return os.fstat(log.fileno()).st_size, stored
 
     def all_events(self, slug: str) -> list[dict]:
         """All valid JSON object events in projects/<slug>/conversation.jsonl, oldest first."""
@@ -1365,19 +1471,27 @@ class FileStore:
                 return registration_slug(self.registration(p_res.name), p_res.name)
         except OSError:
             pass
-        reg_list = self._reg_folder_index()
-        if reg_list:
-            def _paths_of(val: Any) -> tuple[str, ...]:
-                if isinstance(val, (tuple, list)):
-                    return tuple(str(x) for x in val if x)
-                return (str(val),) if val else ()
-
-            for _stem, rslug, fp_val, _pname in reg_list:
-                if any(resolved == fp for fp in _paths_of(fp_val)):
-                    return rslug
-            for _stem, rslug, fp_val, _pname in reg_list:
-                if any(resolved.startswith(fp + "/") or resolved.startswith(fp + os.sep) for fp in _paths_of(fp_val)):
-                    return rslug
+        exact_archived = ""
+        nested_hits: list[tuple[bool, int, str]] = []
+        for stem, rec in self._registrations_with_stem():
+            rslug = registration_slug(rec, stem)
+            archived = bool(rec.get("archived"))
+            for f in project_folders(rec):
+                try:
+                    fp = str(Path(f["path"]).resolve())
+                except OSError:
+                    fp = str(f["path"])
+                if resolved == fp:
+                    if not archived:
+                        return rslug
+                    if not exact_archived:
+                        exact_archived = rslug
+                elif resolved.startswith(fp + "/") or resolved.startswith(fp + os.sep):
+                    nested_hits.append((archived, -len(fp), rslug))
+        if exact_archived:
+            return exact_archived
+        if nested_hits:
+            return min(nested_hits)[2]
         return project_slug(raw)
 
     @staticmethod
@@ -1751,7 +1865,7 @@ class FileStore:
         return self._safe_subdir(proj, DOCS_FOLDER if root == "docs" else "memory")
 
     def _resolve_dir(self, path_val: str | Path) -> Path | None:
-        p = Path(path_val)
+        p = Path(path_val).expanduser()
         try:
             st = os.stat(p)
         except (FileNotFoundError, NotADirectoryError):
@@ -2529,11 +2643,14 @@ class FileStore:
             "files": self._docs_items(slug) + self._research_items(slug),
         }
 
-    def _is_tracked_repo_file(self, repo: Path, rel: str) -> bool:
-        """True iff `rel` is an exact git-tracked path in `repo`."""
+    def _is_visible_repo_file(self, repo: Path, rel: str) -> bool:
+        """True iff `rel` is an exact git-tracked or non-ignored untracked path in `repo`."""
         try:
             proc = subprocess.run(
-                ["git", "--literal-pathspecs", "-C", str(repo), "ls-files", "-z", "--error-unmatch", "--", rel],
+                [
+                    "git", "--literal-pathspecs", "-C", str(repo),
+                    "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel,
+                ],
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=10,
@@ -2583,14 +2700,14 @@ class FileStore:
         return files, truncated
 
     def _list_folder_files(self, folder: Path, cap: int) -> tuple[list[str], bool]:
-        """List files inside one workspace folder (`git ls-files -z` for Git repos, else `_scan_non_git_files`)."""
+        """List files inside one workspace folder (`git ls-files` tracked + non-ignored untracked, else `_scan_non_git_files`)."""
         if not self._is_git_repo(folder):
             return self._scan_non_git_files(folder, cap)
         files: list[str] = []
         truncated = False
         try:
             proc = subprocess.run(
-                ["git", "-C", str(folder), "ls-files", "-z"],
+                ["git", "-C", str(folder), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=15,
@@ -2754,14 +2871,17 @@ class FileStore:
                 if len(parts) < 2:
                     raise missing
                 alias = parts[0]
-                matched = next((fdir for entry, fdir in folders if entry.get("alias") == alias), None)
+                matched = next(
+                    (fdir for entry, fdir in folders if str(entry.get("alias") or fdir.name or "folder") == alias),
+                    None,
+                )
                 if matched is None:
                     raise missing
                 fdir = matched
                 sub_parts = parts[1:]
             rel = "/".join(sub_parts)
             if self._is_git_repo(fdir):
-                if not self._is_tracked_repo_file(fdir, rel):
+                if not self._is_visible_repo_file(fdir, rel):
                     raise missing
             else:
                 if any(p.startswith(".") for p in sub_parts):

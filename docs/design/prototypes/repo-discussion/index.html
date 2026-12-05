@@ -1,0 +1,3862 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="graphite">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>dudu · 仓库功能讨论 → 再立项 · 交互原型（方案 A）</title>
+<style>
+/* ==========================================================================
+ * dudu-app / Herdr Plan B Design System Tokens
+ * Exact parity with dudu-app/src/styles/tokens.generated.css (graphite & paper)
+ * Zero left-accent-bars, zero double capsules, zero decorative AI slop.
+ * ========================================================================== */
+:root {
+  --radius-xs: 4px;
+  --radius-sm: 5px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-card: 12px;
+  --radius-modal: 14px;
+  --radius-pill: 9999px;
+  --radius-2xl: 16px;
+  --radius-bubble: 18px;
+  --radius-sheet: 20px;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --ease-craft: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[data-theme="graphite"] {
+  color-scheme: dark;
+  --canvas: #0a0a0c;
+  --chrome: #101013;
+  --background: #131316;
+  --surface: #17171c;
+  --raised: #222228;
+  --border: #25252c;
+  --border-subtle: rgba(255, 255, 255, 0.068);
+  --foreground: #f3f3f6;
+  --muted: #9898a2;
+  --dim: #5e5e68;
+  --hover: rgba(255, 255, 255, 0.055);
+  --selected: rgba(255, 255, 255, 0.085);
+  --accent: #5e9eff;
+  --accent-fg: #0b1424;
+  --solid: #f3f3f6;
+  --solid-fg: #0a0a0c;
+  --working: #3ba572;
+  --blocked: #e5993e;
+  --done: #3ba572;
+  --danger: #f47067;
+  --danger-bg: rgba(244, 112, 103, 0.14);
+  --danger-border: rgba(244, 112, 103, 0.34);
+  --ansi5: #b083f0;
+  --ansi6: #39c5cf;
+
+  --scrim: rgba(0, 0, 0, 0.54);
+  --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-float: 0 12px 32px -6px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.36);
+  --shadow-window: 0 24px 64px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.065);
+  --shadow-phone: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  --tonal-well: #0c0c0e;
+  --tonal-tab-bar: #101012;
+  --tonal-pod: #151519;
+  --tonal-pod-well: #0e0e11;
+  --tonal-card: #151519;
+  --tonal-chip: #0d0d0f;
+  --tonal-chip-hover: #222225;
+  --tonal-chip-open: rgba(94, 158, 255, 0.16);
+  --tonal-chip-open-border: rgba(94, 158, 255, 0.34);
+  --tonal-soft-chip: rgba(243, 243, 246, 0.075);
+  --tonal-soft-chip-hover: rgba(243, 243, 246, 0.045);
+  --tonal-pill-muted: rgba(243, 243, 246, 0.068);
+  --tonal-hairline: rgba(37, 37, 44, 0.55);
+
+  --status-working-fg: #3ba572;
+  --status-working-bg: rgba(59, 165, 114, 0.14);
+  --status-working-border: rgba(59, 165, 114, 0.30);
+  --status-blocked-fg: #e5993e;
+  --status-blocked-bg: rgba(229, 153, 62, 0.16);
+  --status-blocked-border: rgba(229, 153, 62, 0.36);
+  --status-review-fg: #5e9eff;
+  --status-review-bg: rgba(94, 158, 255, 0.15);
+  --status-review-border: rgba(94, 158, 255, 0.34);
+  --status-readonly-fg: #39c5cf;
+  --status-readonly-bg: rgba(57, 197, 207, 0.13);
+  --status-readonly-border: rgba(57, 197, 207, 0.30);
+  --status-proposed-fg: #9898a2;
+  --status-proposed-bg: rgba(152, 152, 162, 0.11);
+  --status-proposed-border: rgba(152, 152, 162, 0.24);
+
+  --code-bg: #0e0e11;
+  --code-hl: rgba(94, 158, 255, 0.12);
+  --code-kw: #b083f0;
+  --code-fn: #5e9eff;
+  --code-str: #57ab5a;
+  --code-cm: #6b6b76;
+  --code-num: #e5993e;
+  --user-bubble: #1e1e25;
+  --studio-bg: #08080a;
+}
+
+[data-theme="paper"] {
+  color-scheme: light;
+  --canvas: #fafaf8;
+  --chrome: #f3f3ef;
+  --background: #ffffff;
+  --surface: #f5f5f2;
+  --raised: #eaeae6;
+  --border: #e2e2dd;
+  --border-subtle: rgba(0, 0, 0, 0.068);
+  --foreground: #141416;
+  --muted: #66666f;
+  --dim: #9a9aa3;
+  --hover: rgba(28, 29, 31, 0.048);
+  --selected: rgba(20, 20, 22, 0.072);
+  --accent: #2563eb;
+  --accent-fg: #ffffff;
+  --solid: #151518;
+  --solid-fg: #ffffff;
+  --working: #258958;
+  --blocked: #d48020;
+  --done: #258958;
+  --danger: #cf222e;
+  --danger-bg: rgba(207, 34, 46, 0.09);
+  --danger-border: rgba(207, 34, 46, 0.26);
+  --ansi5: #8250df;
+  --ansi6: #0d7d87;
+
+  --scrim: rgba(15, 15, 18, 0.34);
+  --shadow-control: 0 1px 2px rgba(20, 20, 18, 0.12);
+  --shadow-card: 0 1px 2px rgba(20, 20, 18, 0.05), 0 4px 12px -4px rgba(20, 20, 18, 0.06);
+  --shadow-float: 0 12px 32px -8px rgba(20, 20, 18, 0.14), 0 2px 8px rgba(20, 20, 18, 0.07);
+  --shadow-window: 0 20px 56px rgba(20, 20, 18, 0.11), 0 0 0 1px rgba(20, 20, 18, 0.08);
+  --shadow-phone: 0 20px 52px rgba(20, 20, 18, 0.14), 0 0 0 1px rgba(20, 20, 18, 0.10);
+
+  --tonal-well: #f1f1ef;
+  --tonal-tab-bar: #f5f5f2;
+  --tonal-pod: #f7f7f5;
+  --tonal-pod-well: #ffffff;
+  --tonal-card: #f7f7f5;
+  --tonal-chip: #f1f1ee;
+  --tonal-chip-hover: #e7e7e3;
+  --tonal-chip-open: rgba(37, 99, 235, 0.11);
+  --tonal-chip-open-border: rgba(37, 99, 235, 0.28);
+  --tonal-soft-chip: rgba(20, 20, 22, 0.065);
+  --tonal-soft-chip-hover: rgba(20, 20, 22, 0.042);
+  --tonal-pill-muted: rgba(20, 20, 22, 0.055);
+  --tonal-hairline: rgba(226, 226, 221, 0.85);
+
+  --status-working-fg: #258958;
+  --status-working-bg: rgba(37, 137, 88, 0.11);
+  --status-working-border: rgba(37, 137, 88, 0.26);
+  --status-blocked-fg: #b86812;
+  --status-blocked-bg: rgba(212, 128, 32, 0.12);
+  --status-blocked-border: rgba(212, 128, 32, 0.30);
+  --status-review-fg: #2563eb;
+  --status-review-bg: rgba(37, 99, 235, 0.10);
+  --status-review-border: rgba(37, 99, 235, 0.26);
+  --status-readonly-fg: #0d7d87;
+  --status-readonly-bg: rgba(13, 125, 135, 0.09);
+  --status-readonly-border: rgba(13, 125, 135, 0.25);
+  --status-proposed-fg: #66666f;
+  --status-proposed-bg: rgba(102, 102, 111, 0.09);
+  --status-proposed-border: rgba(102, 102, 111, 0.22);
+
+  --code-bg: #f6f6f3;
+  --code-hl: rgba(37, 99, 235, 0.09);
+  --code-kw: #8250df;
+  --code-fn: #0969da;
+  --code-str: #1a7f37;
+  --code-cm: #7d7d86;
+  --code-num: #9a6700;
+  --user-bubble: #f2f2ee;
+  --studio-bg: #efefe9;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--foreground);
+  background: var(--studio-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+button, input, textarea, select {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tnum { font-variant-numeric: tabular-nums; }
+
+/* ---------- Prototype Shell Bar (subtle studio chrome) ---------- */
+.proto-bar {
+  height: 46px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+body.shot-mode .proto-bar {
+  display: none;
+}
+
+.proto-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.proto-brand .tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--tonal-pill-muted);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+}
+
+.proto-nav {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.proto-nav button {
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: background 140ms var(--ease-craft), color 140ms var(--ease-craft);
+  white-space: nowrap;
+}
+
+.proto-nav button:hover {
+  color: var(--foreground);
+  background: var(--hover);
+}
+
+.proto-nav button.active {
+  color: var(--foreground);
+  background: var(--tonal-soft-chip);
+}
+
+.proto-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.theme-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--tonal-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.theme-switch button {
+  padding: 3px 9px;
+  border-radius: var(--radius-xs);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: all 140ms var(--ease-craft);
+}
+
+.theme-switch button.active {
+  background: var(--raised);
+  color: var(--foreground);
+  box-shadow: var(--shadow-control);
+}
+
+/* ---------- Stage Container ---------- */
+.stage-wrap {
+  padding: 16px 20px 24px;
+  min-height: calc(100vh - 46px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+body.shot-mode .stage-wrap {
+  padding: 16px 20px 18px;
+  min-height: 100vh;
+}
+
+.shot-caption {
+  display: none;
+  width: 100%;
+  max-width: 1400px;
+  margin-bottom: 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+body.shot-mode .shot-caption {
+  display: flex;
+}
+
+.shot-caption.mobile-width {
+  max-width: 1226px;
+}
+
+.shot-caption-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.shot-caption-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shot-caption h1 {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.shot-caption .sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.shot-caption-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.meta-pill {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+/* ---------- Desktop App Window Frame ---------- */
+.app-window {
+  width: 100%;
+  max-width: 1400px;
+  height: 830px;
+  background: var(--background);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* ---------- Left Sidebar (dudu-app / Herdr Plan A) ---------- */
+.sidebar {
+  width: 204px;
+  flex-shrink: 0;
+  background: var(--chrome);
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  padding: 10px 8px 8px;
+  user-select: none;
+}
+
+.traffic-lights {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 6px 12px;
+}
+
+.tl-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.sb-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 120ms, color 120ms;
+}
+
+.sb-item:hover { background: var(--hover); color: var(--foreground); }
+.sb-item.active { background: var(--selected); color: var(--foreground); }
+
+.sb-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sb-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-count {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.sb-section {
+  margin-top: 12px;
+  padding: 0 8px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--dim);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dot.working { background: var(--working); }
+.dot.blocked { background: var(--blocked); }
+.dot.idle { background: var(--dim); opacity: 0.7; }
+.dot.accent { background: var(--accent); }
+.dot.readonly { background: var(--status-readonly-fg); }
+
+.sb-footer {
+  margin-top: auto;
+  padding: 7px 9px;
+  border-radius: var(--radius-lg);
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ---------- Project Main Area (Plan B Topbar: 0 capsules, 1 search) ---------- */
+.project-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+}
+
+.planb-topbar {
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.project-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+}
+
+.folder-inline-list {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+}
+
+.folder-sep { color: var(--dim); }
+
+.machine-tag {
+  font-size: 11px;
+  color: var(--dim);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--tonal-pill-muted);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.icon-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  transition: background 120ms, color 120ms;
+}
+
+.icon-btn:hover { background: var(--hover); color: var(--foreground); }
+.icon-btn.active { background: var(--tonal-soft-chip); color: var(--foreground); }
+
+/* ---------- Split Panes inside Project ---------- */
+.project-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* Left PM Pane */
+.pm-pane {
+  width: 390px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+}
+
+.pm-pane.compact { width: 326px; }
+
+.pane-subhead {
+  height: 38px;
+  flex-shrink: 0;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pane-subhead-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.pm-stream {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pm-msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--dim);
+  margin-bottom: 4px;
+}
+
+.pm-msg-body {
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--foreground);
+}
+
+.pm-msg-body code,
+.agent-prose code,
+.brief-check-text code,
+.ios-body code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--tonal-pill-muted);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  color: var(--foreground);
+}
+
+.pm-user-bubble {
+  align-self: flex-end;
+  max-width: 90%;
+  background: var(--user-bubble);
+  padding: 9px 12px;
+  border-radius: var(--radius-card);
+  font-size: 12.5px;
+  line-height: 18.5px;
+  color: var(--foreground);
+}
+
+.pm-quiet-note {
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 8px 10px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* Composer Box */
+.composer-wrap {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--background);
+}
+
+.composer-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 8px 10px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 140ms;
+}
+
+.composer-box:focus-within {
+  border-color: var(--accent);
+}
+
+.composer-box textarea {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--foreground);
+}
+
+.composer-box textarea::placeholder { color: var(--dim); }
+
+.composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.composer-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.send-circle {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--solid);
+  color: var(--solid-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 120ms, transform 120ms;
+}
+
+.send-circle:hover { opacity: 0.88; }
+.send-circle:active { transform: scale(0.95); }
+
+/* ---------- Right Workspace Pane (Plan B borderless tabs + tonal micro-surfaces) ---------- */
+.right-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+}
+
+.planb-tabs {
+  height: 38px;
+  flex-shrink: 0;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.tab-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 120ms, color 120ms;
+}
+
+.tab-btn:hover { color: var(--foreground); background: var(--hover); }
+.tab-btn.active { color: var(--foreground); background: var(--tonal-soft-chip); }
+
+.tab-btn .tab-x {
+  opacity: 0.55;
+  margin-left: 1px;
+  font-size: 13px;
+  line-height: 1;
+}
+.tab-btn .tab-x:hover { opacity: 1; }
+
+.tab-divider {
+  width: 1px;
+  height: 13px;
+  background: var(--border);
+  margin: 0 3px;
+}
+
+/* ---------- Threads + Discussions List (Plan B concentric pods, ZERO left bars) ---------- */
+.threads-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.group-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+
+.group-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.group-count {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.group-pod {
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: background 120ms;
+  cursor: pointer;
+}
+
+.row-item:hover { background: var(--hover); }
+.row-item.selected { background: var(--selected); }
+
+.row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.row-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.row-num {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--dim);
+  flex-shrink: 0;
+}
+
+.row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.row-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 15px;
+}
+
+/* Micro Chips */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 15px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--tonal-chip);
+  border: 1px solid var(--border-subtle);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chip.soft {
+  background: var(--tonal-pill-muted);
+  border-color: transparent;
+}
+
+.chip.readonly {
+  background: var(--status-readonly-bg);
+  border-color: var(--status-readonly-border);
+  color: var(--status-readonly-fg);
+  font-weight: 500;
+}
+
+.chip.accent {
+  background: var(--tonal-chip-open);
+  border-color: var(--tonal-chip-open-border);
+  color: var(--accent);
+}
+
+.chip.working {
+  background: var(--status-working-bg);
+  border-color: var(--status-working-border);
+  color: var(--status-working-fg);
+}
+
+.chip.amber {
+  background: var(--status-blocked-bg);
+  border-color: var(--status-blocked-border);
+  color: var(--status-blocked-fg);
+  font-weight: 500;
+}
+
+.chip.danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.btn-quiet {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  background: var(--tonal-soft-chip);
+  border: 1px solid var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 120ms, border-color 120ms;
+  white-space: nowrap;
+}
+
+.btn-quiet:hover {
+  background: var(--raised);
+  border-color: var(--border);
+}
+
+.btn-solid {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: var(--radius-lg);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--solid-fg);
+  background: var(--solid);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: opacity 120ms;
+  white-space: nowrap;
+}
+
+.btn-solid:hover { opacity: 0.9; }
+.btn-solid:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.btn-accent {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: var(--radius-lg);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-fg);
+  background: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: opacity 120ms;
+  white-space: nowrap;
+}
+.btn-accent:hover { opacity: 0.9; }
+
+.btn-ghost {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 120ms, color 120ms;
+}
+.btn-ghost:hover { background: var(--hover); color: var(--foreground); }
+
+.btn-danger-ghost {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--danger);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 120ms;
+}
+.btn-danger-ghost:hover { background: var(--danger-bg); }
+
+.archived-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-radius: var(--radius-lg);
+  color: var(--dim);
+  font-size: 11.5px;
+  transition: background 120ms, color 120ms;
+}
+
+.archived-toggle:hover { background: var(--hover); color: var(--muted); }
+
+.archived-row {
+  padding: 6px 10px 6px 22px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.archived-row:hover { background: var(--hover); }
+
+/* ---------- View 2: Entry + New Discussion Split ---------- */
+.entry-new-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.entry-col {
+  width: 460px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.new-disc-panel {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 20px 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  background: var(--background);
+}
+
+.nd-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nd-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+}
+
+.nd-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.field-label span.hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.model-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.model-card {
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: var(--radius-xl);
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background 120ms, border-color 120ms;
+}
+
+.model-card:hover { background: var(--hover); border-color: var(--border); }
+.model-card.selected {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+.model-card-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.model-card-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.folder-list {
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.folder-check-row {
+  padding: 9px 10px;
+  border-radius: var(--radius-lg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 120ms, border-color 120ms;
+}
+
+.folder-check-row:hover { background: var(--hover); }
+.folder-check-row.checked {
+  background: var(--tonal-pod-well);
+  border-color: var(--border-subtle);
+}
+
+.folder-check-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.custom-check {
+  width: 16px;
+  height: 16px;
+  border-radius: 4.5px;
+  border: 1.5px solid var(--border);
+  background: var(--background);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--accent-fg);
+  transition: all 120ms;
+}
+
+.custom-check.checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.folder-alias {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.folder-path {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.nd-textarea {
+  width: 100%;
+  min-height: 108px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--foreground);
+  resize: vertical;
+  outline: none;
+  transition: border-color 140ms;
+}
+
+.nd-textarea:focus { border-color: var(--accent); }
+
+.prompt-samples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sample-pill {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--tonal-pill-muted);
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  transition: background 120ms, color 120ms;
+}
+.sample-pill:hover { background: var(--hover); color: var(--foreground); }
+
+.nd-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* ---------- View 3: Multi-Turn Read-Only Discussion ---------- */
+.disc-header {
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--background);
+}
+
+.disc-header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.disc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.disc-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disc-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.disc-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.disc-body-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.disc-messages {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.msg-turn-user {
+  align-self: flex-end;
+  max-width: 82%;
+  background: var(--user-bubble);
+  padding: 10px 13px;
+  border-radius: var(--radius-card);
+  font-size: 13px;
+  line-height: 19.5px;
+  color: var(--foreground);
+}
+
+.msg-turn-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.agent-turn-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tool-trace {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: var(--radius-lg);
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--muted);
+  align-self: flex-start;
+}
+
+.agent-prose {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-prose ul {
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-prose li {
+  color: var(--foreground);
+}
+
+.agent-prose strong { font-weight: 600; }
+
+/* Code Citation Chip Row */
+.cite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.cite-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background 120ms, border-color 120ms;
+}
+
+.cite-row:hover { background: var(--hover); border-color: var(--border); }
+.cite-row.active {
+  background: var(--tonal-chip-open);
+  border-color: var(--tonal-chip-open-border);
+}
+
+.cite-path {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--foreground);
+}
+
+.cite-path .alias {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--tonal-chip-open);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  flex-shrink: 0;
+}
+
+.cite-path .rel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cite-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Inline Source Preview Drawer */
+.code-drawer {
+  width: 372px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.code-drawer.hidden { display: none; }
+
+.code-drawer-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.code-drawer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.code-drawer-file {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-stale-banner {
+  padding: 8px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--status-blocked-bg);
+  border: 1px solid var(--status-blocked-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--status-blocked-fg);
+}
+
+.code-fresh-banner {
+  padding: 7px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--status-working-bg);
+  border: 1px solid var(--status-working-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--status-working-fg);
+}
+
+.code-lines {
+  flex: 1;
+  overflow: auto;
+  background: var(--code-bg);
+  padding: 10px 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 17.5px;
+}
+
+.code-line {
+  display: flex;
+  padding: 0 10px 0 0;
+  white-space: pre;
+}
+
+.code-line.hl { background: var(--code-hl); }
+
+.code-ln {
+  width: 34px;
+  flex-shrink: 0;
+  text-align: right;
+  padding-right: 9px;
+  color: var(--dim);
+  user-select: none;
+}
+
+.code-drawer-foot {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+  color: var(--dim);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.brief-callout {
+  padding: 10px 12px;
+  border-radius: var(--radius-xl);
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* ---------- View 4: Brief Editor + 4 Controlled Exits ---------- */
+.brief-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.brief-editor {
+  flex: 1.08;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 22px 24px;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.brief-exits {
+  flex: 0.92;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 20px 24px;
+  background: var(--tonal-well);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.brief-input-title {
+  width: 100%;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  padding: 5px 7px;
+  margin: -5px -7px 0;
+  color: var(--foreground);
+  outline: none;
+}
+
+.brief-input-title:hover { border-color: var(--border-subtle); }
+.brief-input-title:focus { border-color: var(--accent); background: var(--surface); }
+
+.brief-goal-input {
+  width: 100%;
+  font-size: 12.5px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  padding: 4px 7px;
+  margin: -2px -7px 0;
+  outline: none;
+}
+.brief-goal-input:hover { border-color: var(--border-subtle); }
+.brief-goal-input:focus { border-color: var(--accent); background: var(--surface); color: var(--foreground); }
+
+.brief-sec {
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.brief-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.brief-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 6px 7px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background 120ms;
+}
+
+.brief-check-item:hover { background: var(--hover); }
+.brief-check-item.unchecked { opacity: 0.48; }
+
+.brief-check-text {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--foreground);
+  flex: 1;
+}
+
+/* 4 Exit Selector Grid */
+.exit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.exit-card {
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: var(--radius-xl);
+  background: var(--background);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background 120ms, border-color 120ms;
+}
+
+.exit-card:hover { background: var(--surface); border-color: var(--border); }
+.exit-card.active {
+  background: var(--surface);
+  border-color: var(--accent);
+}
+.exit-card.active.danger-mode {
+  border-color: var(--danger);
+}
+
+.exit-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.exit-card-desc {
+  font-size: 11px;
+  line-height: 15.5px;
+  color: var(--muted);
+}
+
+.exit-preview-box {
+  background: var(--background);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.seg-row {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-lg);
+  background: var(--tonal-well);
+  border: 1px solid var(--border-subtle);
+  gap: 3px;
+}
+
+.seg-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: all 120ms;
+}
+
+.seg-btn.active {
+  background: var(--raised);
+  color: var(--foreground);
+  box-shadow: var(--shadow-control);
+}
+
+.kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: var(--radius-lg);
+  background: var(--tonal-pod);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+
+.kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kv-k { color: var(--muted); flex-shrink: 0; }
+.kv-v { color: var(--foreground); font-weight: 500; text-align: right; }
+
+.receipt-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--status-working-bg);
+  border: 1px solid var(--status-working-border);
+  font-size: 11.5px;
+  color: var(--status-working-fg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ---------- View 5: Mobile iPhone 390×844 Triple Showcase ---------- */
+.mobile-stage {
+  width: 100%;
+  max-width: 1320px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mobile-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 390px);
+  justify-content: center;
+  gap: 28px;
+}
+
+.phone-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+}
+
+.phone-label {
+  width: 390px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+
+.phone-label-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.phone-label-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.iphone-frame {
+  width: 390px;
+  height: 844px;
+  border-radius: 44px;
+  background: var(--canvas);
+  box-shadow: var(--shadow-phone);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  border: 6px solid var(--chrome);
+}
+
+.ios-statusbar {
+  height: 48px;
+  flex-shrink: 0;
+  padding: 12px 24px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+  position: relative;
+}
+
+.dynamic-island {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  width: 104px;
+  height: 28px;
+  border-radius: 9999px;
+  background: #0a0a0c;
+}
+
+.ios-nav {
+  padding: 6px 16px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--canvas);
+}
+
+.ios-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ios-card {
+  background: var(--background);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-2xl);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ios-composer {
+  padding: 8px 12px 22px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--background);
+}
+
+.ios-composer-inner {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 8px 10px 8px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ios-home-bar {
+  position: absolute;
+  bottom: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 128px;
+  height: 4.5px;
+  border-radius: 999px;
+  background: var(--foreground);
+  opacity: 0.25;
+  z-index: 20;
+}
+
+.ios-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  z-index: 15;
+}
+
+.ios-sheet {
+  background: var(--background);
+  border-top-left-radius: 24px;
+  border-top-right-radius: 24px;
+  padding: 10px 16px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.22);
+}
+
+.sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--border);
+  align-self: center;
+  margin-bottom: 2px;
+}
+
+.sheet-action {
+  width: 100%;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background 120ms, border-color 120ms;
+}
+
+.sheet-action:hover { background: var(--raised); }
+.sheet-action.selected { border-color: var(--accent); background: var(--tonal-chip-open); }
+
+/* Toast feedback */
+.toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%) translateY(16px);
+  background: var(--solid);
+  color: var(--solid-fg);
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-float);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-craft), transform 180ms var(--ease-craft);
+  z-index: 100;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* Custom slim scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 99px; }
+
+/* View visibility */
+.view-pane { display: none; width: 100%; justify-content: center; }
+.view-pane.active { display: flex; }
+
+@media (max-width: 1260px) {
+  .mobile-grid {
+    grid-template-columns: repeat(auto-fit, 390px);
+  }
+}
+</style>
+</head>
+<body>
+
+<!-- ==================== Top Prototype Control Bar ==================== -->
+<header class="proto-bar">
+  <div class="proto-brand">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 10.5v3.75a4.25 4.25 0 0 0 8.5 0V10.5"/>
+      <path d="M12 10.5v3.75a4.25 4.25 0 0 0 8.5 0V10.5"/>
+      <circle cx="7.75" cy="5.4" r="1.7" fill="currentColor" stroke="none"/>
+      <circle cx="16.25" cy="5.4" r="1.7" fill="currentColor" stroke="none"/>
+    </svg>
+    <span>dudu · 仓库功能讨论 → 再立项</span>
+    <span class="tag">方案 A · 项目内独立讨论</span>
+  </div>
+
+  <nav class="proto-nav" id="protoNav">
+    <button data-view="entry-new" class="active">1–2 · 讨论入口与新建</button>
+    <button data-view="discuss">3 · 多轮只读讨论</button>
+    <button data-view="brief">4 · 整理结论与 4 出口</button>
+    <button data-view="mobile">5 · 移动端 iPhone</button>
+  </nav>
+
+  <div class="proto-controls">
+    <div class="theme-switch" role="group" aria-label="主题切换">
+      <button data-theme-btn="graphite" class="active">Graphite 深色</button>
+      <button data-theme-btn="paper">Paper 浅色</button>
+    </div>
+  </div>
+</header>
+
+<main class="stage-wrap">
+  <!-- Shot Mode Editorial Header (only shown when ?mode=shot) -->
+  <div class="shot-caption" id="shotCaption">
+    <div class="shot-caption-left">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
+        <path d="M3.5 10.5v3.75a4.25 4.25 0 0 0 8.5 0V10.5"/>
+        <path d="M12 10.5v3.75a4.25 4.25 0 0 0 8.5 0V10.5"/>
+        <circle cx="7.75" cy="5.4" r="1.7" fill="currentColor" stroke="none"/>
+        <circle cx="16.25" cy="5.4" r="1.7" fill="currentColor" stroke="none"/>
+      </svg>
+      <div class="shot-caption-text">
+        <h1 id="shotTitle">dudu · 方案 A 项目内独立「讨论」交互原型</h1>
+        <span class="sub" id="shotSub"></span>
+      </div>
+    </div>
+    <div class="shot-caption-pills" id="shotPills"></div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- VIEW 1-2: Project Discussions Entry & List + New Discussion Panel  -->
+  <!-- ================================================================== -->
+  <section class="view-pane active" id="view-entry-new">
+    <div class="app-window">
+      <div class="app-body">
+        <!-- Left Sidebar -->
+        <aside class="sidebar">
+          <div class="traffic-lights"><span class="tl-dot"></span><span class="tl-dot"></span><span class="tl-dot"></span></div>
+          <div class="sb-item">
+            <span class="sb-item-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              <span class="sb-item-name">Projects</span>
+            </span>
+            <span class="sb-count tnum">5</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+              <span class="sb-item-name">无工作区</span>
+            </span>
+            <span class="sb-count tnum">2</span>
+          </div>
+
+          <div class="sb-section"><span>PM</span><span class="tnum">5</span></div>
+          <div class="sb-item active">
+            <span class="sb-item-left"><span class="dot working"></span><span class="sb-item-name">dudu</span></span>
+            <span class="sb-count tnum">刚刚</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot idle"></span><span class="sb-item-name">project-b</span></span>
+            <span class="sb-count">remote-a</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot idle"></span><span class="sb-item-name">project-c</span></span>
+            <span class="sb-count tnum">1h</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot idle"></span><span class="sb-item-name">project-e</span></span>
+            <span class="sb-count tnum">4h</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot blocked"></span><span class="sb-item-name">project-d</span></span>
+            <span class="sb-count" style="color:var(--blocked);">等你</span>
+          </div>
+
+          <div class="sb-footer">
+            <span>Spaces &amp; Agents</span>
+            <span class="tnum">5 · 1:1</span>
+          </div>
+        </aside>
+
+        <!-- Project Workspace -->
+        <div class="project-main">
+          <!-- Plan B Header: Zero capsule boxes, single search icon -->
+          <div class="planb-topbar">
+            <div class="topbar-left">
+              <span class="project-title">dudu</span>
+              <span class="folder-inline-list">
+                <span>dudu</span><span class="folder-sep">·</span>
+                <span>dudu-app</span><span class="folder-sep">·</span>
+                <span>pmlib</span>
+              </span>
+              <span class="machine-tag">local · 本机</span>
+            </div>
+            <div class="topbar-actions">
+              <button class="icon-btn" title="看板（当前 3 项任务，不含讨论）" onclick="showToast('看板当前仅计 3 项正式任务，讨论 d-42 / d-39 不占 Board 任务数')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="11" rx="1"/><rect x="17" y="4" width="4" height="14" rx="1"/></svg>
+                <span class="tnum">3</span>
+              </button>
+              <button class="icon-btn" title="全局检索 (⌘K)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              </button>
+              <button class="icon-btn" title="仅阻塞任务提醒">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              </button>
+              <button class="icon-btn active" title="右侧项目面板">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="entry-new-split">
+            <!-- Left Column: Threads Panel with Discussions Group -->
+            <div class="entry-col">
+              <div class="planb-tabs">
+                <div class="tab-strip">
+                  <button class="tab-btn active">Threads</button>
+                  <button class="tab-btn" onclick="switchView('brief');selectExit('library');">Library</button>
+                  <button class="tab-btn">Memory</button>
+                  <span class="tab-divider"></span>
+                  <button class="tab-btn" onclick="switchView('discuss')">
+                    <span class="dot readonly"></span>
+                    <span>d-42</span>
+                  </button>
+                </div>
+                <span class="chip soft tnum" title="讨论不占用看板计数">Board 3</span>
+              </div>
+
+              <div class="threads-scroll">
+                <!-- Working -->
+                <div class="group-block">
+                  <div class="group-head">
+                    <span class="group-label">Working <span class="group-count tnum">2</span></span>
+                  </div>
+                  <div class="group-pod">
+                    <div class="row-item">
+                      <div class="row-top">
+                        <div class="row-title-wrap">
+                          <span class="dot working"></span>
+                          <span class="row-num">#490</span>
+                          <span class="row-title">dudu-app 桌面端统一右键菜单体系</span>
+                        </div>
+                        <span class="row-meta"><span class="chip">Wren · 编码 · Neon</span></span>
+                      </div>
+                    </div>
+                    <div class="row-item">
+                      <div class="row-top">
+                        <div class="row-title-wrap">
+                          <span class="dot working"></span>
+                          <span class="row-num">#496</span>
+                          <span class="row-title">同步 dudu main（9fd092e）至 pmlib 镜像仓</span>
+                        </div>
+                        <span class="row-meta"><span class="chip">Leo · 同步 · Codex</span></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Not started -->
+                <div class="group-block">
+                  <div class="group-head">
+                    <span class="group-label">Not started <span class="group-count tnum">1</span></span>
+                  </div>
+                  <div class="group-pod">
+                    <div class="row-item">
+                      <div class="row-top">
+                        <div class="row-title-wrap">
+                          <span class="dot idle"></span>
+                          <span class="row-num">#498</span>
+                          <span class="row-title">修复主对话与线程同时打开时划词引用串框</span>
+                        </div>
+                        <span class="row-meta"><span class="chip soft">proposed</span></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Discussions Group (THE CORE ENTRY) -->
+                <div class="group-block">
+                  <div class="group-head">
+                    <span class="group-label">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--status-readonly-fg)" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                      <span style="color:var(--foreground);font-weight:600;">讨论 · Discussions</span>
+                      <span class="group-count tnum" id="activeDiscCount">2</span>
+                      <span class="chip soft" style="font-size:10px;padding:1px 6px;">不占 Board</span>
+                    </span>
+                    <button class="btn-quiet" style="height:23px;padding:0 8px;font-size:11px;" onclick="focusNewDiscussion()">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+                      <span>新讨论</span>
+                    </button>
+                  </div>
+
+                  <div class="group-pod" id="discussionsPod">
+                    <div class="row-item selected" onclick="switchView('discuss')">
+                      <div class="row-top">
+                        <div class="row-title-wrap">
+                          <span class="dot readonly"></span>
+                          <span class="row-num">d-42</span>
+                          <span class="row-title">移动端哪些问题需要回复</span>
+                        </div>
+                        <span class="row-meta"><span class="chip soft tnum">10 轮 · 2m</span></span>
+                      </div>
+                      <div class="row-sub">
+                        <span class="chip readonly">只读 · dudu, dudu-app</span>
+                        <span class="chip">GPT-6.2-Astra · high</span>
+                        <span class="chip soft">简报 v2</span>
+                      </div>
+                    </div>
+
+                    <div class="row-item" onclick="showToast('d-39 正在只读检索 pmlib 与 dudu，点击 d-42 可查看完整交互样例')">
+                      <div class="row-top">
+                        <div class="row-title-wrap">
+                          <span class="dot working"></span>
+                          <span class="row-num">d-39</span>
+                          <span class="row-title">跨机远端状态缓存写入边界核查</span>
+                        </div>
+                        <span class="row-meta"><span class="chip working">读代码中</span></span>
+                      </div>
+                      <div class="row-sub">
+                        <span class="chip readonly">只读 · dudu, pmlib</span>
+                        <span class="chip">Claude Opus 5.5</span>
+                      </div>
+                    </div>
+
+                    <!-- Collapsible Archived Discussions -->
+                    <button class="archived-toggle" id="archivedToggleBtn" onclick="toggleArchivedList()">
+                      <span style="display:inline-flex;align-items:center;gap:6px;">
+                        <svg id="archivedChevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 150ms;"><path d="M9 18l6-6-6-6"/></svg>
+                        <span>已归档讨论 <span class="tnum" id="archivedCount">3</span>（空闲 7 天自动归档 · 可随时恢复）</span>
+                      </span>
+                    </button>
+
+                    <div id="archivedList" style="display:none;flex-direction:column;gap:2px;padding-bottom:2px;">
+                      <div class="archived-row">
+                        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                          <span class="mono" style="color:var(--dim);margin-right:6px;">d-35</span>Board Token 统计口径与去重核对
+                        </span>
+                        <button class="btn-ghost" style="height:22px;font-size:11px;" onclick="restoreArchived('d-35', this)">恢复</button>
+                      </div>
+                      <div class="archived-row">
+                        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                          <span class="mono" style="color:var(--dim);margin-right:6px;">d-31</span>QuickSession 12h 休眠回收策略
+                        </span>
+                        <span class="chip soft" style="font-size:10px;">已存 Library</span>
+                      </div>
+                      <div class="archived-row">
+                        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                          <span class="mono" style="color:var(--dim);margin-right:6px;">d-28</span>零目录项目派工工作树回退逻辑
+                        </span>
+                        <span class="chip soft" style="font-size:10px;">已立项 #472</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Finished -->
+                <div class="group-block">
+                  <div class="group-head">
+                    <span class="group-label">Finished <span class="group-count tnum">14</span></span>
+                  </div>
+                  <div class="group-pod">
+                    <div class="row-item">
+                      <div class="row-top">
+                        <div class="row-title-wrap">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--done)" stroke-width="2.2"><path d="M20 6L9 17l-5-5"/></svg>
+                          <span class="row-num">#495</span>
+                          <span class="row-title">同步安装 dudu main（#492 + #494）</span>
+                        </div>
+                        <span class="mono" style="font-size:11px;color:var(--dim);">9fd092e</span>
+                      </div>
+                    </div>
+                    <div class="row-item">
+                      <div class="row-top">
+                        <div class="row-title-wrap">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--done)" stroke-width="2.2"><path d="M20 6L9 17l-5-5"/></svg>
+                          <span class="row-num">#488</span>
+                          <span class="row-title">重编重启 dudu-daemon 并装机 iOS</span>
+                        </div>
+                        <span class="mono" style="font-size:11px;color:var(--dim);">aacdf56</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Step 2 New Discussion Panel -->
+            <div class="new-disc-panel" id="newDiscPanel">
+              <div class="nd-head">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <h2 class="nd-title">新讨论</h2>
+                    <span class="chip readonly">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                      只读隔离
+                    </span>
+                  </div>
+                  <p class="nd-sub">归属项目 <strong style="color:var(--foreground);">dudu</strong>（local）· 直连独立 Agent，不创建任务、分支或工作树</p>
+                </div>
+                <span class="chip soft">提交首问后创建</span>
+              </div>
+
+              <!-- Model Selector -->
+              <div class="field-group">
+                <div class="field-label">
+                  <span>选择模型与引擎</span>
+                  <span class="hint">仅列出已验证只读隔离能力的运行组合</span>
+                </div>
+                <div class="model-grid" id="modelGrid">
+                  <button class="model-card selected" data-model="GPT-6.2-Astra high" onclick="selectModel(this)">
+                    <div class="model-card-name">
+                      <span>GPT-6.2-Astra</span>
+                      <span class="chip accent" style="font-size:10px;padding:1px 5px;">high</span>
+                    </div>
+                    <div class="model-card-meta">codex · 只读沙箱已验证</div>
+                  </button>
+                  <button class="model-card" data-model="Claude Opus 5.5" onclick="selectModel(this)">
+                    <div class="model-card-name">
+                      <span>Claude Opus 5.5</span>
+                      <span class="chip soft" style="font-size:10px;padding:1px 5px;">std</span>
+                    </div>
+                    <div class="model-card-meta">claude · 无 shell 受限读</div>
+                  </button>
+                  <button class="model-card" data-model="Gemini 4 Neon high" onclick="selectModel(this)">
+                    <div class="model-card-name">
+                      <span>Gemini 4 Neon</span>
+                      <span class="chip soft" style="font-size:10px;padding:1px 5px;">high</span>
+                    </div>
+                    <div class="model-card-meta">agy · 长上下文跨仓检索</div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Equal Project Folders (0..N Read-Only) -->
+              <div class="field-group">
+                <div class="field-label">
+                  <span>授权只读目录（0..N 平等目录）</span>
+                  <span class="hint" id="folderSelectionHint">已选 2 个目录 · 绝不隐含读取未选目录</span>
+                </div>
+                <div class="folder-list" id="folderChecklist">
+                  <div class="folder-check-row checked" data-folder="dudu" onclick="toggleFolder(this)">
+                    <div class="folder-check-left">
+                      <span class="custom-check checked">
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>
+                      </span>
+                      <div>
+                        <div class="folder-alias">dudu</div>
+                        <div class="folder-path mono">&lt;workspace&gt;/dudu · main @ 9fd092e</div>
+                      </div>
+                    </div>
+                    <span class="chip readonly">只读</span>
+                  </div>
+
+                  <div class="folder-check-row checked" data-folder="dudu-app" onclick="toggleFolder(this)">
+                    <div class="folder-check-left">
+                      <span class="custom-check checked">
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>
+                      </span>
+                      <div>
+                        <div class="folder-alias">dudu-app</div>
+                        <div class="folder-path mono">&lt;workspace&gt;/dudu-app · main @ 08ae75a</div>
+                      </div>
+                    </div>
+                    <span class="chip readonly">只读</span>
+                  </div>
+
+                  <div class="folder-check-row" data-folder="pmlib" onclick="toggleFolder(this)">
+                    <div class="folder-check-left">
+                      <span class="custom-check">
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" style="opacity:0;"><path d="M20 6L9 17l-5-5"/></svg>
+                      </span>
+                      <div>
+                        <div class="folder-alias">pmlib</div>
+                        <div class="folder-path mono">&lt;workspace&gt;/pmlib · main @ 7ae5fe4</div>
+                      </div>
+                    </div>
+                    <span class="chip soft">未勾选</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- First Question -->
+              <div class="field-group">
+                <div class="field-label">
+                  <span>直接写下你的第一问</span>
+                  <span class="hint">无需任务名、分支或占用 PM 上下文</span>
+                </div>
+                <textarea class="nd-textarea" id="firstQuestionInput">移动端能不能做一个「只看待回复问题」的聚合列表？帮我对照 dudu 状态生产端和 dudu-app 移动端消费端，看看哪些状态可以可靠识别，切换主机时有没有边界坑。</textarea>
+                <div class="prompt-samples">
+                  <button class="sample-pill" onclick="fillSample(this.textContent)">现在 pm.py state 怎么判定 blocked 任务是否已被回答？</button>
+                  <button class="sample-pill" onclick="fillSample(this.textContent)">零目录纯文字讨论：对比两种移动端筛选入口的信息架构</button>
+                </div>
+              </div>
+
+              <!-- Footer -->
+              <div class="nd-footer">
+                <div style="font-size:11.5px;color:var(--muted);">
+                  取消空草稿零台账副作用 · 读操作仅通过受信服务返回当前工作目录片段
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="btn-ghost" onclick="clearNewForm()">清空</button>
+                  <button class="btn-solid" onclick="startDiscussionFromForm()">
+                    <span>开始只读讨论</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <!-- VIEW 3: Multi-Turn Read-Only Code Discussion (inside Project Shell)-->
+  <!-- ================================================================== -->
+  <section class="view-pane" id="view-discuss">
+    <div class="app-window">
+      <div class="app-body">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+          <div class="traffic-lights"><span class="tl-dot"></span><span class="tl-dot"></span><span class="tl-dot"></span></div>
+          <div class="sb-item">
+            <span class="sb-item-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              <span class="sb-item-name">Projects</span>
+            </span>
+            <span class="sb-count tnum">5</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+              <span class="sb-item-name">无工作区</span>
+            </span>
+            <span class="sb-count tnum">2</span>
+          </div>
+
+          <div class="sb-section"><span>PM</span><span class="tnum">5</span></div>
+          <div class="sb-item active">
+            <span class="sb-item-left"><span class="dot working"></span><span class="sb-item-name">dudu</span></span>
+            <span class="sb-count tnum">刚刚</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot idle"></span><span class="sb-item-name">project-b</span></span>
+            <span class="sb-count">remote-a</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot idle"></span><span class="sb-item-name">project-c</span></span>
+            <span class="sb-count tnum">1h</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot idle"></span><span class="sb-item-name">project-e</span></span>
+            <span class="sb-count tnum">4h</span>
+          </div>
+          <div class="sb-item">
+            <span class="sb-item-left"><span class="dot blocked"></span><span class="sb-item-name">project-d</span></span>
+            <span class="sb-count" style="color:var(--blocked);">等你</span>
+          </div>
+
+          <div class="sb-footer">
+            <span>Spaces &amp; Agents</span>
+            <span class="tnum">5 · 1:1</span>
+          </div>
+        </aside>
+
+        <div class="project-main">
+          <!-- Plan B Header -->
+          <div class="planb-topbar">
+            <div class="topbar-left">
+              <span class="project-title">dudu</span>
+              <span class="folder-inline-list">
+                <span>dudu</span><span class="folder-sep">·</span>
+                <span>dudu-app</span><span class="folder-sep">·</span>
+                <span>pmlib</span>
+              </span>
+              <span class="machine-tag">local</span>
+            </div>
+            <div class="topbar-actions">
+              <button class="icon-btn" title="看板（3 项任务，讨论不计入）">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="11" rx="1"/><rect x="17" y="4" width="4" height="14" rx="1"/></svg>
+                <span class="tnum">3</span>
+              </button>
+              <button class="icon-btn" title="全局检索 (⌘K)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              </button>
+              <button class="icon-btn" title="提醒">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              </button>
+              <button class="icon-btn active" title="面板">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="project-split">
+            <!-- Left: Project PM Main Conversation (Explicitly untouched by discussion!) -->
+            <div class="pm-pane compact">
+              <div class="pane-subhead">
+                <span class="pane-subhead-title">
+                  <span class="dot working"></span>
+                  <span>PM 主对话</span>
+                  <span class="chip soft" style="font-size:10.5px;">Opus 5.5</span>
+                </span>
+                <span style="font-size:11px;color:var(--dim);">上下文隔离</span>
+              </div>
+
+              <div class="pm-stream">
+                <div>
+                  <div class="pm-msg-meta"><span>PM</span><span>·</span><span class="tnum">21:45</span></div>
+                  <div class="pm-msg-body">
+                    local、remote-b 和 <code>remote-a</code> 机都已同步到 <code>9fd092e</code>（<code>#492</code> Task 归档 + <code>#494</code> 子目录项目归档父目录修复），三端校验一致。<code>#490</code> 桌面端右键菜单与 <code>#496</code> pmlib 同步正在推进。
+                  </div>
+                </div>
+
+                <div class="pm-user-bubble">
+                  好的。移动端待回复列表的需求我先开个只读讨论摸清代码，确认边界后再决定要不要立项。
+                </div>
+
+                <div>
+                  <div class="pm-msg-meta"><span>PM</span><span>·</span><span class="tnum">21:46</span></div>
+                  <div class="pm-msg-body">
+                    明白，讨论里的读代码和来回方案不会进 PM 上下文；你整理完简报后再选择发摘要给我或直接登记候选卡就行。
+                  </div>
+                </div>
+
+                <div class="pm-quiet-note">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--status-readonly-fg)" stroke-width="1.8" style="flex-shrink:0;margin-top:2px;"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+                  <span>右侧正在进行的讨论 <strong style="color:var(--foreground);">d-42</strong>（10 轮）未产生任何 PM 消息、任务卡或工作树。</span>
+                </div>
+              </div>
+
+              <!-- PM Main Composer -->
+              <div class="composer-wrap">
+                <div class="composer-box">
+                  <textarea rows="2" placeholder="发给 dudu PM…（@ 引用线程、Library 或文件）"></textarea>
+                  <div class="composer-foot">
+                    <span class="composer-hint"><span>路由目标：Project PM</span></span>
+                    <button class="send-circle" title="发给 PM" onclick="showToast('左侧输入框固定发给 Project PM，与右侧讨论会话严格分离')">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Open Discussion d-42 -->
+            <div class="right-pane">
+              <div class="planb-tabs">
+                <div class="tab-strip">
+                  <button class="tab-btn" onclick="switchView('entry-new')">Threads <span class="tnum" style="color:var(--dim);font-size:11px;">3</span></button>
+                  <button class="tab-btn" onclick="switchView('brief');selectExit('library');">Library</button>
+                  <button class="tab-btn">Memory</button>
+                  <span class="tab-divider"></span>
+                  <button class="tab-btn active">
+                    <span class="dot readonly"></span>
+                    <span>d-42 移动端哪些问题需要回复</span>
+                    <span class="tab-x" onclick="event.stopPropagation();switchView('entry-new')" title="返回列表（不结束讨论）">×</span>
+                  </button>
+                </div>
+                <button class="btn-ghost" style="height:24px;font-size:11px;" onclick="switchView('entry-new')">+ 新讨论</button>
+              </div>
+
+              <!-- Discussion Context Header -->
+              <div class="disc-header">
+                <div class="disc-header-left">
+                  <div class="disc-title-row">
+                    <span class="chip readonly">讨论</span>
+                    <span class="disc-title" id="activeDiscTitle">移动端哪些问题需要回复</span>
+                  </div>
+                  <div class="disc-meta-row">
+                    <span class="chip readonly" id="activeDiscScopeChip">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                      只读范围：dudu · dudu-app
+                    </span>
+                    <span class="chip" id="activeDiscModelChip">GPT-6.2-Astra · high</span>
+                    <span class="chip soft tnum">scope_rev 1 · 18.4k tokens</span>
+                  </div>
+                </div>
+                <div class="disc-header-actions">
+                  <button class="btn-solid" style="height:28px;padding:0 11px;font-size:11.5px;" onclick="switchView('brief')">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                    <span>整理结论</span>
+                  </button>
+                  <button class="btn-quiet" style="height:28px;" onclick="switchView('brief');selectExit('archive');">归档</button>
+                </div>
+              </div>
+
+              <!-- Messages + Clickable Source Code Drawer -->
+              <div class="disc-body-wrap">
+                <div class="disc-messages" id="discMessages">
+                  <div class="msg-turn-user">
+                    移动端能不能做一个「只看待回复问题」的聚合列表？帮我对照 dudu 状态生产端和 dudu-app 移动端消费端，看看哪些状态可以可靠识别，切换主机时有没有边界坑。
+                  </div>
+
+                  <div class="msg-turn-agent">
+                    <div class="agent-turn-head">
+                      <span class="dot readonly"></span>
+                      <strong style="color:var(--foreground);font-weight:600;">讨论 Agent</strong>
+                      <span>GPT-6.2-Astra high</span>
+                      <span>·</span>
+                      <span class="tnum">21:47</span>
+                    </div>
+
+                    <div class="tool-trace">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="var(--status-readonly-fg)" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+                      <span>只读读取 3 个片段（<span class="mono">dudu</span>, <span class="mono">dudu-app</span> · 无写工具/无 shell）</span>
+                    </div>
+
+                    <div class="agent-prose">
+                      <p>可以可靠识别，而且服务端和移动端目前都已经有现成的去重口径，只需收口 3 个边界：</p>
+                      <ul>
+                        <li><strong>服务端已算好「是否已回答」</strong>：<code>pmlib/views/state.py</code> 会按每个项目的 <code>conversation.jsonl</code> 跑 <code>answered_tasks()</code>，已答复的阻塞任务会带 <code>answered: True</code>，不会再计入等待数。</li>
+                        <li><strong>移动端已聚合两类来源</strong>：<code>MobileHomeView.tsx</code> 的 <code>triageItems</code> 同时合并了项目 <code>blocked</code> 任务与 <code>activeQuickRows</code>（无工作区会话），但项目筛选视图还未单独提供「仅看待回复」过滤。</li>
+                        <li><strong>切机/离线重置竞态</strong>：<code>AppContext.tsx</code> 在 <code>syncHostEpochIfChanged()</code> 切换主机时会立即清空 <code>localState</code> 和 <code>remoteStates</code>；如果列表只看 <code>items.length === 0</code>，切机瞬间会误显示成「暂无待回复」而不是「同步中 / 主机离线」。</li>
+                      </ul>
+                    </div>
+
+                    <!-- Interactive Source Citations -->
+                    <div class="cite-list">
+                      <div class="cite-row" data-cite="state" onclick="openCite('state')">
+                        <div class="cite-path">
+                          <span class="alias">dudu</span>
+                          <span class="rel">mods/pm-dash/skill/scripts/pmlib/views/state.py:293-305</span>
+                        </div>
+                        <div class="cite-right">
+                          <span class="chip soft">已核对</span>
+                        </div>
+                      </div>
+
+                      <div class="cite-row" data-cite="mobilehome" onclick="openCite('mobilehome')">
+                        <div class="cite-path">
+                          <span class="alias">dudu-app</span>
+                          <span class="rel">src/components/mobile/MobileHomeView.tsx:280-342</span>
+                        </div>
+                        <div class="cite-right">
+                          <span class="chip soft">已核对</span>
+                        </div>
+                      </div>
+
+                      <div class="cite-row active" data-cite="appcontext" onclick="openCite('appcontext')">
+                        <div class="cite-path">
+                          <span class="alias">dudu-app</span>
+                          <span class="rel">src/state/AppContext.tsx:650</span>
+                        </div>
+                        <div class="cite-right" id="appcontextBadgeWrap">
+                          <span class="chip amber">文件已变化</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="msg-turn-user">
+                    很有帮助！这次先只产出交互设计，不改状态生产逻辑。无工作区会话要不要包含进列表先记为未决问题，帮我整理一份简报草稿？
+                  </div>
+
+                  <div class="msg-turn-agent">
+                    <div class="agent-turn-head">
+                      <span class="dot readonly"></span>
+                      <strong style="color:var(--foreground);font-weight:600;">讨论 Agent</strong>
+                      <span>·</span>
+                      <span class="tnum">21:49</span>
+                    </div>
+                    <div class="agent-prose">
+                      <p>已为你准备好可编辑的简报草稿（<code>draft_rev: 2</code>），区分了观察依据、已确认决定、备选项和未决问题。<strong>尚未通知 PM 或创建任何任务</strong>，你可以审阅修改后再决定出口。</p>
+                    </div>
+                    <div class="brief-callout">
+                      <div style="display:flex;flex-direction:column;gap:2px;">
+                        <span style="font-size:12.5px;font-weight:600;color:var(--foreground);">简报草稿 v2 · 设计移动端待回复问题列表</span>
+                        <span style="font-size:11px;color:var(--muted);">3 条依据 · 2 项已确认决定 · 1 项未决问题 · 尚未对外交付</span>
+                      </div>
+                      <button class="btn-accent" style="height:28px;font-size:11.5px;" onclick="switchView('brief')">整理结论与出口 →</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Source Preview Drawer (Interactive) -->
+                <aside class="code-drawer" id="codeDrawer">
+                  <div class="code-drawer-head">
+                    <div class="code-drawer-top">
+                      <span class="code-drawer-file" id="drawerFileName">dudu-app / src/state/AppContext.tsx:650</span>
+                      <button class="icon-btn" style="height:22px;min-width:22px;" onclick="closeCite()" title="收起源码">×</button>
+                    </div>
+                    <div id="drawerStatusBanner"></div>
+                  </div>
+                  <div class="code-lines" id="drawerCodeLines"></div>
+                  <div class="code-drawer-foot">
+                    <span class="mono" id="drawerDigest">sha256:9c4e18f · dirty</span>
+                    <span id="drawerReadTime">工作目录只读</span>
+                  </div>
+                </aside>
+              </div>
+
+              <!-- Dedicated Discussion Composer (Visually distinct from PM composer) -->
+              <div class="composer-wrap">
+                <div class="composer-box">
+                  <textarea id="discReplyInput" rows="2" placeholder="继续追问本讨论（仅发给只读讨论 Agent · 不进 PM 主对话）…"></textarea>
+                  <div class="composer-foot">
+                    <span class="composer-hint">
+                      <span class="chip readonly" style="font-size:10.5px;padding:1px 6px;">仅本讨论 · 只读</span>
+                      <span id="discComposerModel">GPT-6.2-Astra high</span>
+                    </span>
+                    <button class="send-circle" title="发送追问" onclick="sendDiscMessage()">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <!-- VIEW 4: Brief Editor + 4 Controlled Outputs                        -->
+  <!-- ================================================================== -->
+  <section class="view-pane" id="view-brief">
+    <div class="app-window">
+      <div class="app-body">
+        <div class="project-main">
+          <!-- Top Bar -->
+          <div class="planb-topbar">
+            <div class="topbar-left">
+              <button class="btn-ghost" style="height:26px;padding:0 7px;" onclick="switchView('discuss')">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+                <span>返回讨论 d-42</span>
+              </button>
+              <span class="tab-divider"></span>
+              <span class="project-title">整理结论 · 冻结交接简报</span>
+              <span class="chip soft mono">draft_rev: 2</span>
+              <span class="chip readonly">来源：dudu / d-42</span>
+            </div>
+            <div class="topbar-actions">
+              <span class="meta-pill" id="briefCheckedSummary">已勾选 7 / 7 项 · 仅用户确认内容对外交付</span>
+            </div>
+          </div>
+
+          <div class="brief-layout">
+            <!-- Left: Interactive Editable Brief -->
+            <div class="brief-editor">
+              <div>
+                <input class="brief-input-title" id="briefTitleInput" value="设计移动端待回复问题列表" oninput="refreshExitPreview()" />
+                <input class="brief-goal-input" id="briefGoalInput" value="目标：从手机快速找到需要我回答的问题，不混入已答复或切机空态误报" oninput="refreshExitPreview()" />
+              </div>
+
+              <!-- Observations -->
+              <div class="brief-sec">
+                <div class="brief-sec-head">
+                  <span>观察依据 · Observations（可取消勾选以缩小交付范围）</span>
+                  <span class="mono" style="font-weight:400;color:var(--dim);">3 refs</span>
+                </div>
+                <div class="brief-check-item" data-group="obs" data-checked="1" onclick="toggleBriefItem(this)">
+                  <span class="custom-check checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  <div class="brief-check-text">
+                    服务端 <code>pmlib/views/state.py:293-305</code> 已通过 <code>answered_tasks()</code> 标注已答复的阻塞任务，可直接复用 <code>!tk.answered</code>。
+                  </div>
+                </div>
+                <div class="brief-check-item" data-group="obs" data-checked="1" onclick="toggleBriefItem(this)">
+                  <span class="custom-check checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  <div class="brief-check-text">
+                    移动端 <code>MobileHomeView.tsx:280-342</code> 的 <code>triageItems</code> 同时消费项目 <code>blocked</code> 任务与 <code>activeQuickRows</code>。
+                  </div>
+                </div>
+                <div class="brief-check-item" data-group="obs" data-checked="1" onclick="toggleBriefItem(this)">
+                  <span class="custom-check checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  <div class="brief-check-text">
+                    <code>AppContext.tsx:650</code> 在切机时会重置本地与远端状态，设计稿须明确区分「同步中 / 主机离线 / 真正无待回复」。
+                  </div>
+                </div>
+              </div>
+
+              <!-- Confirmed Decisions -->
+              <div class="brief-sec">
+                <div class="brief-sec-head">
+                  <span>已确认决定 · Confirmed Decisions</span>
+                  <span class="chip working" style="font-size:10px;padding:1px 6px;">仅含用户拍板项</span>
+                </div>
+                <div class="brief-check-item" data-group="dec" data-checked="1" onclick="toggleBriefItem(this)">
+                  <span class="custom-check checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  <div class="brief-check-text">本次立项只产出交互设计，不修改状态生产逻辑或后台 RPC 协议。</div>
+                </div>
+                <div class="brief-check-item" data-group="dec" data-checked="1" onclick="toggleBriefItem(this)">
+                  <span class="custom-check checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  <div class="brief-check-text">交付物须完整说明空列表、已回答、主机离线三种状态与操作回落。</div>
+                </div>
+              </div>
+
+              <!-- Open Questions & Alternatives -->
+              <div class="brief-sec">
+                <div class="brief-sec-head">
+                  <span>备选项与未决问题 · Alternatives &amp; Open Questions</span>
+                  <span class="chip amber" style="font-size:10px;padding:1px 6px;">待设计阶段确认</span>
+                </div>
+                <div class="brief-check-item" data-group="open" data-checked="1" onclick="toggleBriefItem(this)">
+                  <span class="custom-check checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  <div class="brief-check-text"><strong>备选入口：</strong>项目内筛选 vs 首页跨项目聚合（设计稿需给对比取舍）。</div>
+                </div>
+                <div class="brief-check-item" data-group="open" data-checked="1" onclick="toggleBriefItem(this)">
+                  <span class="custom-check checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  <div class="brief-check-text"><strong>未决问题：</strong>待回复列表是否默认包含「无工作区 QuickSession」的问题卡？</div>
+                </div>
+              </div>
+
+              <!-- Attached Code Refs -->
+              <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+                <span style="font-size:11px;color:var(--muted);">冻结引用：</span>
+                <span class="chip mono">dudu/state.py:293-305</span>
+                <span class="chip mono">dudu-app/MobileHomeView.tsx:280-342</span>
+                <span class="chip mono">dudu-app/AppContext.tsx:650</span>
+              </div>
+            </div>
+
+            <!-- Right: 4 Controlled Exits -->
+            <div class="brief-exits">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span style="font-size:12.5px;font-weight:600;color:var(--foreground);">选择交付出口（每次仅执行预览中列明的动作）</span>
+                <span class="chip soft mono">request_id: r-18</span>
+              </div>
+
+              <div class="exit-grid" id="exitGrid">
+                <button class="exit-card" data-exit="library" onclick="selectExit('library')">
+                  <div class="exit-card-top">
+                    <span>1 · 存入 Library</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                  </div>
+                  <div class="exit-card-desc">保存为项目自有文档，可先存再决定是否立项</div>
+                </button>
+
+                <button class="exit-card" data-exit="pm" onclick="selectExit('pm')">
+                  <div class="exit-card-top">
+                    <span>2 · 发摘要给 PM</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+                  </div>
+                  <div class="exit-card-desc">仅发 ≤600 字已审摘要，讨论原文不进 PM 上下文</div>
+                </button>
+
+                <button class="exit-card active" data-exit="task" onclick="selectExit('task')">
+                  <div class="exit-card-top">
+                    <span>3 · 立项</span>
+                    <span class="chip accent" style="font-size:10px;padding:1px 5px;" id="taskCardBadge">候选 Proposed</span>
+                  </div>
+                  <div class="exit-card-desc">默认登记候选卡，可切换立即派工给独立 worker</div>
+                </button>
+
+                <button class="exit-card" data-exit="archive" onclick="selectExit('archive')">
+                  <div class="exit-card-top">
+                    <span>4 · 归档 / 丢弃</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/></svg>
+                  </div>
+                  <div class="exit-card-desc">移出活跃列表（可恢复）或确认丢弃，不影响已交付物</div>
+                </button>
+              </div>
+
+              <!-- Dynamic Exit Preview Box -->
+              <div class="exit-preview-box" id="exitPreviewBox"></div>
+
+              <!-- Delivered History Receipts (if user submits any exit) -->
+              <div id="deliveredReceiptSlot"></div>
+
+              <!-- Quiet Protocol & Isolation Guarantee Strip -->
+              <div class="kv-list" style="margin-top:auto;">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:2px;">
+                  <span style="font-size:11px;font-weight:600;color:var(--muted);">CLI 契约与交接边界</span>
+                  <span class="chip soft mono" style="font-size:10px;" id="cliContractTag">publish --to proposed</span>
+                </div>
+                <div class="mono" id="cliContractCmd" style="font-size:10.5px;line-height:16px;color:var(--foreground);background:var(--code-bg);padding:7px 9px;border-radius:var(--radius-md);border:1px solid var(--border-subtle);white-space:nowrap;overflow-x:auto;">pm discuss publish d-42 --draft-rev 2 --to proposed --intent design --request-id r-18</div>
+                <div style="font-size:11px;color:var(--muted);line-height:16px;">
+                  讨论原文、工具日志与私有草稿不进入 PM 主对话或 handover；即使后续丢弃 d-42，已存 Library 文档与已建任务简报仍独立可读。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <!-- VIEW 5: Mobile iPhone 390×844 Interactive 3-Screen Showcase        -->
+  <!-- ================================================================== -->
+  <section class="view-pane" id="view-mobile">
+    <div class="mobile-stage">
+      <div class="mobile-grid">
+
+        <!-- Phone 1: Mobile Discussions List -->
+        <div class="phone-col">
+          <div class="phone-label">
+            <span class="phone-label-title">1 · 项目内「讨论」列表</span>
+            <span class="phone-label-sub mono">iPhone 390×844</span>
+          </div>
+          <div class="iphone-frame">
+            <div class="ios-statusbar">
+              <span class="tnum">21:50</span>
+              <div class="dynamic-island"></div>
+              <span class="tnum" style="font-size:11.5px;">5G · 94</span>
+            </div>
+            <div class="ios-nav">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+                <div>
+                  <div style="font-size:14.5px;font-weight:600;line-height:18px;">dudu · 讨论</div>
+                  <div style="font-size:11px;color:var(--muted);">local · 活跃 2 · 不占看板</div>
+                </div>
+              </div>
+              <button class="btn-solid" style="height:28px;padding:0 10px;border-radius:99px;font-size:11.5px;" onclick="showToast('移动端底部弹出新建讨论 Sheet：选模型与只读目录')">
+                + 新讨论
+              </button>
+            </div>
+
+            <div class="ios-body">
+              <div style="display:flex;align-items:center;gap:6px;padding:0 2px;">
+                <span class="chip accent" style="border-radius:99px;padding:3px 10px;">活跃 2</span>
+                <span class="chip soft" style="border-radius:99px;padding:3px 10px;" onclick="toggleMobileArchived()">已归档 3</span>
+                <span class="chip soft" style="border-radius:99px;padding:3px 10px;margin-left:auto;">Board 3 任务</span>
+              </div>
+
+              <div class="ios-card" style="cursor:pointer;" onclick="showToast('点击进入中间屏幕「全屏讨论对话 d-42」')">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <span style="display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:600;">
+                    <span class="dot readonly"></span>
+                    <span>移动端哪些问题需要回复</span>
+                  </span>
+                  <span class="tnum" style="font-size:11px;color:var(--dim);">2m</span>
+                </div>
+                <div style="font-size:12px;color:var(--muted);line-height:17px;">
+                  已整理简报 v2（3 处源码依据 · 1 项未决问题），尚未通知 PM 或立项
+                </div>
+                <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:2px;">
+                  <span class="chip readonly">只读 · dudu, dudu-app</span>
+                  <span class="chip">GPT-6.2-Astra · high</span>
+                </div>
+              </div>
+
+              <div class="ios-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <span style="display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:600;">
+                    <span class="dot working"></span>
+                    <span>跨机远端状态缓存写入边界</span>
+                  </span>
+                  <span class="chip working" style="font-size:10px;">读代码中</span>
+                </div>
+                <div style="font-size:12px;color:var(--muted);line-height:17px;">
+                  正在对照 Herdr pm-nav 与 dudu-app hc_client.rs 写入分支…
+                </div>
+                <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:2px;">
+                  <span class="chip readonly">只读 · dudu, pmlib</span>
+                  <span class="chip">Claude Opus 5.5</span>
+                </div>
+              </div>
+
+              <div class="ios-card" style="background:var(--tonal-pod);">
+                <button style="display:flex;align-items:center;justify-content:space-between;width:100%;font-size:12px;color:var(--muted);" onclick="toggleMobileArchived()">
+                  <span>已归档 3（空闲 7 天自动移出）</span>
+                  <span id="mobileArchHint">收起 ▴</span>
+                </button>
+                <div id="mobileArchItems" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;padding-top:6px;border-top:1px solid var(--border-subtle);">
+                  <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+                    <span style="color:var(--muted);">d-35 Board Token 口径核对</span>
+                    <span style="color:var(--accent);font-weight:500;">恢复</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+                    <span style="color:var(--muted);">d-31 QuickSession 12h 休眠</span>
+                    <span class="chip soft" style="font-size:10px;padding:1px 5px;">Library</span>
+                  </div>
+                </div>
+              </div>
+
+              <div style="margin-top:auto;padding:10px 12px;border-radius:var(--radius-xl);background:var(--surface);border:1px solid var(--border-subtle);font-size:11.5px;color:var(--muted);line-height:17px;">
+                与桌面端共享同一 <span class="mono">(local, dudu, d-42)</span> 身份；返回手势自动保留未发草稿。
+              </div>
+            </div>
+            <div class="ios-home-bar"></div>
+          </div>
+        </div>
+
+        <!-- Phone 2: Fullscreen Read-Only Discussion -->
+        <div class="phone-col">
+          <div class="phone-label">
+            <span class="phone-label-title">2 · 全屏多轮只读对话</span>
+            <span class="phone-label-sub">专属输入 · 源码引用与变化提示</span>
+          </div>
+          <div class="iphone-frame">
+            <div class="ios-statusbar">
+              <span class="tnum">21:50</span>
+              <div class="dynamic-island"></div>
+              <span class="tnum" style="font-size:11.5px;">5G · 94</span>
+            </div>
+            <div class="ios-nav">
+              <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" style="flex-shrink:0;"><path d="M15 18l-6-6 6-6"/></svg>
+                <div style="min-width:0;">
+                  <div style="font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">移动端哪些问题需要回复</div>
+                  <div style="font-size:10.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+                    <span style="color:var(--status-readonly-fg);font-weight:600;">讨论·只读</span>
+                    <span>· dudu, dudu-app · Astra high</span>
+                  </div>
+                </div>
+              </div>
+              <button class="btn-quiet" style="height:26px;padding:0 9px;font-size:11px;flex-shrink:0;" onclick="showToast('点击打开右侧「底部出口选择 Sheet」')">整理</button>
+            </div>
+
+            <div class="ios-body">
+              <div style="align-self:flex-end;max-width:86%;background:var(--user-bubble);padding:9px 12px;border-radius:16px;font-size:12.5px;line-height:18px;">
+                帮我对照 dudu 状态生产端和 dudu-app 移动端消费端，看哪些待回复问题可可靠识别？
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div class="tool-trace" style="font-size:10.5px;">
+                  <span>只读 3 处代码 · 无写权限</span>
+                </div>
+                <div style="font-size:12.5px;line-height:19px;color:var(--foreground);">
+                  服务端 <code>state.py</code> 已给出 <code>answered</code> 标记，移动端 <code>triageItems</code> 已合并任务与无工作区。需注意切机瞬间 <code>syncHostEpochIfChanged</code> 会清空缓存，不能误判成「空列表」。
+                </div>
+
+                <!-- Mobile Citation Cards -->
+                <div class="ios-card" style="padding:9px 11px;gap:5px;border-radius:12px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span class="mono" style="font-size:11px;color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">dudu-app / src/state/AppContext.tsx:650</span>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span class="chip amber" style="font-size:10px;padding:1px 6px;">文件已变化 · 工作目录已改</span>
+                    <button style="font-size:11px;font-weight:600;color:var(--accent);" onclick="showToast('已向所属机重新读取 AppContext.tsx:650 最新片段')">重新读取</button>
+                  </div>
+                </div>
+
+                <div class="ios-card" style="padding:8px 11px;border-radius:12px;flex-direction:row;align-items:center;justify-content:space-between;">
+                  <span class="mono" style="font-size:11px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">dudu / pmlib/views/state.py:293</span>
+                  <span class="chip soft" style="font-size:10px;">原文 ▸</span>
+                </div>
+              </div>
+
+              <div style="align-self:flex-end;max-width:86%;background:var(--user-bubble);padding:9px 12px;border-radius:16px;font-size:12.5px;line-height:18px;">
+                先只做交互设计，把结论整理出来我选出口。
+              </div>
+
+              <div class="ios-card" style="background:var(--tonal-pod);border-radius:14px;">
+                <div style="font-size:12px;font-weight:600;">简报草稿 v2 已就绪（未发 PM）</div>
+                <div style="font-size:11px;color:var(--muted);">3 条依据 · 2 项决定 · 1 项未决问题</div>
+                <button class="btn-solid" style="margin-top:4px;justify-content:center;height:30px;width:100%;" onclick="showToast('已展开右侧屏幕的底部出口选择 Sheet')">预览并选择出口 →</button>
+              </div>
+            </div>
+
+            <div class="ios-composer">
+              <div class="ios-composer-inner">
+                <span style="font-size:12px;color:var(--dim);">追问只读讨论 Agent（不发给 PM）…</span>
+                <span class="send-circle" style="width:26px;height:26px;">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </span>
+              </div>
+            </div>
+            <div class="ios-home-bar"></div>
+          </div>
+        </div>
+
+        <!-- Phone 3: Bottom Exit Selection Sheet -->
+        <div class="phone-col">
+          <div class="phone-label">
+            <span class="phone-label-title">3 · 底部出口选择 Sheet</span>
+            <span class="phone-label-sub">4 出口清晰可控 · 默认候选 Proposed</span>
+          </div>
+          <div class="iphone-frame">
+            <div class="ios-statusbar">
+              <span class="tnum">21:50</span>
+              <div class="dynamic-island"></div>
+              <span class="tnum" style="font-size:11.5px;">5G · 94</span>
+            </div>
+            <!-- Dimmed background conversation peek -->
+            <div class="ios-nav" style="opacity:0.48;">
+              <div>
+                <div style="font-size:13.5px;font-weight:600;">移动端哪些问题需要回复</div>
+                <div style="font-size:10.5px;color:var(--muted);">讨论·只读 · dudu, dudu-app · Astra high</div>
+              </div>
+              <span class="chip readonly" style="font-size:10px;">只读</span>
+            </div>
+            <div class="ios-body" style="opacity:0.42;">
+              <div style="align-self:flex-end;max-width:82%;background:var(--user-bubble);padding:8px 11px;border-radius:14px;font-size:12px;">
+                先只做交互设计，把结论整理出来我选出口。
+              </div>
+              <div class="ios-card" style="padding:9px 11px;">
+                <span class="mono" style="font-size:11px;color:var(--accent);">dudu-app / src/state/AppContext.tsx:650</span>
+                <span class="chip amber" style="font-size:10px;align-self:flex-start;">文件已变化</span>
+              </div>
+              <div class="ios-card" style="padding:9px 11px;">
+                <span style="font-size:12px;font-weight:600;">简报草稿 v2 · 设计移动端待回复问题列表</span>
+                <span style="font-size:11px;color:var(--muted);">3 条依据 · 2 项决定 · 1 项未决问题</span>
+              </div>
+            </div>
+
+            <!-- Interactive Bottom Sheet -->
+            <div class="ios-sheet-scrim">
+              <div class="ios-sheet">
+                <div class="sheet-handle"></div>
+                <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                  <div>
+                    <div style="font-size:15px;font-weight:600;">选择交付出口</div>
+                    <div style="font-size:11px;color:var(--muted);margin-top:2px;">简报 v2 · dudu（local）· 提交前显示完整目标</div>
+                  </div>
+                  <span class="chip soft mono" style="font-size:10px;">r-18</span>
+                </div>
+
+                <!-- Exit 1 -->
+                <button class="sheet-action" data-m-exit="library" onclick="selectMobileExit('library')">
+                  <div>
+                    <div style="font-size:13px;font-weight:600;">存入 Library</div>
+                    <div style="font-size:11px;color:var(--muted);">projects/dudu/docs/mobile-pending-questions.md</div>
+                  </div>
+                  <span class="chip soft" style="font-size:10px;">文档</span>
+                </button>
+
+                <!-- Exit 2 -->
+                <button class="sheet-action" data-m-exit="pm" onclick="selectMobileExit('pm')">
+                  <div>
+                    <div style="font-size:13px;font-weight:600;">发摘要给 PM</div>
+                    <div style="font-size:11px;color:var(--muted);">仅发 248 字确认摘要 + 简报引用，不附讨论原文</div>
+                  </div>
+                  <span class="chip soft" style="font-size:10px;">不建卡</span>
+                </button>
+
+                <!-- Exit 3 (Selected by default, with Proposed / Dispatch toggle) -->
+                <div class="sheet-action selected" id="mobileTaskSheetCard" style="flex-direction:column;align-items:stretch;gap:9px;cursor:default;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;" onclick="selectMobileExit('task')">
+                    <div>
+                      <div style="font-size:13px;font-weight:600;color:var(--foreground);">立项 · 创建正式任务</div>
+                      <div style="font-size:11px;color:var(--muted);">设计任务 · 写入项目 dudu 台账</div>
+                    </div>
+                    <span class="chip accent" id="mobileTaskModeBadge">默认候选</span>
+                  </div>
+                  <div class="seg-row" style="width:100%;">
+                    <button class="seg-btn active" id="mSegProposed" style="flex:1;" onclick="setMobileTaskMode('proposed')">登记候选 Proposed</button>
+                    <button class="seg-btn" id="mSegDispatch" style="flex:1;" onclick="setMobileTaskMode('dispatch')">立即派工 Dispatch</button>
+                  </div>
+                  <div id="mobileTaskHint" style="font-size:11px;color:var(--muted);line-height:15.5px;">
+                    在看板生成候选卡 <span class="mono">#499</span>，暂不创建工作树或消耗 worker 额度；可随时在桌面或手机确认派工。
+                  </div>
+                </div>
+
+                <!-- Exit 4 -->
+                <button class="sheet-action" data-m-exit="archive" onclick="selectMobileExit('archive')" style="padding:9px 12px;">
+                  <div>
+                    <div style="font-size:12.5px;font-weight:500;">归档或丢弃讨论</div>
+                    <div style="font-size:11px;color:var(--muted);">仅作用于 d-42，不影响已存文档或已立任务</div>
+                  </div>
+                  <span style="font-size:12px;color:var(--dim);">›</span>
+                </button>
+
+                <button class="btn-solid" id="mobileSubmitBtn" style="height:40px;width:100%;justify-content:center;border-radius:12px;font-size:13px;" onclick="submitMobileExit()">
+                  确认登记为候选任务（#499）
+                </button>
+              </div>
+            </div>
+            <div class="ios-home-bar"></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// =========================================================================
+// Real Code Excerpts (grounded directly in dudu & dudu-app repositories)
+// =========================================================================
+const CITATIONS = {
+  state: {
+    file: 'dudu / mods/pm-dash/skill/scripts/pmlib/views/state.py:293-305',
+    digest: 'sha256:4f8a21c… · main @ 9fd092e',
+    stale: false,
+    lines: [
+      [293, '# The blocked tasks the user has answered, from each project\'s conversation log', false],
+      [294, '# (read only when one of its tasks is blocked): not counted as waiting.', false],
+      [296, 'blocked, asked = {}, {}', false],
+      [297, 'for t in every:', false],
+      [298, '    if t["status"] == "blocked":', true],
+      [299, '        blocked.setdefault(owner_pm(t), {})[t["id"]] = t.get("title") or ""', true],
+      [301, 'answered = set()', false],
+      [302, 'for p in pms:', false],
+      [303, '    if blocked.get(p["name"]) and p["conversation"]:', true],
+      [304, '        answered |= answered_tasks(conversation_events(p["conversation"]),', true],
+      [305, '                    blocked[p["name"]], asked) & set(blocked[p["name"]])', true],
+    ]
+  },
+  mobilehome: {
+    file: 'dudu-app / src/components/mobile/MobileHomeView.tsx:280-342',
+    digest: 'sha256:7d3b91a… · main @ 08ae75a',
+    stale: false,
+    lines: [
+      [279, '// Pinned "等你拍板" Decision Items across all active projects + QuickSessions', false],
+      [280, 'const triageItems = useMemo<TriageItem[]>(() => {', true],
+      [283, '  for (const q of activeQuickRows) {', true],
+      [284, '    if (q.status !== \'blocked\') continue;', true],
+      [285, '    const qInfo = extractQuickQuestion(q);', false],
+      [297, '    out.push({ kind: \'quick\', quickSession: q, ... });', false],
+      [318, '  const folded = foldReviews(mergedState.tasks);', false],
+      [334, '  for (const tk of folded) {', true],
+      [335, '    if (!tk || tk.status !== \'blocked\' || tk.answered || tk.cleanup) continue;', true],
+      [338, '    const answeredSet = answeredByPm.get(tk.pm);', false],
+      [339, '    if (answeredSet?.has(tk.id)) continue;', true],
+      [342, '    const qInfo = threadQuestion(tk, blocks);', false],
+    ]
+  },
+  appcontext: {
+    file: 'dudu-app / src/state/AppContext.tsx:650',
+    digest: 'sha256:9c4e18f · dirty',
+    freshDigest: 'sha256:e21a04d · dirty (刚重读)',
+    stale: true,
+    lines: [
+      [648, '  return 0;', false],
+      [649, '}, []);', false],
+      [650, 'const hostEpochRef = useRef(readBridgeHostEpoch());', true],
+      [651, 'const activeHostIdRef = useRef(readActiveHostId());', true],
+      [666, 'const syncHostEpochIfChanged = useCallback(() => {', true],
+      [667, '  const nextHostId = readActiveHostId();', false],
+      [668, '  const bridgeEpoch = readBridgeHostEpoch();', false],
+      [669, '  if (nextHostId !== activeHostIdRef.current', true],
+      [670, '      || bridgeEpoch > hostEpochRef.current) {', true],
+      [673, '    remoteStatesRef.current = {};', true],
+      [675, '    setLocalState(EMPTY_STATE);', true],
+      [676, '    setRemoteStates({});', true],
+      [678, '    setMachines([]);', false],
+    ]
+  }
+};
+
+// =========================================================================
+// State
+// =========================================================================
+let state = {
+  view: 'entry-new',
+  theme: 'graphite',
+  selectedModel: 'GPT-6.2-Astra high',
+  selectedFolders: ['dudu', 'dudu-app'],
+  activeCite: 'appcontext',
+  appcontextRefreshed: false,
+  activeExit: 'task',
+  taskIntent: 'design',       // 'design' | 'develop'
+  taskMode: 'proposed',       // 'proposed' (D2 default) | 'dispatch'
+  dispatchTarget: 'dudu-app', // writable git target
+  archiveSubMode: 'archive',  // 'archive' | 'discard'
+  discardConfirmed: false,
+  mobileExit: 'task',
+  mobileTaskMode: 'proposed',
+  deliveredReceipts: []
+};
+
+// =========================================================================
+// Toast Helper
+// =========================================================================
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+// =========================================================================
+// Navigation & Theme
+// =========================================================================
+function switchView(viewId) {
+  state.view = viewId;
+  document.querySelectorAll('.view-pane').forEach(p => p.classList.remove('active'));
+  const target = document.getElementById('view-' + viewId);
+  if (target) target.classList.add('active');
+
+  document.querySelectorAll('#protoNav button').forEach(b => {
+    b.classList.toggle('active', b.dataset.view === viewId);
+  });
+
+  if (viewId === 'discuss') renderCitationDrawer();
+  if (viewId === 'brief') refreshExitPreview();
+}
+
+function setTheme(theme) {
+  state.theme = theme;
+  document.documentElement.setAttribute('data-theme', theme);
+  document.querySelectorAll('[data-theme-btn]').forEach(b => {
+    b.classList.toggle('active', b.dataset.themeBtn === theme);
+  });
+}
+
+document.querySelectorAll('#protoNav button').forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
+});
+
+document.querySelectorAll('[data-theme-btn]').forEach(btn => {
+  btn.addEventListener('click', () => setTheme(btn.dataset.themeBtn));
+});
+
+// =========================================================================
+// View 1–2 Interactions: Archived Toggle & New Discussion
+// =========================================================================
+function toggleArchivedList() {
+  const list = document.getElementById('archivedList');
+  const chev = document.getElementById('archivedChevron');
+  const open = list.style.display === 'flex';
+  list.style.display = open ? 'none' : 'flex';
+  chev.style.transform = open ? 'rotate(0deg)' : 'rotate(90deg)';
+}
+
+function restoreArchived(id, btn) {
+  btn.textContent = '已恢复';
+  btn.disabled = true;
+  showToast(`已将 ${id} 恢复至活跃讨论（延迟启动，发消息时再校验目录与引擎）`);
+}
+
+function focusNewDiscussion() {
+  document.getElementById('firstQuestionInput').focus();
+  showToast('已在右侧准备新讨论表单（取消零副作用）');
+}
+
+function selectModel(card) {
+  document.querySelectorAll('#modelGrid .model-card').forEach(c => c.classList.remove('selected'));
+  card.classList.add('selected');
+  state.selectedModel = card.dataset.model;
+}
+
+function toggleFolder(row) {
+  const folder = row.dataset.folder;
+  const check = row.querySelector('.custom-check');
+  const svg = check.querySelector('svg');
+  const badge = row.querySelector('.chip');
+  const isChecked = row.classList.toggle('checked');
+  check.classList.toggle('checked', isChecked);
+  svg.style.opacity = isChecked ? '1' : '0';
+
+  if (isChecked) {
+    badge.className = 'chip readonly';
+    badge.textContent = '只读';
+    if (!state.selectedFolders.includes(folder)) state.selectedFolders.push(folder);
+  } else {
+    badge.className = 'chip soft';
+    badge.textContent = '未勾选';
+    state.selectedFolders = state.selectedFolders.filter(f => f !== folder);
+  }
+
+  const hint = document.getElementById('folderSelectionHint');
+  if (state.selectedFolders.length === 0) {
+    hint.textContent = '0 目录模式 · 仅基于对话文字讨论（不读任何本地代码）';
+  } else {
+    hint.textContent = `已选 ${state.selectedFolders.length} 个目录（${state.selectedFolders.join(', ')}）· 绝不隐含读取未选目录`;
+  }
+}
+
+function fillSample(text) {
+  document.getElementById('firstQuestionInput').value = text;
+}
+
+function clearNewForm() {
+  document.getElementById('firstQuestionInput').value = '';
+  showToast('已清空草稿（未创建讨论，零台账副作用）');
+}
+
+function startDiscussionFromForm() {
+  const q = document.getElementById('firstQuestionInput').value.trim();
+  if (!q) {
+    showToast('请输入第一问后再创建讨论');
+    return;
+  }
+  const scopeLabel = state.selectedFolders.length
+    ? `只读范围：${state.selectedFolders.join(' · ')}`
+    : '只读范围：0 目录（纯文字）';
+  document.getElementById('activeDiscScopeChip').lastChild.textContent = ' ' + scopeLabel;
+  document.getElementById('activeDiscModelChip').textContent = state.selectedModel;
+  document.getElementById('discComposerModel').textContent = state.selectedModel;
+  switchView('discuss');
+  showToast(`已启动只读讨论（${state.selectedModel} · ${scopeLabel}）`);
+}
+
+// =========================================================================
+// View 3 Interactions: Citations, Stale File Refresh & Multi-Turn Send
+// =========================================================================
+function openCite(key) {
+  state.activeCite = key;
+  document.getElementById('codeDrawer').classList.remove('hidden');
+  document.querySelectorAll('.cite-row').forEach(r => {
+    r.classList.toggle('active', r.dataset.cite === key);
+  });
+  renderCitationDrawer();
+}
+
+function closeCite() {
+  document.getElementById('codeDrawer').classList.add('hidden');
+  document.querySelectorAll('.cite-row').forEach(r => r.classList.remove('active'));
+}
+
+function refreshAppContextFile() {
+  state.appcontextRefreshed = true;
+  const wrap = document.getElementById('appcontextBadgeWrap');
+  if (wrap) {
+    wrap.innerHTML = '<span class="chip working">已重读最新</span>';
+  }
+  renderCitationDrawer();
+  showToast('已通过受限读取服务重新核对 dudu-app / src/state/AppContext.tsx:650');
+}
+
+function renderCitationDrawer() {
+  const c = CITATIONS[state.activeCite] || CITATIONS.appcontext;
+  const isStale = c.stale && !state.appcontextRefreshed;
+
+  document.getElementById('drawerFileName').textContent = c.file;
+  document.getElementById('drawerDigest').textContent =
+    (c.stale && state.appcontextRefreshed) ? c.freshDigest : c.digest;
+
+  const banner = document.getElementById('drawerStatusBanner');
+  if (isStale) {
+    banner.innerHTML = `
+      <div class="code-stale-banner">
+        <span>文件已变化：工作目录内容与读取时摘要不同</span>
+        <button class="btn-quiet" style="height:22px;padding:0 7px;font-size:10.5px;" onclick="refreshAppContextFile()">重新读取</button>
+      </div>`;
+  } else {
+    banner.innerHTML = `
+      <div class="code-fresh-banner">
+        <span>只读依据有效 · 内容摘要与当前工作目录一致</span>
+        <span class="mono" style="font-size:10px;">OK</span>
+      </div>`;
+  }
+
+  const linesEl = document.getElementById('drawerCodeLines');
+  linesEl.innerHTML = c.lines.map(([ln, text, hl]) => {
+    const safe = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return `<div class="code-line${hl ? ' hl' : ''}"><span class="code-ln">${ln}</span><span>${safe}</span></div>`;
+  }).join('');
+}
+
+function sendDiscMessage() {
+  const input = document.getElementById('discReplyInput');
+  const text = input.value.trim();
+  if (!text) return;
+
+  const stream = document.getElementById('discMessages');
+  const userDiv = document.createElement('div');
+  userDiv.className = 'msg-turn-user';
+  userDiv.textContent = text;
+  stream.appendChild(userDiv);
+
+  input.value = '';
+
+  const agentDiv = document.createElement('div');
+  agentDiv.className = 'msg-turn-agent';
+  agentDiv.innerHTML = `
+    <div class="agent-turn-head">
+      <span class="dot readonly"></span>
+      <strong style="color:var(--foreground);font-weight:600;">讨论 Agent</strong>
+      <span>${state.selectedModel}</span>
+      <span>·</span>
+      <span class="tnum">刚刚</span>
+    </div>
+    <div class="tool-trace">
+      <span>只读核对授权目录（dudu, dudu-app）· msg_id 已去重</span>
+    </div>
+    <div class="agent-prose">
+      <p>收到补充问题。我会将这一点并入 <code>draft_rev: 3</code> 候选简报中；在点击「整理结论」并确认提交前，不会对 PM 主对话或看板产生任何变更。</p>
+    </div>`;
+  stream.appendChild(agentDiv);
+  stream.scrollTop = stream.scrollHeight;
+}
+
+// =========================================================================
+// View 4 Interactions: Brief Editor & 4 Controlled Exits
+// =========================================================================
+function toggleBriefItem(el) {
+  const checked = el.dataset.checked === '1' ? '0' : '1';
+  el.dataset.checked = checked;
+  el.classList.toggle('unchecked', checked === '0');
+  const box = el.querySelector('.custom-check');
+  const svg = box.querySelector('svg');
+  box.classList.toggle('checked', checked === '1');
+  svg.style.opacity = checked === '1' ? '1' : '0';
+
+  const all = document.querySelectorAll('.brief-check-item');
+  const on = [...all].filter(x => x.dataset.checked === '1').length;
+  document.getElementById('briefCheckedSummary').textContent = `已勾选 ${on} / ${all.length} 项 · 仅用户确认内容对外交付`;
+  refreshExitPreview();
+}
+
+function getCheckedBriefData() {
+  const title = (document.getElementById('briefTitleInput')?.value || '').trim() || '设计移动端待回复问题列表';
+  const goal = (document.getElementById('briefGoalInput')?.value || '').trim();
+  const checkedItems = [...document.querySelectorAll('.brief-check-item')]
+    .filter(x => x.dataset.checked === '1')
+    .map(x => x.querySelector('.brief-check-text').textContent.trim());
+  return { title, goal, checkedItems };
+}
+
+function selectExit(exitKey) {
+  state.activeExit = exitKey;
+  document.querySelectorAll('#exitGrid .exit-card').forEach(c => {
+    const active = c.dataset.exit === exitKey;
+    c.classList.toggle('active', active);
+    c.classList.toggle('danger-mode', active && exitKey === 'archive' && state.archiveSubMode === 'discard');
+  });
+  refreshExitPreview();
+}
+
+function setTaskIntent(intent) {
+  state.taskIntent = intent;
+  refreshExitPreview();
+}
+
+function setTaskMode(mode) {
+  state.taskMode = mode;
+  document.getElementById('taskCardBadge').textContent = mode === 'proposed' ? '候选 Proposed' : '立即派工';
+  refreshExitPreview();
+}
+
+function setDispatchTarget(folder) {
+  state.dispatchTarget = folder;
+  refreshExitPreview();
+}
+
+function setArchiveSubMode(sub) {
+  state.archiveSubMode = sub;
+  state.discardConfirmed = false;
+  selectExit('archive');
+}
+
+function toggleDiscardConfirm() {
+  state.discardConfirmed = !state.discardConfirmed;
+  refreshExitPreview();
+}
+
+function refreshExitPreview() {
+  const box = document.getElementById('exitPreviewBox');
+  if (!box) return;
+  const { title, goal, checkedItems } = getCheckedBriefData();
+
+  const cliTag = document.getElementById('cliContractTag');
+  const cliCmd = document.getElementById('cliContractCmd');
+  if (cliTag && cliCmd) {
+    if (state.activeExit === 'library') {
+      cliTag.textContent = 'publish --to library';
+      cliCmd.textContent = 'pm discuss publish d-42 --draft-rev 2 --to library --doc mobile-pending-questions.md --if-version new --request-id r-18';
+    } else if (state.activeExit === 'pm') {
+      cliTag.textContent = 'publish --to pm';
+      cliCmd.textContent = 'pm discuss publish d-42 --draft-rev 2 --to pm --request-id r-18';
+    } else if (state.activeExit === 'task') {
+      const targetFlag = state.taskMode === 'dispatch' ? `dispatch --intent ${state.taskIntent} --folder ${state.dispatchTarget}` : `proposed --intent ${state.taskIntent}`;
+      cliTag.textContent = state.taskMode === 'dispatch' ? 'publish --to dispatch' : 'publish --to proposed';
+      cliCmd.textContent = `pm discuss publish d-42 --draft-rev 2 --to ${targetFlag} --request-id r-18`;
+    } else {
+      cliTag.textContent = state.archiveSubMode === 'discard' ? 'discuss discard' : 'discuss archive';
+      cliCmd.textContent = state.archiveSubMode === 'discard'
+        ? 'pm discuss discard d-42 --rev 7 --confirm --request-id r-19'
+        : 'pm discuss archive d-42 --rev 7 --request-id r-19';
+    }
+  }
+
+  if (state.activeExit === 'library') {
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:13px;font-weight:600;">存入项目 Library 预览</span>
+        <span class="chip soft mono">if_version="new"</span>
+      </div>
+      <div class="kv-list">
+        <div class="kv-row"><span class="kv-k">目标位置</span><span class="kv-v mono">projects/dudu/docs/mobile-pending-questions.md</span></div>
+        <div class="kv-row"><span class="kv-k">来源修订</span><span class="kv-v mono">d-42 · draft_rev: 2（独立自足副本）</span></div>
+        <div class="kv-row"><span class="kv-k">包含条目</span><span class="kv-v tnum">${checkedItems.length} 条已勾选内容 + 3 处代码引用</span></div>
+      </div>
+      <div style="font-size:11.5px;color:var(--muted);line-height:17px;">
+        保存后返回 <span class="mono">{root:"docs", path, version:1}</span>。同名冲突将提示改名或对比覆盖，绝不静默覆写；保存后仍可继续当前讨论。
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn-solid" onclick="commitExit('library')">确认存入 Library</button>
+      </div>`;
+  } else if (state.activeExit === 'pm') {
+    const summaryText = `【来自讨论 d-42 · draft_rev 2】${title}。${checkedItems.slice(0, 3).join(' ')}`;
+    const len = summaryText.length;
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:13px;font-weight:600;">发摘要给 Project PM 预览</span>
+        <span class="chip ${len <= 600 ? 'working' : 'amber'} tnum">${len} / 600 字</span>
+      </div>
+      <div style="padding:10px 12px;border-radius:var(--radius-lg);background:var(--tonal-pod);border:1px solid var(--border-subtle);font-size:12px;line-height:18px;color:var(--foreground);">
+        ${summaryText.replace(/</g, '&lt;')}
+      </div>
+      <div class="kv-list">
+        <div class="kv-row"><span class="kv-k">接收方</span><span class="kv-v">dudu PM（local · 在线）</span></div>
+        <div class="kv-row"><span class="kv-k">上下文边界</span><span class="kv-v">不附带讨论原文，不自动建卡</span></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn-solid" onclick="commitExit('pm')">发送确认摘要给 PM</button>
+      </div>`;
+  } else if (state.activeExit === 'task') {
+    const isDispatch = state.taskMode === 'dispatch';
+    const intentLabel = state.taskIntent === 'design' ? '设计 Design' : '开发 Develop';
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span style="font-size:13px;font-weight:600;">立项配置与交付预览</span>
+        <span class="chip ${isDispatch ? 'amber' : 'accent'}">${isDispatch ? '立即派工 · 启动新 worker' : '默认候选 · Proposed'}</span>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <span style="font-size:11px;color:var(--muted);">1. 任务类型</span>
+          <div class="seg-row">
+            <button class="seg-btn ${state.taskIntent === 'design' ? 'active' : ''}" onclick="setTaskIntent('design')">设计 Design</button>
+            <button class="seg-btn ${state.taskIntent === 'develop' ? 'active' : ''}" onclick="setTaskIntent('develop')">开发 Develop</button>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <span style="font-size:11px;color:var(--muted);">2. 交付阶段（D2）</span>
+          <div class="seg-row">
+            <button class="seg-btn ${!isDispatch ? 'active' : ''}" onclick="setTaskMode('proposed')">登记候选 Proposed（默认）</button>
+            <button class="seg-btn ${isDispatch ? 'active' : ''}" onclick="setTaskMode('dispatch')">立即派工 Dispatch</button>
+          </div>
+        </div>
+      </div>
+
+      ${isDispatch ? `
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <span style="font-size:11px;color:var(--muted);">3. 可写 Git 目标目录（多目录项目须明确指定）</span>
+        <div style="display:flex;gap:6px;">
+          <button class="btn-quiet ${state.dispatchTarget === 'dudu-app' ? 'active' : ''}" style="${state.dispatchTarget === 'dudu-app' ? 'border-color:var(--accent);color:var(--accent);' : ''}" onclick="setDispatchTarget('dudu-app')">dudu-app（可写 worktree）</button>
+          <button class="btn-quiet ${state.dispatchTarget === 'dudu' ? 'active' : ''}" style="${state.dispatchTarget === 'dudu' ? 'border-color:var(--accent);color:var(--accent);' : ''}" onclick="setDispatchTarget('dudu')">dudu（可写 worktree）</button>
+        </div>
+      </div>` : ''}
+
+      <div class="kv-list">
+        <div class="kv-row"><span class="kv-k">目标项目与台账</span><span class="kv-v">dudu（local）· 预计任务号 <span class="mono">#499</span></span></div>
+        <div class="kv-row"><span class="kv-k">任务类型与标题</span><span class="kv-v">${intentLabel} · ${title}</span></div>
+        <div class="kv-row"><span class="kv-k">交付给新任务的内容</span><span class="kv-v">仅冻结简报（${checkedItems.length} 项）· 不含整段讨论原文</span></div>
+        <div class="kv-row"><span class="kv-k">权限隔离</span><span class="kv-v">${isDispatch ? `新开可写 worker @ ${state.dispatchTarget}，原讨论 Agent 保持只读` : '仅在看板登记候选卡，不创建工作树与 worker'}</span></div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <span style="font-size:11px;color:var(--muted);">幂等键 <span class="mono">(d-42, r-18)</span> · 重复点击复用同一任务 #499</span>
+        <button class="btn-solid" onclick="commitExit('task')">
+          ${isDispatch ? '登记并立即派工 #499' : '登记为候选任务 #499'}
+        </button>
+      </div>`;
+  } else {
+    const isDiscard = state.archiveSubMode === 'discard';
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:13px;font-weight:600;">结束讨论：归档或丢弃</span>
+        <div class="seg-row">
+          <button class="seg-btn ${!isDiscard ? 'active' : ''}" onclick="setArchiveSubMode('archive')">归档（可恢复）</button>
+          <button class="seg-btn ${isDiscard ? 'active' : ''}" onclick="setArchiveSubMode('discard')">彻底丢弃</button>
+        </div>
+      </div>
+      ${!isDiscard ? `
+        <div class="kv-list">
+          <div class="kv-row"><span class="kv-k">作用范围</span><span class="kv-v">仅停用 d-42 终端并移入「已归档」折叠区</span></div>
+          <div class="kv-row"><span class="kv-k">历史与 Token</span><span class="kv-v">完整保留消息、引用与项目计量，随时可恢复</span></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;">
+          <button class="btn-solid" onclick="commitExit('archive')">归档讨论 d-42</button>
+        </div>
+      ` : `
+        <div class="kv-list" style="border-color:var(--danger-border);background:var(--danger-bg);">
+          <div class="kv-row"><span class="kv-k" style="color:var(--danger);">将删除</span><span class="kv-v" style="color:var(--danger);">d-42 讨论原文与隔离私有草稿</span></div>
+          <div class="kv-row"><span class="kv-k">不受影响</span><span class="kv-v">已存 Library 文档、已发 PM 摘要、已建任务 #499</span></div>
+          <div class="kv-row"><span class="kv-k">脱敏保留</span><span class="kv-v">最小来源标记与项目历史 Token 计量索引</span></div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <label style="display:inline-flex;align-items:center;gap:7px;font-size:11.5px;color:var(--muted);cursor:pointer;" onclick="toggleDiscardConfirm()">
+            <span class="custom-check ${state.discardConfirmed ? 'checked' : ''}" style="${state.discardConfirmed ? 'background:var(--danger);border-color:var(--danger);' : ''}">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" style="opacity:${state.discardConfirmed ? 1 : 0};"><path d="M20 6L9 17l-5-5"/></svg>
+            </span>
+            <span>我已知晓丢弃不可恢复</span>
+          </label>
+          <button class="btn-solid" style="background:var(--danger);color:#fff;" ${state.discardConfirmed ? '' : 'disabled'} onclick="commitExit('discard')">确认丢弃 d-42</button>
+        </div>
+      `}`;
+  }
+}
+
+function commitExit(kind) {
+  const slot = document.getElementById('deliveredReceiptSlot');
+  let html = '';
+  if (kind === 'library') {
+    html = `<div class="receipt-box">
+      <strong>回执 · 已存入 Library（version: 1）</strong>
+      <span class="mono">{"root":"docs","path":"mobile-pending-questions.md","version":1,"request_id":"r-18"}</span>
+    </div>`;
+    showToast('已保存至 projects/dudu/docs/mobile-pending-questions.md');
+  } else if (kind === 'pm') {
+    html = `<div class="receipt-box">
+      <strong>回执 · 已送达 dudu PM（未创建任务）</strong>
+      <span class="mono">{"target":"pm","status":"delivered","draft_rev":2,"request_id":"r-18"}</span>
+    </div>`;
+    showToast('已将确认摘要发送给 Project PM');
+  } else if (kind === 'task') {
+    const isDispatch = state.taskMode === 'dispatch';
+    html = `<div class="receipt-box">
+      <strong>回执 · ${isDispatch ? '已建候选并提交派工 #499' : '已登记候选任务 #499（Proposed）'}</strong>
+      <span class="mono">{"task_id":"dudu-mobile-question-list","number":499,"intent":"${state.taskIntent}","status":"${isDispatch ? 'dispatch_queued' : 'proposed'}"}</span>
+    </div>`;
+    showToast(isDispatch ? '已建卡 #499 并提交派工（原讨论保持只读）' : '已在看板登记候选任务 #499');
+  } else if (kind === 'archive') {
+    html = `<div class="receipt-box">
+      <strong>回执 · d-42 已归档（可随时恢复）</strong>
+      <span class="mono">{"discussion_id":"d-42","lifecycle":"archived","rev":8}</span>
+    </div>`;
+    showToast('已归档讨论 d-42，原对话与已交付产物保持完整');
+  } else if (kind === 'discard') {
+    html = `<div class="receipt-box" style="background:var(--danger-bg);border-color:var(--danger-border);color:var(--danger);">
+      <strong>回执 · d-42 已丢弃（独立交付产物未受影响）</strong>
+      <span class="mono">{"discussion_id":"d-42","lifecycle":"discarded","preserved_outputs":true}</span>
+    </div>`;
+    showToast('已丢弃讨论 d-42');
+  }
+  slot.innerHTML = html;
+}
+
+// =========================================================================
+// View 5 Interactions: Mobile 3-Screen
+// =========================================================================
+function toggleMobileArchived() {
+  const el = document.getElementById('mobileArchItems');
+  const hint = document.getElementById('mobileArchHint');
+  const shown = el.style.display !== 'none';
+  el.style.display = shown ? 'none' : 'flex';
+  hint.textContent = shown ? '展开 ▾' : '收起 ▴';
+}
+
+function selectMobileExit(key) {
+  state.mobileExit = key;
+  document.querySelectorAll('[data-m-exit]').forEach(el => {
+    el.classList.toggle('selected', el.dataset.mExit === key);
+  });
+  document.getElementById('mobileTaskSheetCard').classList.toggle('selected', key === 'task');
+  updateMobileSubmitBtn();
+}
+
+function setMobileTaskMode(mode) {
+  state.mobileTaskMode = mode;
+  state.mobileExit = 'task';
+  document.getElementById('mSegProposed').classList.toggle('active', mode === 'proposed');
+  document.getElementById('mSegDispatch').classList.toggle('active', mode === 'dispatch');
+  document.getElementById('mobileTaskModeBadge').textContent = mode === 'proposed' ? '默认候选' : '立即派工';
+  document.getElementById('mobileTaskHint').innerHTML = mode === 'proposed'
+    ? '在看板生成候选卡 <span class="mono">#499</span>，暂不创建工作树或消耗 worker 额度；可随时确认派工。'
+    : '登记 <span class="mono">#499</span> 并派发新 worker（可写 <span class="mono">dudu-app</span> worktree）；若 PM 离线则标「待派」。';
+  selectMobileExit('task');
+}
+
+function updateMobileSubmitBtn() {
+  const btn = document.getElementById('mobileSubmitBtn');
+  if (state.mobileExit === 'library') btn.textContent = '确认存入 Library（v1）';
+  else if (state.mobileExit === 'pm') btn.textContent = '确认发送 248 字摘要给 PM';
+  else if (state.mobileExit === 'archive') btn.textContent = '前往归档 / 丢弃确认';
+  else btn.textContent = state.mobileTaskMode === 'proposed'
+    ? '确认登记为候选任务（#499）'
+    : '确认登记并立即派工（#499）';
+}
+
+function submitMobileExit() {
+  showToast('移动端回执：' + document.getElementById('mobileSubmitBtn').textContent + ' 已提交');
+}
+
+// =========================================================================
+// URL Query Bootstrap (supports reproducible 2x headless screenshots)
+// =========================================================================
+(function initFromQuery() {
+  const params = new URLSearchParams(window.location.search);
+  const theme = params.get('theme');
+  if (theme === 'paper' || theme === 'graphite') setTheme(theme);
+
+  const view = params.get('view');
+  if (view && ['entry-new', 'discuss', 'brief', 'mobile'].includes(view)) {
+    switchView(view);
+  } else {
+    renderCitationDrawer();
+    refreshExitPreview();
+  }
+
+  const exit = params.get('exit');
+  if (exit && ['library', 'pm', 'task', 'archive'].includes(exit)) {
+    selectExit(exit);
+  }
+
+  const taskMode = params.get('taskMode');
+  if (taskMode === 'dispatch' || taskMode === 'proposed') {
+    setTaskMode(taskMode);
+  }
+
+  if (params.get('archived') === '1') {
+    toggleArchivedList();
+  }
+
+  if (params.get('mode') === 'shot') {
+    document.body.classList.add('shot-mode');
+    if (state.view === 'mobile') {
+      document.getElementById('shotCaption').classList.add('mobile-width');
+    }
+    const meta = {
+      'entry-new': {
+        title: '仓库功能讨论（方案 A）· 讨论入口列表与新建面板',
+        sub: 'Paper 浅色 · 项目内独立「讨论 / Discussions」分组（不占 Board 任务数）+ 0..N 平等只读目录选择',
+        pills: ['Plan B 微表面', 'GPT-6.2-Astra high', '只读隔离 · 零副作用']
+      },
+      'discuss': {
+        title: '仓库功能讨论（方案 A）· 多轮只读代码讨论视图',
+        sub: 'Graphite 深色 · 左侧 PM 主对话完全隔离，右侧直连只读讨论 Agent、可点击源码引用与「文件已变化」核对',
+        pills: ['AppContext.tsx:650 文件已变化', '专属讨论输入框', '零任务 / 零工作树']
+      },
+      'brief': {
+        title: '仓库功能讨论（方案 A）· 「整理结论」简报编辑器与 4 种可控出口',
+        sub: 'Graphite 深色 · 勾选编辑观察依据 / 已确认决定 / 未决问题，预览并可控交付至 Library / PM / 立项 / 归档',
+        pills: ['draft_rev: 2 冻结交接', '立项默认候选 Proposed', '可切立即派工']
+      },
+      'mobile': {
+        title: '仓库功能讨论（方案 A）· 移动端 iPhone 390×844 全链路',
+        sub: 'Paper 浅色 · 讨论列表（含归档折叠）→ 全屏多轮只读对话（含文件变化提示）→ 底部 4 出口选择 Sheet',
+        pills: ['iPhone 390×844', '跨端统一讨论 ID', '默认候选 Proposed']
+      }
+    }[state.view];
+
+    if (meta) {
+      document.getElementById('shotTitle').textContent = meta.title;
+      document.getElementById('shotSub').textContent = meta.sub;
+      document.getElementById('shotPills').innerHTML = meta.pills.map(p => `<span class="meta-pill">${p}</span>`).join('');
+    }
+  }
+})();
+</script>
+</body>
+</html>

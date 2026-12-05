@@ -292,6 +292,7 @@ def register_task_commands(sub):
     n.add_argument("--no-review", action="store_true", help="skip plan-driven automatic review on --status review --commit")
     u = sub.add_parser("update")
     u.add_argument("id")
+    u.add_argument("--repo-entry", action="append", metavar="JSON")
     for f in FIELDS + ["note"]:
         u.add_argument(f"--{f}", choices=ACTIVE + CLOSED if f == "status" else None)
     u.add_argument("--depends-on", dest="depends_on", action="append", metavar="TASK_IDS",

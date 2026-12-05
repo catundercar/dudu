@@ -3,6 +3,7 @@ which session is a task's (recorded, or found among the transcripts and claimed 
 descriptors `state` shows. Layer 3; reading the transcripts themselves is agents/sessions.py."""
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -12,13 +13,15 @@ from typing import Any, Iterator
 import urllib.parse
 import urllib.request
 
-from ..agents.sessions import claude_folder, first_cwd, pm_sessions, session_score
+from ..agents.sessions import (claude_folder, codex_opening, codex_prompt_fingerprint, first_cwd, helper_session,
+                               pm_session, pm_sessions, reviewer_session, session_score)
 from ..caller import Caller
 from ..context import Context
 from ..home import project_slug
 from ..ledger.ledger import Ledger
 from ..ledger.task import ACTIVE, ATTACHED, Task, created_at
 from ..project.project import in_scope
+from ..project.rotation import Rotation
 from ..store import registration_slug
 
 
@@ -74,18 +77,23 @@ def remember_pm_session_for(ctx: Context, rec: dict[str, Any], transcript: str =
     if rec.get("agent_session") == wanted:
         return
 
+    slug = registration_slug(rec) or project_slug(repo)
+    rotation = Rotation(ctx, slug, repo)
+
     def _set_pm_session(cur: dict[str, Any] | None) -> dict[str, Any] | None:
         if cur is None or cur.get("pane") != rec.get("pane") or cur.get("agent_session") == wanted:
             return None
+        if (rotation.exists() or cur.get("epoch") != rec.get("epoch") or cur.get("agent") != agent):
+            return None  # A hook may have read the outgoing engine before the successor was published.
         if sid and sid in (cur.get("retired_sessions") or []):
             return None  # async Stop hook from a rotated-out session in the same seat terminal
         cur["agent_session"] = wanted
         return cur
 
-    ctx.store.change_registration(project_slug(repo), _set_pm_session)
+    ctx.store.change_registration(slug, _set_pm_session)
 
 
-def clear_task_session_for(ctx: Context, task: Any) -> None:
+def clear_task_session_for(ctx: Context, task: Any, *, started_at: float | None = None) -> None:
     """Detach any previous worker's session when a task starts a fresh worker."""
     raw = _worker_raw_task(task)
     old = raw.pop("session", None)
@@ -94,7 +102,10 @@ def clear_task_session_for(ctx: Context, task: Any) -> None:
         if old["id"] not in prior:
             prior.append(old["id"])
         raw["prior_sessions"] = prior[-8:]
-    raw["session_since"] = ctx.clock.time()
+    if isinstance(raw.get("worker"), dict):
+        raw["worker"].pop("started_at", None)
+        raw["worker"].pop("prompt_sha256", None)
+    raw["session_since"] = ctx.clock.time() if started_at is None else started_at
 
 
 def clear_task_session(task: Any) -> None:
@@ -158,7 +169,7 @@ def pm_session_info_for(ctx: Context, rec: dict[str, Any]) -> dict[str, Any] | N
     if rec.get("archived"):
         return None
     agent = rec.get("agent") or ""
-    if agent and agent != "claude":
+    if agent and agent not in ("claude", "codex"):
         return None
     repo = rec.get("repo") or ""
     pslug = registration_slug(rec) or (ctx.store.folder_project_slug(repo) if repo else "")
@@ -168,6 +179,8 @@ def pm_session_info_for(ctx: Context, rec: dict[str, Any]) -> dict[str, Any] | N
         if isinstance(recorded, dict) and recorded.get("kind"):
             return {**recorded, "hints": hints}
         # Explicitly cleared (start / rotate / external claim / archive): do not fall back to stale taken-in.json.
+        return None
+    if agent == "codex":
         return None
     # Legacy fallback for already-running PMs before agent_session existed: taken-in.json tracks the latest transcript.
     if not repo and not pslug:
@@ -279,6 +292,193 @@ def claude_sessions_for(
                        "score": score, "mtime": path.stat().st_mtime}
 
 
+_CODEX_META_ID_RE = re.compile(r'"(?:id|session_id)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+_CODEX_META_CWD_RE = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _codex_read_meta_head(path: Path, max_bytes: int = 256 << 10) -> tuple[str, str]:
+    """Read `(session_id, cwd)` from the opening lines of a Codex rollout JSONL.
+
+    Real Codex `session_meta` lines embed `base_instructions` (~30+ KiB), so `max_bytes` defaults
+    to 256 KiB and falls back to prefix regex extraction when a single `session_meta` line exceeds it.
+    """
+    sid = ""
+    cwd = ""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(max_bytes).decode("utf-8", "replace")
+    except OSError:
+        return "", ""
+    for line in head.split("\n")[:16]:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            if '"session_meta"' in line[:512]:
+                prefix = line[:4096]
+                if not sid:
+                    m_id = _CODEX_META_ID_RE.search(prefix)
+                    if m_id:
+                        try:
+                            val = json.loads(f'"{m_id.group(1)}"')
+                            if isinstance(val, str) and val:
+                                sid = val
+                        except ValueError:
+                            pass
+                if not cwd:
+                    m_cwd = _CODEX_META_CWD_RE.search(prefix)
+                    if m_cwd:
+                        try:
+                            val = json.loads(f'"{m_cwd.group(1)}"')
+                            if isinstance(val, str) and val:
+                                cwd = val
+                        except ValueError:
+                            pass
+                if sid and cwd:
+                    break
+            continue
+        if not isinstance(row, dict):
+            continue
+        rtype = row.get("type")
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        if rtype == "session_meta":
+            if not sid:
+                raw_id = payload.get("id") or payload.get("session_id")
+                if isinstance(raw_id, str) and raw_id:
+                    sid = raw_id
+            if not cwd and isinstance(payload.get("cwd"), str) and payload["cwd"]:
+                cwd = payload["cwd"]
+            if sid and cwd:
+                break
+        elif rtype == "turn_context" and not cwd:
+            if isinstance(payload.get("cwd"), str) and payload["cwd"]:
+                cwd = payload["cwd"]
+    return sid, cwd
+
+
+def _codex_stamp(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        return value
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else 0
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
+_CODEX_LAUNCH_WINDOW = 600  # Seconds allowed for launch and brief delivery.
+
+
+def _codex_launch_window(task: dict[str, Any]) -> tuple[float, float]:
+    worker = task.get("worker") or {}
+    start = _codex_stamp(worker.get("started_at")) if isinstance(worker, dict) else 0
+    start = start or _codex_stamp(task.get("session_since")) or _codex_stamp(task.get("started_at"))
+    if start:
+        return start, start
+    # Older records date dispatch to the minute, and may have waited in the ledger before dispatch.
+    for entry in reversed(task.get("log") or []):
+        if str(entry.get("text") or "").startswith("dispatched to "):
+            stamp = entry.get("at")
+            if start := _codex_stamp(stamp):
+                return start, start + (60 if len(str(stamp)) == 16 else 0)
+    start = created_at(task)
+    return start, start + 60
+
+
+def _launch_distance(started: float, window: tuple[float, float]) -> float:
+    return max(window[0] - started, started - window[1], 0)
+
+
+def _codex_file_fingerprint(path: Path) -> str:
+    try:
+        if path.is_file():
+            with path.open(encoding="utf-8") as stream:
+                prompt = stream.read((8 << 20) + 1)
+            if len(prompt) <= 8 << 20:
+                return codex_prompt_fingerprint(prompt)
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _legacy_escalation_fingerprint(ctx: Context, task: dict[str, Any]) -> str:
+    # Old escalations stamped session_since after delivery. Only the saved brief of that generation
+    # can identify a rollout started before the stamp.
+    escalations = task.get("escalations") or []
+    since = _codex_stamp(task.get("session_since"))
+    worker = task.get("worker") or {}
+    if not since or not escalations or (isinstance(worker, dict) and worker.get("started_at")):
+        return ""
+    latest = escalations[-1]
+    reported = _codex_stamp(latest.get("at")) if isinstance(latest, dict) else 0
+    if not reported or not 0 <= since - reported < 60:
+        return ""
+    return _codex_file_fingerprint(ctx.home.sent_dir / f"{task['id']}.escalated.md")
+
+
+def _codex_briefs(ctx: Context, task: dict[str, Any]) -> set[str]:
+    worker = task.get("worker")
+    saved = worker.get("prompt_sha256") if isinstance(worker, dict) else None
+    fingerprints = {codex_prompt_fingerprint(str(task.get("prompt") or ""))}
+    if isinstance(saved, str):
+        fingerprints.add(saved)
+    paths = [ctx.home.sent_dir / f"{task['id']}.md"]
+    if not saved and task.get("brief"):
+        paths.append(Path(task["brief"]))
+    fingerprints.update(_codex_file_fingerprint(path) for path in paths)
+    return fingerprints - {""}
+
+
+def _codex_prompt_score(prompt: str, task: dict[str, Any]) -> int:
+    if not prompt:
+        return 0
+    tid = task["id"]
+    first = prompt.splitlines()[0]
+    if pm_session(first) or helper_session(first):
+        return 0
+    if reviewer_session(first) and not (task.get("review_of") or tid.endswith("-review")):
+        return 0
+    owners = re.findall(r"^(?:Reporting \(task |汇报（任务 )(?:#\S+ )?([^\s)）]+)[)）][:：]\s*$", prompt, re.M)
+    if owners:
+        return 4 if set(owners) == {tid} else 0
+    declared = re.fullmatch(r"(?:Task(?: ID)?|任务(?: ID)?)[:：]\s*([\w.-]+)", first, re.I)
+    if declared:
+        return 3 if declared.group(1) == tid else 0
+    if first == tid:
+        return 3
+    # Compact legacy briefs instruct the worker to report. A command quoted in prose is not an assignment.
+    directive = re.fullmatch(r"(?:(?:[^\n]*[，。；：])?完成后运行\s+)?pm\.py update ([\w.-]+) --status (?:review|done)",
+                             prompt)
+    return 2 if directive and directive.group(1) == tid else 0
+
+
+def _normalized_place_variants(paths: list[str]) -> list[str]:
+    out: list[str] = []
+    for p in paths:
+        if not p:
+            continue
+        raw_p = str(Path(p))
+        if raw_p not in out:
+            out.append(raw_p)
+        try:
+            res_p = str(Path(p).resolve())
+            if res_p not in out:
+                out.append(res_p)
+        except OSError:
+            pass
+    return out
+
+
+def _excluded_codex_ids(ctx: Context, task: dict[str, Any], others: frozenset[str]) -> set[str]:
+    exclude = set(s for s in (task.get("prior_sessions") or []) if isinstance(s, str)) | set(others)
+    for rec in ctx.store.registrations():
+        kept = rec.get("agent_session")
+        if isinstance(kept, dict) and kept.get("kind") == "codex" and isinstance(kept.get("id"), str):
+            exclude.add(kept["id"])
+        exclude.update(s for s in (rec.get("retired_sessions") or []) if isinstance(s, str))
+    return exclude
+
+
 def codex_sessions_for(
     ctx: Context,
     task: Any,
@@ -286,25 +486,89 @@ def codex_sessions_for(
     others: frozenset[str] = frozenset(),
 ) -> Iterator[dict[str, Any]]:
     raw = _worker_raw_task(task)
-    since = created_at(raw) - 600
-    c_sessions = ctx.agents.codex_sessions
-    for path in c_sessions.rglob("rollout-*.jsonl") if c_sessions.is_dir() else []:
+    window = _codex_launch_window(raw)
+    cutoff = window[0] - (5 if raw.get("session_since") else _CODEX_LAUNCH_WINDOW)
+    escalation = _legacy_escalation_fingerprint(ctx, raw)
+    scan_since = window[0] - _CODEX_LAUNCH_WINDOW if escalation else cutoff
+    exclude = _excluded_codex_ids(ctx, raw, others)
+    root = ctx.agents.codex_sessions
+    if not root.is_dir() or not places:
+        return
+    root = root.resolve()
+    places_set = set(_normalized_place_variants(places))
+    task_dirs = _normalized_place_variants(task_workdirs_for(ctx, raw))
+    peers = None
+    briefs = _codex_briefs(ctx, raw)
+    for path in root.rglob("rollout-*.jsonl"):
         try:
-            if path.stat().st_mtime < since:
+            mtime = path.stat().st_mtime
+            if mtime < scan_since or not path.resolve().is_relative_to(root):
                 continue
-            text = path.read_text(errors="replace")
-            meta = (json.loads(text.split("\n", 1)[0]) or {}).get("payload") or {}
-        except (OSError, ValueError, AttributeError):
+        except OSError:
             continue
-        cwd = str(meta.get("cwd") or "")
-        if not meta.get("id") or not any(cwd == p or cwd.startswith(p + "/") for p in places):
+        sid, cwd = _codex_read_meta_head(path)
+        if not sid or sid in exclude or not cwd:
             continue
-        if str(meta["id"]) in others:
+        cwd_dirs = _normalized_place_variants([cwd])
+        in_task_dir = any(in_scope(c, p) for p in task_dirs for c in cwd_dirs)
+        if not in_task_dir and not places_set.intersection(cwd_dirs):
             continue
-        score = session_score(text, raw["id"])
+        meta, prompt = codex_opening(path)
+        if meta.get("id") != sid:
+            continue
+        started = _codex_stamp(meta.get("timestamp"))
+        prompt = re.sub(r'^<hc\b[^>]*>|</hc>$', '', prompt.strip()).strip()
+        distance = _launch_distance(started, window) if started and window[0] else None
+        if distance is not None and distance > _CODEX_LAUNCH_WINDOW:
+            continue
+        fingerprint = codex_prompt_fingerprint(prompt)
+        exact_escalation = bool(escalation and escalation == fingerprint)
+        if (started or mtime) < cutoff and not exact_escalation:
+            continue
+        if exact_escalation or fingerprint in briefs:
+            if not in_task_dir or distance is None:
+                continue
+            # Identical briefs can be dispatched to two tasks before either records a session.
+            if peers is None:
+                peers = [t for t in Ledger(ctx).raw_tasks() if t["id"] != raw["id"]
+                         and dispatched_with(t)[0] in ("", "codex")]
+            if any(_same_codex_brief(ctx, peer, cwd_dirs, started, distance, prompt) for peer in peers):
+                continue
+            score = 5
+        else:
+            score = _codex_prompt_score(prompt, raw)
+            if score == 2 and (not in_task_dir or distance is None):
+                continue
         if score:
-            yield {"kind": "codex", "id": str(meta["id"]), "path": str(path), "cwd": cwd, "score": score,
-                   "mtime": path.stat().st_mtime}
+            yield {"kind": "codex", "id": sid, "path": str(path), "cwd": cwd, "score": score,
+                   "mtime": mtime, "distance": distance}
+
+
+def _same_codex_brief(ctx, peer, cwd_dirs, started, distance, prompt):
+    window = _codex_launch_window(peer)
+    if window[0] and _launch_distance(started, window) > distance:
+        return False
+    dirs = _normalized_place_variants(task_workdirs_for(ctx, peer))
+    if not any(in_scope(c, p) for p in dirs for c in cwd_dirs):
+        return False
+    return codex_prompt_fingerprint(prompt) in _codex_briefs(ctx, peer)
+
+
+def _unique_codex_session(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not candidates:
+        return None
+    best = max(s["score"] for s in candidates)
+    matches = [s for s in candidates if s["score"] == best]
+    if len({s["id"] for s in matches}) > 1:
+        if any(s["distance"] is None for s in matches):
+            return None
+        nearest = min(s["distance"] for s in matches)
+        if nearest > _CODEX_LAUNCH_WINDOW:
+            return None
+        matches = [s for s in matches if s["distance"] == nearest]
+        if len({s["id"] for s in matches}) != 1:
+            return None
+    return max(matches, key=lambda s: s["mtime"])
 
 
 def _agy_uri_to_path(uri: str) -> str:
@@ -503,10 +767,19 @@ def _find_session_impl(ctx: Context, task: Any, old_cwd: str = "") -> dict[str, 
         path = reader.transcript(kept) if reader is not None else None
         if path:
             return {"kind": "agy", "id": kept["id"], "path": str(path), "cwd": ""}
+    if kept.get("kind") == "codex" and kept.get("id") and kind in ("", "codex"):
+        reader = ctx.agents.sessions_reader()
+        path = reader.transcript(kept) if reader is not None else None
+        if path:
+            _, cwd = _codex_read_meta_head(path)
+            return {"kind": "codex", "id": kept["id"], "path": str(path), "cwd": cwd or first_cwd(path)}
+        return None
     places = session_places_for(ctx, raw, old_cwd)
     others = claimed_sessions_for(ctx, raw)
+    codex = (_unique_codex_session(list(codex_sessions_for(ctx, raw, places, others)))
+             if kind in ("", "codex") else None)
     found = (list(claude_sessions_for(ctx, raw, places, others)) if kind in ("", "claude") else []) \
-        + (list(codex_sessions_for(ctx, raw, places, others)) if kind in ("", "codex") else []) \
+        + ([codex] if codex else []) \
         + (list(agy_sessions_for(ctx, raw, places, others)) if kind in ("", "agy") else [])
     found.sort(key=lambda s: (s["score"], s["mtime"]), reverse=True)
     return found[0] if found else None
@@ -526,12 +799,51 @@ def dispatched_with(task: Any) -> tuple[str, str, str]:
     return raw.get("kind") or "", "", ""
 
 
+def _codex_worker_binding(ctx, task, transcript, sid):
+    """Verify the native thread ID against a root rollout in the session store."""
+    if pm_sessions is None:
+        return None
+    if transcript:
+        path = Path(transcript).resolve()
+        if path.suffix != ".jsonl" or not path.is_relative_to(ctx.agents.codex_sessions.resolve()):
+            return None
+    elif pm_sessions.valid_session_id(sid):
+        reader = ctx.agents.sessions_reader()
+        path = reader.transcript({"kind": "codex", "id": sid}) if reader else None
+        if not path:
+            return None
+    else:
+        return None
+    meta, _ = codex_opening(path, meta_only=True)
+    actual = meta.get("id")
+    if not pm_sessions.valid_session_id(actual) or (sid and actual != sid):
+        return None
+    if not isinstance(meta.get("cwd"), str) or not meta["cwd"] or not _cwd_matches_task_for(ctx, task, meta["cwd"]):
+        return None
+    if actual in _excluded_codex_ids(ctx, task, claimed_sessions_for(ctx, task)):
+        return None
+    return {"kind": "codex", "id": actual, "path": str(path)}
+
+
 def remember_session_for(ctx: Context, task: Any) -> None:
-    """A Claude Code session that writes to the ledger from the task's own terminal is the task's agent."""
+    """Record a native session when it writes to its own task from its worker terminal."""
     raw = _worker_raw_task(task)
-    sid = ctx.env.get("CLAUDE_CODE_SESSION_ID", "")
-    if sid and ctx.pane and raw.get("pane") == ctx.pane and not _worker_caller(ctx).pm_record_for_pane(ctx.pane):
-        raw["session"] = {"kind": "claude", "id": sid}
+    if not ctx.pane or raw.get("pane") != ctx.pane:
+        return
+    kind = dispatched_with(raw)[0]
+    if kind == "codex":
+        sid = ctx.env.get("CODEX_THREAD_ID")
+        if not sid or valid_recorded_session(raw):
+            return
+        own, _ = worker_task_for_hook_for(ctx)
+        if own and own["id"] == raw["id"]:
+            wanted = _codex_worker_binding(ctx, raw, "", sid)
+            if wanted:
+                raw["session"] = wanted
+    elif kind in ("", "claude"):
+        sid = ctx.env.get("CLAUDE_CODE_SESSION_ID")
+        if sid and not _worker_caller(ctx).pm_record_for_pane(ctx.pane):
+            raw["session"] = {"kind": "claude", "id": sid}
 
 
 def worker_task_for_hook_for(ctx: Context, cwd: str = "") -> tuple[dict[str, Any] | None, bool]:
@@ -577,50 +889,60 @@ def worker_task_for_hook_for(ctx: Context, cwd: str = "") -> tuple[dict[str, Any
 
 
 def remember_worker_session_for(ctx: Context, transcript: str = "", session_id: str = "", cwd: str = "") -> None:
-    """Record a running Claude Code worker's session on tasks/<id>.json at turn start / startup."""
+    """Record a verified worker's session on tasks/<id>.json at turn start / startup."""
     task, hc_verified = worker_task_for_hook_for(ctx, cwd)
     if not task:
         return
     dispatched_kind = dispatched_with(task)[0]
-    if dispatched_kind and dispatched_kind != "claude":
-        return
-    env_sid = ctx.env.get("CLAUDE_CODE_SESSION_ID", "")
-    sid = session_id or env_sid
-    path_in_claude = False
-    if transcript:
-        p = Path(transcript)
-        try:
-            path_in_claude = p.suffix == ".jsonl" and p.resolve().is_relative_to(ctx.agents.claude_projects.resolve())
-        except (OSError, ValueError):
-            path_in_claude = False
-        if not sid and path_in_claude:
-            sid = p.stem
-    if not sid:
-        return
-    valid = (pm_sessions.valid_session_id(sid) if pm_sessions is not None
-             else bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", sid) and ".." not in sid))
-    if not valid:
-        return
-    if not env_sid and dispatched_kind != "claude" and not path_in_claude:
+    kind = dispatched_kind or "claude"
+    if kind == "codex":
+        if valid_recorded_session(task):
+            return
+        wanted = _codex_worker_binding(ctx, task, transcript, session_id or ctx.env.get("CODEX_THREAD_ID"))
+        if not wanted:
+            return
+        sid = wanted["id"]
+    elif kind == "claude":
+        env_sid = ctx.env.get("CLAUDE_CODE_SESSION_ID", "")
+        sid = session_id or env_sid
+        path_in_claude = False
+        if transcript:
+            p = Path(transcript)
+            try:
+                path_in_claude = p.suffix == ".jsonl" and p.resolve().is_relative_to(ctx.agents.claude_projects.resolve())
+            except (OSError, ValueError):
+                path_in_claude = False
+            if not sid and path_in_claude:
+                sid = p.stem
+        if not sid:
+            return
+        valid = (pm_sessions.valid_session_id(sid) if pm_sessions is not None
+                 else bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", sid) and ".." not in sid))
+        if not valid:
+            return
+        if not env_sid and dispatched_kind != "claude" and not path_in_claude:
+            return
+        wanted = {"kind": kind, "id": sid}
+    else:
         return
     if sid in (task.get("prior_sessions") or []):
         return
-    wanted = {"kind": "claude", "id": sid}
     existing = valid_recorded_session(task)
     if existing == wanted:
         return
-    if existing and not hc_verified:
-        return  # in TUI, never overwrite an already-recorded session with a different one
+    if existing and (kind == "codex" or not hc_verified):
+        return
 
     def _set_worker_session(cur: dict[str, Any] | None) -> dict[str, Any] | None:
         if cur is None:
             return None
         if (cur.get("pane") != ctx.pane or cur.get("status") not in ACTIVE
-                or (dispatched_with(cur)[0] not in ("", "claude"))
+                or cur.get("session_since") != task.get("session_since")
+                or (dispatched_with(cur)[0] not in ("", kind))
                 or sid in (cur.get("prior_sessions") or [])):
             return None
         cur_existing = valid_recorded_session(cur)
-        if cur_existing == wanted or (cur_existing and not hc_verified):
+        if cur_existing == wanted or (cur_existing and (kind == "codex" or not hc_verified)):
             return None
         cur["session"] = wanted
         return cur

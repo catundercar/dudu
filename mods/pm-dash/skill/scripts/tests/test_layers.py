@@ -23,12 +23,12 @@ PMLIB = Path(__file__).resolve().parent.parent / "pmlib"
 
 # Bottom to top. A key is a module or a folder of pmlib, as a path without .py; the longest key that matches wins.
 LAYERS = {
-    "__init__": 0, "errors": 0, "osutil": 0,
+    "__init__": 0, "errors": 0, "osutil": 0, "contracts": 0,
     "config": 1, "context": 1, "home": 1, "store": 1, "gitrepo": 1, "procs": 1, "terminals": 1, "agents": 1,
     "ledger": 2, "project": 2, "project/turn_reducer": 2, "caller": 2, "memory": 2,
     "messaging": 2,
     "events": 3, "workers": 3, "review": 3, "reactions": 3, "landing": 3, "manager": 3, "helpers": 3, "library": 3,
-    "homemove": 3, "discord": 3, "reports": 3, "nodes": 3,
+    "homemove": 3, "discord": 3, "reports": 3, "nodes": 3, "quick": 3,
     "cli": 4, "commands": 4, "hooks": 4, "views": 4,
     "compat": 4,  # the forwarding module behind `import pm`; it finds the package's modules at run time
 }
@@ -45,6 +45,7 @@ ARROWS = {
     "helpers": {"workers", "events"},
     "reports": {"reactions", "review", "workers", "helpers", "events"},
     "nodes": {"reports", "reactions", "review", "workers", "helpers", "events"},
+    "quick": {"manager", "workers", "events", "discord"},
 }
 # (module, outermost function, imported module): the few stdlib late imports, all for commands that are not
 # long-running processes' code paths at import time (Discord, the browser board, the self-hosted HTTP carrier).
@@ -86,6 +87,7 @@ RAW_TERMINAL_HOME = ("messaging/transports/", "terminals/")
 # pool's `/fast`, a TUI pane's launch command), and how many calls each module may make. A new one is a design change.
 BOOTSTRAP_SITES = {
     ("manager/service", "bootstrap_shell_exec"): 2,
+    ("manager/service", "bootstrap_pane_exec"): 1,
     ("workers/codex_pool", "init_session_flag"): 1,
     ("manager/rotate", "bootstrap_pane_exec"): 1,
     ("workers/reattach", "bootstrap_pane_exec"): 1,

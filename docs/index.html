@@ -1,3 +1,6 @@
+---
+layout: null
+---
 <!doctype html>
 <html lang="en">
 <head>
@@ -89,98 +92,9 @@
   ]
 }
 </script>
-<script>
-(() => {
-  let mode = "system";
-  try { mode = localStorage.getItem("theme") || "system"; } catch {}
-  const q = matchMedia("(prefers-color-scheme: dark)");
-  const apply = () => {
-    const root = document.documentElement;
-    if (mode === "system") delete root.dataset.theme; else root.dataset.theme = mode;
-    document.querySelectorAll("button.theme").forEach((b) => { b.dataset.mode = mode; b.title = "Theme: " + mode; });
-  };
-  q.addEventListener("change", apply);
-  window.cycleTheme = () => {
-    mode = { system: "light", light: "dark", dark: "system" }[mode];
-    try { mode === "system" ? localStorage.removeItem("theme") : localStorage.setItem("theme", mode); } catch {}
-    apply();
-  };
-  apply();
-  document.addEventListener("DOMContentLoaded", apply);
-})();
-</script>
+<script src="site.js"></script>
+<link rel="stylesheet" href="site.css">
 <style>
-:root {
-  --bg: #fafafa;
-  --card: #ffffff;
-  --ink: #111112;
-  --ink2: #4a4a50;
-  --ink3: #85858c;
-  --line: #e4e4e7;
-  --code: #f4f4f5;
-  --ok: #2f8a4c;
-  --accent: #d97757;
-  --shadow: 0 1px 2px rgba(0,0,0,.04), 0 18px 48px -18px rgba(0,0,0,.22);
-}
-:root[data-theme="dark"] {
-  --bg: #0b0b0c;
-  --card: #151517;
-  --ink: #f2f2f3;
-  --ink2: #b3b3ba;
-  --ink3: #7a7a82;
-  --line: #26262a;
-  --code: #131315;
-  --ok: #7cc58f;
-  --accent: #e08263;
-  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 24px 64px -24px rgba(0,0,0,.85);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #0b0b0c;
-    --card: #151517;
-    --ink: #f2f2f3;
-    --ink2: #b3b3ba;
-    --ink3: #7a7a82;
-    --line: #26262a;
-    --code: #131315;
-    --ok: #7cc58f;
-    --accent: #e08263;
-    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 24px 64px -24px rgba(0,0,0,.85);
-  }
-}
-
-* { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-padding-top: 76px; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--ink);
-  font: 16px/1.65 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
-a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--line); }
-a:hover { text-decoration-color: currentColor; }
-code, pre { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
-code { font-size: .9em; background: var(--code); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
-img { display: block; max-width: 100%; height: auto; }
-svg { display: block; }
-.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
-
-/* bar */
-nav { position: sticky; top: 0; z-index: 10; backdrop-filter: saturate(1.4) blur(14px); -webkit-backdrop-filter: saturate(1.4) blur(14px); background: color-mix(in srgb, var(--bg) 78%, transparent); border-bottom: 1px solid var(--line); }
-nav .wrap { display: flex; align-items: center; gap: 8px; height: 60px; }
-.brand { display: flex; align-items: center; gap: 9px; margin-right: auto; font-weight: 650; font-size: 17px; letter-spacing: -.01em; text-decoration: none; }
-.brand svg { width: 22px; height: 22px; }
-.icon-btn { position: relative; display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--line); background: transparent; color: var(--ink2); cursor: pointer; padding: 0; flex: none; text-decoration: none; transition: color .15s, border-color .15s, background-color .15s; }
-.icon-btn:hover { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 22%, var(--line)); }
-.icon-btn:active { transform: translateY(1px); }
-.icon-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.icon-btn svg { width: 16px; height: 16px; }
-.icon-btn.bare { border-color: transparent; }
-.icon-btn.bare:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); border-color: transparent; }
-.theme svg { display: none; }
-.theme[data-mode="system"] .i-system, .theme[data-mode="light"] .i-light, .theme[data-mode="dark"] .i-dark { display: block; }
-
 /* hero */
 .hero { padding: 80px 0 40px; }
 .eyebrow { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink3); margin: 0 0 16px; }
@@ -289,24 +203,7 @@ footer .brand-mark svg { width: 16px; height: 16px; }
 </head>
 <body>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5v3.75a4.25 4.25 0 0 0 8.5 0V10.5"/><path d="M12 10.5v3.75a4.25 4.25 0 0 0 8.5 0V10.5"/><circle cx="7.75" cy="5.4" r="1.7" fill="currentColor" stroke="none"/><circle cx="16.25" cy="5.4" r="1.7" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="github" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol>
-  <symbol id="book" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.25c1.9-.7 3.75-.55 5.5.6v9.4c-1.75-1.15-3.6-1.3-5.5-.6z"/><path d="M13.5 3.25c-1.9-.7-3.75-.55-5.5.6v9.4c1.75-1.15 3.6-1.3 5.5-.6z"/></symbol>
-  <symbol id="copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="2"/><path d="M10.75 5.25V4a1.75 1.75 0 0 0-1.75-1.75H4A1.75 1.75 0 0 0 2.25 4v5A1.75 1.75 0 0 0 4 10.75h1.25"/></symbol>
-  <symbol id="check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5l3 3 6.5-7"/></symbol>
-</svg>
-
-<nav><div class="wrap">
-  <a class="brand" href="./" aria-label="dudu home"><svg aria-hidden="true"><use href="#mark"/></svg>dudu</a>
-  <a class="icon-btn bare" href="https://github.com/catundercar/dudu/blob/main/docs/guide.md" aria-label="Guide" title="Guide"><svg aria-hidden="true"><use href="#book"/></svg></a>
-  <a class="icon-btn bare" href="https://github.com/catundercar/dudu" aria-label="dudu on GitHub" title="Source on GitHub"><svg aria-hidden="true"><use href="#github"/></svg></a>
-  <button class="icon-btn theme" type="button" aria-label="Theme" title="Theme: system" onclick="cycleTheme()">
-    <svg class="i-system" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25v11.5A5.75 5.75 0 0 0 8 2.25z" fill="currentColor" stroke="none"/></svg>
-    <svg class="i-light" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.06 1.06M11.54 11.54l1.06 1.06M3.4 12.6l1.06-1.06M11.54 4.46l1.06-1.06"/></svg>
-    <svg class="i-dark" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 9.6A5.75 5.75 0 0 1 6.4 2.5a5.75 5.75 0 1 0 7.1 7.1z"/></svg>
-  </button>
-</div></nav>
+{% include navigation.html %}
 
 <main class="wrap">
   <header class="hero">
@@ -334,12 +231,12 @@ footer .brand-mark svg { width: 16px; height: 16px; }
     </figure>
 
     <figure class="tab-panel" data-panel="quote">
-      <div class="shot"><video src="quote-and-at.mp4" width="1920" height="1230" autoplay loop muted playsinline preload="metadata" aria-label="Composer Quote and @ mentions: clicking Quote on a message to snap a chip into the composer, then typing @ to attach a thread and a library spec"></video></div>
+      <div class="shot"><video src="quote-and-at.mp4" width="1920" height="1230" loop muted playsinline preload="none" aria-label="Composer Quote and @ mentions: clicking Quote on a message to snap a chip into the composer, then typing @ to attach a thread and a library spec"></video></div>
       <figcaption><span><strong>Quote &amp; @ mentions:</strong> click Quote on any message or type <code>@</code> to attach threads, library docs, or files as inline chips.</span><span>Real UI · toy demo repo</span></figcaption>
     </figure>
 
     <figure class="tab-panel" data-panel="libmem">
-      <div class="shot"><video src="library-memory.mp4" width="1920" height="1230" autoplay loop muted playsinline preload="metadata" aria-label="Library and Memory side panel: opening greeting-spec.md in Library, then switching to Memory to inspect a decision verified in the log"></video></div>
+      <div class="shot"><video src="library-memory.mp4" width="1920" height="1230" loop muted playsinline preload="none" aria-label="Library and Memory side panel: opening greeting-spec.md in Library, then switching to Memory to inspect a decision verified in the log"></video></div>
       <figcaption><span><strong>Library &amp; Memory:</strong> read markdown specs right beside the chat and inspect project decisions verified against the log.</span><span>Real UI · toy demo repo</span></figcaption>
     </figure>
 
@@ -427,7 +324,7 @@ cd dudu
       <li>Python 3</li>
       <li>Git</li>
     </ul>
-    <p class="next">Then restart your agent sessions, open one in your project inside Herdr, and ask it to manage the project. The <a href="https://github.com/catundercar/dudu/blob/main/docs/guide.md">guide</a> covers getting started, configuration and uninstalling.</p>
+    <p class="next">Then restart your agent sessions, open one in your project inside Herdr, and ask it to manage the project. The <a href="{{ '/guide.html' | relative_url }}">guide</a> covers getting started, configuration and uninstalling.</p>
   </section>
 
   <section id="faq">
@@ -455,7 +352,7 @@ cd dudu
 
 <footer><div class="wrap">
   <span><span class="brand-mark"><svg aria-hidden="true"><use href="#mark"/></svg></span>dudu · <a href="https://github.com/catundercar/dudu/blob/main/LICENSE">MIT License</a></span>
-  <a class="icon-btn bare" href="https://github.com/catundercar/dudu/blob/main/docs/guide.md" aria-label="Guide" title="Guide"><svg aria-hidden="true"><use href="#book"/></svg></a>
+  <a class="icon-btn bare" href="{{ '/guide.html' | relative_url }}" aria-label="Guide" title="Guide"><svg aria-hidden="true"><use href="#book"/></svg></a>
   <a class="icon-btn bare" href="https://github.com/catundercar/dudu" aria-label="dudu on GitHub" title="Source on GitHub"><svg aria-hidden="true"><use href="#github"/></svg></a>
 </div></footer>
 
@@ -485,6 +382,14 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   });
 });
 </script>
-<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "28b55ea1ba3e4bf486d4cafd6c6ec93b"}'></script><!-- End Cloudflare Web Analytics -->
+<script>
+if (location.hostname === "catundercar.github.io") {
+  const beacon = document.createElement("script");
+  beacon.type = "module";
+  beacon.src = "https://static.cloudflareinsights.com/beacon.min.js";
+  beacon.dataset.cfBeacon = '{"token": "28b55ea1ba3e4bf486d4cafd6c6ec93b"}';
+  document.head.append(beacon);
+}
+</script>
 </body>
 </html>

@@ -2,6 +2,17 @@
 
 All notable changes to dudu. Dates are UTC.
 
+## v0.4.0 (2026-12-05)
+
+Full bilingual release notes: [v0.4.0](https://github.com/catundercar/dudu/releases/tag/v0.4.0)
+
+- **Always-On PM (P0–P4):** Detached project services (`pm.py service`), durable project timers (`pm.py timer`), paced user outbox with zero-token 24h stale reminders (`pm.py outbox`), deferred approvals for high-risk actions (`pm.py approval`), and idle PM dormancy with cold native resume (`pm.py dormancy`, on by default after ~55 minutes of inactivity).
+- **Project-Linked Temporary Sessions (QuickSession):** Launch sandboxed no-workspace chats, optionally link/unlink to a registered project (`--project`, `quick link`/`unlink`), hand off summaries to the project PM or Library (`quick handoff`), give PMs zero-token read-only awareness (`quick ls --project`, `quick summary`), and include linked sessions in 24h Outbox stale reminders.
+- **Restricted PM Orchestration & Three-Engine Hard Guardrails:** Durable SQLite async action queue with trackable receipts, cancellation, and real cross-engine `rotate --kind`, backed by deterministic `PreToolUse` guardrails across Claude Code, Codex, and `agy`.
+- **Cross-Model Advisor (`pm.py advise`):** Reusable read-only advisor seats on a different model/engine with `--diff`/file attachments, call budgets, visual profile picker, and `/advisor` & `/advise` composer commands.
+- **Task-Level Multi-Repo Diff & ~75% Slimmer Briefs:** Unified cross-repo task diff review, task-ranked top-10 memory recall in dispatch briefs, and lower-latency end-to-end message delivery.
+- **GitHub Pages Docs Site & Workspace Polish:** Multi-chapter Jekyll docs site with Mermaid diagrams, task manual/7-day auto-archiving, Claude-style inline quote remarks, clickable `hc:tXXX` agent pills, native Codex worker transcripts, and shared ESM/JSON Schema domain contracts (`shared/`, `pmlib/contracts/`).
+
 ## v0.3.1 (2026-11-28)
 
 - Remote means a project on another machine: create it there (New project → Machine) and open, drive, archive and restore it from this desktop. Its PM and workers run on that machine.

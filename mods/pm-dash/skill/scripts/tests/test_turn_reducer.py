@@ -79,7 +79,7 @@ class EndpointAndIdentityTests(unittest.TestCase):
             "epoch": 2,
             "endpoint": {
                 "runtime": "hc",
-                "machine": "mac-mini",
+                "machine": "remote-a",
                 "terminal": "t9",
                 "workspace": "ws_1",
                 "fg_pid": 7711,
@@ -88,7 +88,7 @@ class EndpointAndIdentityTests(unittest.TestCase):
         }
         ep = tr.record_endpoint(rec)
         assert ep is not None
-        self.assertEqual(ep.uid, "hc:mac-mini:t9")
+        self.assertEqual(ep.uid, "hc:remote-a:t9")
         self.assertEqual(ep.agent_kind, "codex")
         self.assertEqual(ep.fg_pid, 7711)
         self.assertEqual(ep.epoch, 2)

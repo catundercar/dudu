@@ -20,7 +20,7 @@ from ..agents.turn_adapters import adapter_for
 from ..context import Context
 from ..home import project_slug
 from ..messaging.address import Endpoint, LogicalAddress, parse_legacy_endpoint, safe_endpoint_uid
-from ..messaging.envelope import P2_RESUME, P4_BATCH, Envelope, new_env_id
+from ..messaging.envelope import P2_RESUME, P4_BATCH, Envelope, new_env_id, uses_user_anchor
 from ..messaging.mailbox import MailboxItem, MailboxStore
 from ..messaging.principal import Principal
 from ..messaging.router import (
@@ -30,12 +30,13 @@ from ..messaging.router import (
     Router,
     RoutingSnapshot,
 )
-from ..messaging.transport import AsyncDeliverHandle, DeliverOutcome
+from ..messaging.transport import PM_SEND_TIMEOUT_S, AsyncDeliverHandle, DeliverOutcome
 from ..messaging.transports.local_hc import LocalHcTransport
 from ..messaging.transports.remote_hc import RemoteHcTransport
-from ..messaging.typist import close_if_no_reply, transport_for, typed_meta
+from ..messaging.typist import close_if_no_reply, now_ms_of, transport_for, typed_meta
 from ..osutil import clip, unfailing
 from ..procs import supervisor_env
+from ..project import dormancy as dormancy_mod
 from ..project.conversation import Conversation
 from ..project.project import ProjectRegistry
 from ..project.turn_reducer import (
@@ -53,6 +54,9 @@ from ..project.turn_reducer import (
     turn_config_from_dict,
 )
 from ..project.turn_state import TurnTracker
+from ..project.rotation import Rotation
+from ..project.rotation_marker import waiting as rotation_waiting
+from ..store import registration_slug
 from ..terminals.screen import classify_stuck_screen, known_prompt_action
 from .deliver import Delivery
 
@@ -578,6 +582,8 @@ class ProjectSupervisor:
                     if not mailbox.acquire_typist_lease(ep.uid, owner_pid, ttl_ms=10_000, now_ms=now_ms, owner=self._lease_owner):
                         continue
                     try:
+                        if self.ctx.hc.read(term) != screen:
+                            continue
                         ok = bool(transport.unblock_prompt(ep, keys))
                     finally:
                         mailbox.release_typist_lease(ep.uid, owner_pid, owner=self._lease_owner)
@@ -809,7 +815,7 @@ class ProjectSupervisor:
         fg_pid = ep.fg_pid if ep is not None else None
         agent_kind = (ep.agent_kind if ep is not None else "") or str(rec.get("agent") or "").strip().lower()
 
-        seat_starting = self.tracker.files.next_session.is_file()
+        seat_starting = rotation_waiting(self.tracker.files, self.ctx.clock.time())
         has_unanswered = bool(
             t_state in ("exited", "finished", "removed", "offline")
             and self.tracker.files.pm_mailbox.is_dir()
@@ -1038,7 +1044,7 @@ class EndpointDriver:
         self.tracker = TurnTracker(ctx, self.repo or self.slug)
         self._transport = transport
         self._router = router if router is not None else Router()
-        self._active: dict[str, tuple[str, AsyncDeliverHandle, Endpoint, int, int, Any]] = {}
+        self._active: dict[str, tuple[MailboxItem, AsyncDeliverHandle, Endpoint, int, int, Any]] = {}
         # Lease owner token of this driver: unique per driver, so an in-process `deliver_under_typist_lock`
         # (same pid) is still excluded while this driver's send is in flight.
         self._lease_owner = f"{os.getpid()}:driver:{os.urandom(4).hex()}"
@@ -1046,6 +1052,23 @@ class EndpointDriver:
     def has_inflight(self) -> bool:
         """True while an async send started by this driver has not settled (its lease must keep being renewed)."""
         return bool(self._active)
+
+    def cancel_stale_sends(self, current: Endpoint | None) -> bool:
+        """Retire our outstanding hc send before a different session can use its mailbox/lease."""
+        for uid, (pending, handle, old, _, _, _) in list(self._active.items()):
+            if current is not None and (uid, old.epoch) == (current.uid, current.epoch):
+                continue
+            handle.cancel()
+            if handle.poll() is None:
+                return False
+            mailbox = self.tracker.pm_mailbox
+            # A result obtained after losing ownership cannot confirm delivery in the replacement session.
+            # Only clear our own unresolved intent: hooks or another typist may already have advanced it.
+            if pending.intent:
+                mailbox.clear_intent(pending.envelope.env_id, expected_intent=pending.intent)
+            self._active.pop(uid)
+            mailbox.release_typist_lease(uid, os.getpid(), owner=self._lease_owner)
+        return True
 
     def _transport_for(self, endpoint: Endpoint) -> Any:
         if self._transport is not None:
@@ -1091,6 +1114,7 @@ class EndpointDriver:
             typed_item = mailbox.transition(
                 env_id,
                 "typed",
+                from_states=("accepted",),
                 now_ms=now_ms,
                 attempts=attempt,
                 endpoint_epoch=int(endpoint.epoch or 1),
@@ -1099,6 +1123,10 @@ class EndpointDriver:
                 clear_intent=True,
                 meta=typed_meta(cur, outcome),
             )
+            if typed_item.state != "typed":
+                if callable(on_typed):
+                    on_typed(typed_item, outcome)
+                return outcome
             typed_item = close_if_no_reply(mailbox, typed_item, outcome, now_ms)
             obs: dict[str, Any] = {
                 "src": "supervisor",
@@ -1154,13 +1182,16 @@ class EndpointDriver:
                 continue
             pre_turn = int(intent.get("pre_turn") or 0)
             pre_sms = int(intent.get("pre_status_ms") or 0)
-            advanced = (pre_turn > 0 and cur_turn > pre_turn) or (
-                pre_sms > 0 and cur_sms > pre_sms and a_state == "working"
+            # Older mailbox snapshots stored the epoch on the item, before it was included in each intent.
+            intent_epoch = int(intent.get("endpoint_epoch") or item.endpoint_epoch or 0)
+            advanced = intent_uid == endpoint.uid and intent_epoch == endpoint.epoch and (
+                (pre_turn > 0 and cur_turn > pre_turn) or (pre_sms > 0 and cur_sms > pre_sms and a_state == "working")
             )
             if advanced:
                 mailbox.transition(
                     item.envelope.env_id,
                     "typed",
+                    from_states=("accepted",),
                     now_ms=now_ms,
                     attempts=int(intent.get("attempt") or item.next_attempt()),
                     endpoint_epoch=int(endpoint.epoch or 1),
@@ -1238,6 +1269,12 @@ class EndpointDriver:
         on_undelivered_alert: Any = None,
     ) -> tuple[DeliverOutcome | None, float | None]:
         """Run one non-blocking single-typist pass on the project's PM endpoint."""
+        rotation_hold = ep_snap_override.rotation_hold if ep_snap_override else ""
+        if ep_snap_override is None:
+            rotation = Rotation(self.ctx, registration_slug(rec) or self.slug, rec.get("repo") or self.repo)
+            rotation_hold = rotation.reconcile()
+            if rotation_hold == "changed":
+                return None, 0
         now_ms = int(float(self.ctx.clock.time()) * 1000)
         self.tracker.ensure_mailbox_migrated()
         mailbox = self.tracker.pm_mailbox
@@ -1268,7 +1305,8 @@ class EndpointDriver:
         try:
             if active_entry is not None:
                 # Our own send is in flight: poll it (even if the lease could not be renewed, settling types nothing).
-                act_env_id, handle, act_ep, started_ms, attempt, act_on_typed = active_entry
+                pending_item, handle, act_ep, started_ms, attempt, act_on_typed = active_entry
+                act_env_id = pending_item.envelope.env_id
                 outcome = handle.poll()
                 if outcome is None:
                     if (now_ms - started_ms) >= WAIT_DRAFT_FLAG_MS:
@@ -1280,6 +1318,7 @@ class EndpointDriver:
                 if item is not None:
                     # Report to this pass's caller: the callback stored when the send started belongs to a pass
                     # that already returned (its collector is gone), so the deliverer would never see the typed batch.
+                    now_ms = now_ms_of(self.ctx)
                     settled = self._settle_deliver_outcome(
                         mailbox, item, act_ep, outcome, attempt=attempt, now_ms=now_ms,
                         on_typed=on_typed if callable(on_typed) else act_on_typed,
@@ -1291,7 +1330,8 @@ class EndpointDriver:
                 if not have_lease:
                     return None, 0.5
 
-            self._reconcile_stale_intents(mailbox, ep, info, now_ms=now_ms)
+            if not rotation_hold:
+                self._reconcile_stale_intents(mailbox, ep, info, now_ms=now_ms)
             self._check_undelivered_alerts(mailbox, now_ms, on_undelivered_alert=on_undelivered_alert)
 
             pending = mailbox.pending_for_endpoint(ep.uid)
@@ -1324,7 +1364,8 @@ class EndpointDriver:
                     link_state="connected" if t_state == "live" else "disconnected",
                     turn_phase=phase_cur,
                     last_turn_stopped=last_stopped,
-                    seat_starting=self.tracker.files.next_session.is_file(),
+                    seat_starting=rotation_hold == "starting",
+                    rotation_hold=rotation_hold,
                     recovery_hold=incident_holds_batch(st_cur),
                     blocking_dialog=(a_state == "blocked"),
                 )
@@ -1379,19 +1420,21 @@ class EndpointDriver:
                     if hint_line:
                         occ_hint = hint_line
 
-                mailbox.record_intent(
+                pending_item = mailbox.record_intent(
                     item.envelope.env_id,
+                    user_anchor=uses_user_anchor(item.envelope),
                     pre_turn=cur_turn,
                     pre_status_ms=cur_sms,
                     pre_working=(a_state == "working"),
                     attempt=attempt,
                     endpoint_uid=ep.uid,
+                    endpoint_epoch=ep.epoch,
                     now_ms=now_ms,
                 )
 
                 kw: dict[str, Any] = {
                     "if_idle": bool(dec.if_idle_only and a_state not in ("done", "error")),
-                    "timeout_s": 70.0,
+                    "timeout_s": PM_SEND_TIMEOUT_S,
                 }
                 if isinstance(transport, (LocalHcTransport, RemoteHcTransport)):
                     kw["occupation_hint"] = occ_hint
@@ -1403,7 +1446,7 @@ class EndpointDriver:
                     handle = start_fn(ep, item, **kw)
                     outcome = handle.poll()
                     if outcome is None:
-                        self._active[ep.uid] = (item.envelope.env_id, handle, ep, now_ms, attempt, on_typed)
+                        self._active[ep.uid] = (pending_item, handle, ep, now_ms, attempt, on_typed)
                         if item.hold_reason == "":
                             mailbox.update_hold_reason(item.envelope.env_id, "typing", now_ms=now_ms)
                         self.tracker.sync_mailbox_projection(now_ms)
@@ -1411,6 +1454,7 @@ class EndpointDriver:
                 else:
                     outcome = transport.deliver(ep, item, **kw)
 
+                now_ms = now_ms_of(self.ctx)
                 settled = self._settle_deliver_outcome(
                     mailbox, item, ep, outcome, attempt=attempt, now_ms=now_ms, on_typed=on_typed
                 )
@@ -1437,6 +1481,27 @@ def _registration_endpoint(rec: Mapping[str, Any]) -> Endpoint | None:
     return rec_ep
 
 
+def _pm_dormant(ctx: Context, repo: str | Path, ep: Endpoint) -> bool:
+    """Whether the PM of `repo` that `ep` is sleeps or is being woken (P4), asking for its wake when it sleeps. Once
+    it is known to sleep the answer stays yes whatever happens next: a wake that cannot be asked for now (its lock
+    busy) is asked again by the deliverer, which sees the held envelope; nothing is typed into the empty terminal."""
+    try:
+        rec = ProjectRegistry(ctx).pm_record(repo)
+        reg_ep = _registration_endpoint(rec) if rec else None
+        if reg_ep is None or reg_ep.uid != ep.uid:
+            return False
+        dorm = dormancy_mod.for_registration(ctx, registration_slug(rec) or str(repo), rec)
+        if not dorm.path.exists() or not dorm.dormant():
+            return False
+    except Exception:  # noqa: BLE001 - no readable registration or dormancy state: not a sleeping PM that we know of
+        return False
+    try:
+        dorm.request_wake("message for the PM", by="typist", timeout=dormancy_mod.WAKE_LOCK_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - dormancy.lock busy: hold the envelope; the deliverer asks for the wake
+        pass
+    return True
+
+
 def _endpoint_home(ctx: Context, ep: Endpoint, repo: str | Path = "") -> tuple[str, bool, int]:
     """`(repo, drained, epoch)` for `ep`: the project whose PM `ep` is (the given `repo`, else found by endpoint
     uid); whether that project's deliverer (`EndpointDriver`) drains its PM mailbox into `ep` (only a desktop-app
@@ -1451,11 +1516,11 @@ def _endpoint_home(ctx: Context, ep: Endpoint, repo: str | Path = "") -> tuple[s
             rec_found = projects.pm_record(found)
         else:
             for rec in projects.pm_records():
-                if rec.get("archived") or not rec.get("repo"):
+                if rec.get("archived"):
                     continue
                 rec_ep = _registration_endpoint(rec)
                 if rec_ep is not None and rec_ep.uid == ep.uid:
-                    found, rec_found = str(rec["repo"]), rec
+                    found, rec_found = str(rec.get("repo") or registration_slug(rec)), rec
                     break
     except Exception:  # noqa: BLE001 - a half-written registration: no epoch, not drained (bounded wait path)
         rec_found = None
@@ -1470,7 +1535,7 @@ def _endpoint_home(ctx: Context, ep: Endpoint, repo: str | Path = "") -> tuple[s
         app = projects.app_pm(found) or {}
     except Exception:  # noqa: BLE001
         app = {}
-    return found, str(app.get("terminal") or "") == ep.terminal, epoch
+    return found, str(app.get("terminal") or "") == ep.hc_target, epoch
 
 
 def _turn_started_since(info: Mapping[str, Any] | None, pre_turn: int, pre_status_ms: int) -> bool:
@@ -1537,6 +1602,8 @@ def deliver_under_typist_lock(
         endpoint_epoch=int(ep.epoch or 1),
     )
     if item.state == "typed" and retry_unstarted and item.meta.get("typed_started") is False:
+        if item.endpoint_epoch != ep.epoch or item.target_endpoint_uid != ep.uid:
+            return _known_outcome(item)
         live = ctx.hc.get_raw(ep.hc_target, errors=True) if ep.runtime == "hc" and ep.hc_target else None
         if not isinstance(live, Mapping) or live.get("error"):
             return _known_outcome(item)
@@ -1583,6 +1650,13 @@ def deliver_under_typist_lock(
         cur = mailbox.get(item.envelope.env_id)
         if cur is None or cur.state != "accepted":
             return _known_outcome(cur) if cur is not None else DeliverOutcome(status="rejected", detail="gone")
+        if found_repo and tracker is not None and drained and _pm_dormant(ctx, found_repo, ep):
+            # Always-on PM P4: the PM sleeps (its seat holds no agent). Typing now would reach no one; keep the
+            # envelope queued, ask for the one wake, and let the deliverer type it once the PM has resumed.
+            mailbox.update_hold_reason(cur.envelope.env_id, "pm_dormant", now_ms=now_ms)
+            tracker.sync_mailbox_projection(now_ms)
+            unfailing(Delivery(ctx, found_repo).ensure_running)
+            return None
 
         pre_turn = 0
         pre_sms = 0
@@ -1593,6 +1667,15 @@ def deliver_under_typist_lock(
             if isinstance(raw_info, Mapping) and not raw_info.get("error"):
                 pre_info = raw_info
                 _, pre_a_state, _, pre_sms, pre_turn, _ = _status_parts(raw_info)
+            if found_repo:
+                projects = ProjectRegistry(ctx)
+                reg = projects.pm_record(found_repo)
+                if reg is not None:
+                    registered = record_endpoint(reg)
+                    if (reg.get("archived") or registered is None or registered.uid != ep.uid
+                            or registered.epoch != ep.epoch
+                            or not projects.owns_pm_label(reg, (pre_info or {}).get("labels"))):
+                        return DeliverOutcome(status="rejected", detail="PM terminal ownership unconfirmed")
 
         attempt_num = max(int(attempts or 1), cur.next_attempt())
         cur = mailbox.record_intent(
@@ -1602,6 +1685,7 @@ def deliver_under_typist_lock(
             pre_working=(pre_a_state == "working"),
             attempt=attempt_num,
             endpoint_uid=ep.uid,
+            endpoint_epoch=ep.epoch,
             now_ms=now_ms,
         )
 
@@ -1694,7 +1778,7 @@ def _degraded_state_from_terminal(
     turn["health_reason"] = "supervisor_stale"
 
     if t_state in ("offline", "exited", "finished", "removed"):
-        turn["phase"] = "starting" if files.next_session.is_file() else "offline"
+        turn["phase"] = "starting" if rotation_waiting(files, now_ms / 1000) else "offline"
         return sync_compat_fields(degraded)
 
     m_bg = _BG_SHELL_MSG_RE.search(s_msg)

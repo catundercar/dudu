@@ -16,7 +16,7 @@ from ..context import Context
 from ..home import project_slug
 from ..ledger.ledger import Ledger
 from ..ledger.task import pm_started, task_number
-from ..messaging.envelope import extract_env_id
+from ..messaging.envelope import SLASH_COMMAND, extract_env_id, is_slash_command
 from ..messaging.mailbox import PENDING_TURN, MailboxStore
 from ..messaging.router import UNDELIVERED_P1_P3_ALERT_MS, UNDELIVERED_P4_ALERT_MS
 from ..osutil import clip
@@ -55,11 +55,6 @@ def strip_occupation_hint(text: str | None) -> str:
             return s
         s = nxt
 
-SLASH_COMMAND = re.compile(r"/([\w:.-]+)(\s|$)")  # "/compact", not a path such as "/Users/me/shot.png" or "/tmp ..."
-_FS_ROOT_WORDS = frozenset({
-    "tmp", "var", "opt", "etc", "usr", "bin", "sbin", "dev", "proc", "sys",
-    "home", "users", "volumes", "private", "library", "system", "nix", "mnt", "srv", "root", "run",
-})
 _SYSTEM_XML_OPEN = re.compile(
     r"^<(?:task-notification|system-reminder|local-command-|command-name|command-message|command-args"
     r"|user-prompt-submit-hook|bash-input|bash-stdout|bash-stderr|antml[:_]|ide_|context\b"
@@ -67,16 +62,6 @@ _SYSTEM_XML_OPEN = re.compile(
     re.I,
 )
 HC_SENT = re.compile(r'<hc from="([^"]+)">(.*)</hc>$', re.S)
-
-
-def _is_slash_command(text: str) -> bool:
-    m = SLASH_COMMAND.match(text)
-    if not m:
-        return False
-    word = m.group(1)
-    if word.lower() in _FS_ROOT_WORDS:
-        return False
-    return True
 
 
 def row_time(stamp: Any) -> datetime.datetime | None:
@@ -134,7 +119,7 @@ def prompt_kind(prompt: str | None) -> tuple[str, str, str]:
         return "batch", sender, text
     if sender:
         return "agent", sender, text
-    if text and not _SYSTEM_XML_OPEN.match(text) and not _is_slash_command(text):
+    if text and not _SYSTEM_XML_OPEN.match(text) and not is_slash_command(text):
         return "user", "", text
     return "other", "", text
 
@@ -430,10 +415,19 @@ class Delivery:
             if k not in ("HC_TERMINAL_ID", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID")
         }
 
+    def managed_tui(self):
+        reg = self._projects.pm_record(self.slug or self.repo) or {}
+        if reg.get("runtime") == "tui" and reg.get("seat") and not reg.get("machine") and not reg.get("archived"):
+            return reg
+        return None
+
     def _ensure_running_impl(self) -> None:
         pm_target = self.slug or self.repo
-        if not pm_target or not self._projects.app_pm(pm_target) or self.is_running():
+        if not pm_target or self.is_running():
             return
+        if not self._projects.app_pm(pm_target) and not self.managed_tui():
+            return
+
         spawn_target = (
             self.repo
             if (self.repo and (not self.slug or project_slug(self.repo) == self.slug))
@@ -491,8 +485,9 @@ class Delivery:
 
     def is_held_back(self) -> bool:
         """Whether an injected hold keeps the batch back now."""
+        target = self.repo or self.slug
         for hold in self._holds:
-            if hold(self.repo):
+            if hold(target):
                 return True
         return False
 

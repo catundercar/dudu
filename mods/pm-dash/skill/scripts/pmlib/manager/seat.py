@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import threading
@@ -28,12 +29,15 @@ from .. import osutil
 from ..agents.base import READY_MARKS, is_seat_argv, unwrap_seat_argv
 from ..context import Context
 from ..events.supervisor import deliver_under_typist_lock
-from ..home import project_slug
+from ..home import ProjectFiles, project_slug
 from ..messaging.address import LogicalAddress, parse_legacy_endpoint
 from ..messaging.envelope import P0_CONTROL, Envelope, new_env_id
 from ..messaging.principal import Principal
+from ..project.operations import legacy_seat_files
+from ..project.project import ProjectRegistry
+from ..project.rotation_marker import MAX_AGE, START_WAIT, fresh, read
 from ..project.conversation import Conversation
-from ..store import lock_file, replace_task_file, unlock_file, write_atomic
+from ..store import lock_file, registration_slug, replace_task_file, unlock_file, valid_slug, write_atomic
 from ..terminals import hc as hc_mod
 from ..terminals.hc import TerminalInfo
 
@@ -45,10 +49,76 @@ def _is_real_hc(ctx: Context) -> bool:
     return isinstance(ctx.hc, hc_mod.HcHost) and ctx.hc._runner is None
 
 
-def seat_running(repo: str | Path, *, ctx: Context | None = None) -> bool:
-    """Whether a live `pm.py seat` process currently holds projects/<slug>/seat.lock."""
+def seat_project_files(
+    repo: str | Path = "",
+    *,
+    slug: str | None = None,
+    rec: Mapping[str, Any] | None = None,
+    ctx: Context | None = None,
+) -> ProjectFiles:
+    """Resolve `projects/<slug>/` for seat.lock, seat.json and next-session.json.
+
+    Always honors an explicit `slug` or registration slug, and when given a directory path checks exact folder
+    registrations without ever climbing to an enclosing Git repository's toplevel.
+    """
     c = Context.from_env() if ctx is None else ctx
-    path = c.home.project_for(repo).seat_lock
+    eff_slug = str(slug or "").strip()
+    if eff_slug and valid_slug(eff_slug):
+        return c.home.project(eff_slug)
+    if isinstance(rec, Mapping):
+        rslug = registration_slug(rec)
+        if rslug and valid_slug(rslug):
+            return c.home.project(rslug)
+    if repo:
+        if isinstance(repo, str) and valid_slug(repo):
+            if c.store is not None and c.store.registration(repo) is not None:
+                return c.home.project(repo)
+            if not Path(repo).is_dir():
+                return c.home.project(repo)
+        if c.store is not None:
+            exact = ProjectRegistry(c).exact_folder_registration(repo)
+            if isinstance(exact, Mapping):
+                rslug = registration_slug(exact)
+                if rslug and valid_slug(rslug):
+                    return c.home.project(rslug)
+        return c.home.project_for(repo)
+    return c.home.project("project")
+
+
+def _seat_registration(
+    c: Context,
+    repo: str | Path,
+    slug: str | None,
+    rec: Mapping[str, Any] | None,
+) -> tuple[str, dict[str, Any] | None]:
+    eff_slug = str(slug or "").strip()
+    if eff_slug and not valid_slug(eff_slug):
+        eff_slug = ""
+    reg: dict[str, Any] | None = dict(rec) if isinstance(rec, Mapping) else None
+    if not eff_slug and reg is not None:
+        rslug = registration_slug(reg)
+        if rslug and valid_slug(rslug):
+            eff_slug = rslug
+    if not eff_slug and repo:
+        if isinstance(repo, str) and valid_slug(repo):
+            if c.store is not None and c.store.registration(repo) is not None:
+                eff_slug = repo
+        if not eff_slug and c.store is not None:
+            exact = ProjectRegistry(c).exact_folder_registration(repo)
+            if isinstance(exact, Mapping):
+                rslug = registration_slug(exact)
+                if rslug and valid_slug(rslug):
+                    eff_slug = rslug
+                    if reg is None:
+                        reg = dict(exact)
+    if reg is None and eff_slug and c.store is not None:
+        loaded = c.store.registration(eff_slug)
+        if isinstance(loaded, dict):
+            reg = loaded
+    return eff_slug, reg
+
+
+def _lock_held(path: Path) -> bool:
     if not path.exists():
         return False
     try:
@@ -60,23 +130,47 @@ def seat_running(repo: str | Path, *, ctx: Context | None = None) -> bool:
     return False
 
 
-def seat_alive(repo: str | Path, rec: Mapping[str, Any] | None, term: Mapping[str, Any] | None = None,
-               *, ctx: Context | None = None) -> bool:
+def seat_running(
+    repo: str | Path = "",
+    *,
+    slug: str | None = None,
+    rec: Mapping[str, Any] | None = None,
+    ctx: Context | None = None,
+) -> bool:
+    """Whether a live `pm.py seat` process currently holds projects/<slug>/seat.lock (or a verified
+    pre-upgrade legacy seat lock belonging to the same registered terminal)."""
+    c = Context.from_env() if ctx is None else ctx
+    path = seat_project_files(repo, slug=slug, rec=rec, ctx=c).seat_lock
+    if _lock_held(path):
+        return True
+    eff_slug, reg = _seat_registration(c, repo, slug, rec)
+    if reg is not None and legacy_seat_files(c, eff_slug, reg, require_lock=True) is not None:
+        return True
+    return False
+
+
+def seat_alive(
+    repo: str | Path,
+    rec: Mapping[str, Any] | None,
+    term: Mapping[str, Any] | None = None,
+    *,
+    slug: str | None = None,
+    ctx: Context | None = None,
+) -> bool:
     """Whether a seated PM registration has a live seat process (or is mocked in tests)."""
     if not (rec or {}).get("seat"):
         return True
     c = Context.from_env() if ctx is None else ctx
-    if seat_running(repo, ctx=c):
+    if seat_running(repo, slug=slug, rec=rec, ctx=c):
         return True
     if _is_real_hc(c):
         return False
     return not bool((term or {}).get("seat_dead"))
 
 
-START_WAIT = 60          # seconds seat waits for a rotated-in PM session to start work before falling back
 SEAT_START_WAIT = START_WAIT
 SEAT_POLL = 0.2          # seconds between `seat` child/startup polls
-RETIRE_WAIT = 3600       # seconds `end-session` waits for the outgoing PM to finish its turn and background work
+RETIRE_WAIT = MAX_AGE       # seconds `end-session` waits for the outgoing PM to finish its turn and background work
 SEAT_NEXT_MAX_AGE = RETIRE_WAIT  # aligned with RETIRE_WAIT so next-session.json never expires while end-session waits
 
 
@@ -93,8 +187,14 @@ def is_seat_terminal(info: TerminalInfo | Mapping[str, Any] | None) -> bool:
     return (info.get("labels") or {}).get("pm.seat") == "1" or is_seat_argv(info.get("argv") or [])
 
 
-def in_seat(repo: str | Path, rec: Mapping[str, Any] | None, info: TerminalInfo | Mapping[str, Any] | None,
-            *, ctx: Context | None = None) -> bool:
+def in_seat(
+    repo: str | Path,
+    rec: Mapping[str, Any] | None,
+    info: TerminalInfo | Mapping[str, Any] | None,
+    *,
+    slug: str | None = None,
+    ctx: Context | None = None,
+) -> bool:
     """Whether the project's PM currently runs inside `pm.py seat` (so `rotate` swaps only the session)."""
     if not ((rec or {}).get("seat") or is_seat_terminal(info)):
         return False
@@ -102,34 +202,67 @@ def in_seat(repo: str | Path, rec: Mapping[str, Any] | None, info: TerminalInfo 
     if state != "live":
         return False
     c = Context.from_env() if ctx is None else ctx
-    if seat_running(repo, ctx=c):
+    if seat_running(repo, slug=slug, rec=rec, ctx=c):
         return True
     return not _is_real_hc(c)
 
 
-def read_seat_state(repo: str | Path, *, ctx: Context | None = None) -> dict[str, Any]:
+def read_seat_state(
+    repo: str | Path = "",
+    *,
+    slug: str | None = None,
+    rec: Mapping[str, Any] | None = None,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
     c = Context.from_env() if ctx is None else ctx
-    path = c.home.project_for(repo).seat_state
+    path = seat_project_files(repo, slug=slug, rec=rec, ctx=c).seat_state
     try:
         data = json.loads(path.read_text()) if path.exists() else {}
     except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = {}
+    if isinstance(data, dict) and data:
+        return data
+    eff_slug, reg = _seat_registration(c, repo, slug, rec)
+    if reg is not None:
+        legacy = legacy_seat_files(c, eff_slug, reg, require_lock=False)
+        if legacy is not None:
+            try:
+                legacy_data = json.loads(legacy.seat_state.read_text()) if legacy.seat_state.exists() else {}
+            except (OSError, ValueError):
+                legacy_data = {}
+            if isinstance(legacy_data, dict) and legacy_data:
+                return legacy_data
+    return {}
 
 
-def write_seat_state(repo: str | Path, data: Mapping[str, Any], *, ctx: Context | None = None) -> None:
+def write_seat_state(
+    repo: str | Path,
+    data: Mapping[str, Any],
+    *,
+    slug: str | None = None,
+    rec: Mapping[str, Any] | None = None,
+    ctx: Context | None = None,
+) -> None:
     c = Context.from_env() if ctx is None else ctx
-    path = c.home.project_for(repo).ensure() / "seat.json"
+    path = seat_project_files(repo, slug=slug, rec=rec, ctx=c).ensure() / "seat.json"
     with contextlib.suppress(OSError):
         write_atomic(path, (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"),
                      replace_fn=replace_task_file)
 
 
-def outgoing_agent_args(repo: str | Path, term: Mapping[str, Any], kind: str, *, ctx: Context | None = None) -> list[str]:
+def outgoing_agent_args(
+    repo: str | Path,
+    term: Mapping[str, Any],
+    kind: str,
+    *,
+    slug: str | None = None,
+    rec: Mapping[str, Any] | None = None,
+    ctx: Context | None = None,
+) -> list[str]:
     """Flags of the outgoing PM session (after argv[0]), whether read from seat.json or `hc get`."""
     c = Context.from_env() if ctx is None else ctx
     program = Path(c.agents.start_argv(kind)[0]).name
-    seat = read_seat_state(repo, ctx=c)
+    seat = read_seat_state(repo, slug=slug, rec=rec, ctx=c)
     if seat.get("terminal") == (term.get("address") or "") or seat.get("argv"):
         s_argv = seat.get("argv") or []
         if s_argv and Path(str(s_argv[0])).name == program:
@@ -172,48 +305,54 @@ def record_swap_notice(repo: str | Path, reason: str, by: str = "", *, slug: str
     Conversation(c, repo, slug=slug).record("pm", text=text, **({"by": by} if by else {}), notice=True)
 
 
-def _next_session_ready_impl(repo: str | Path, *, ctx: Context) -> bool:
+def _next_session_ready_impl(repo: str | Path = "", *, slug: str | None = None, ctx: Context) -> bool:
     """Whether a fresh (non-expired) `next-session.json` is waiting for `pm.py seat`."""
-    path = ctx.home.project_for(repo).next_session
+    path = seat_project_files(repo, slug=slug, ctx=ctx).next_session
     try:
-        return path.exists() and ctx.clock.time() - path.stat().st_mtime <= SEAT_NEXT_MAX_AGE
+        if path.is_file() and fresh(path, ctx.clock.time(), read(path)):
+            return True
     except OSError:
-        return False
+        pass
+    eff_slug, reg = _seat_registration(ctx, repo, slug, None)
+    if reg is not None:
+        legacy = legacy_seat_files(ctx, eff_slug, reg, require_lock=True)
+        if legacy is not None:
+            try:
+                return legacy.next_session.is_file() and fresh(legacy.next_session, ctx.clock.time(), read(legacy.next_session))
+            except OSError:
+                return False
+    return False
 
 
-def next_session_ready(repo: str | Path, *, ctx: Context | None = None) -> bool:
+def next_session_ready(repo: str | Path = "", *, slug: str | None = None, ctx: Context | None = None) -> bool:
     """Whether a fresh (non-expired) `next-session.json` is waiting for `pm.py seat`."""
-    return _next_session_ready_impl(repo, ctx=Context.from_env() if ctx is None else ctx)
+    return _next_session_ready_impl(repo, slug=slug, ctx=Context.from_env() if ctx is None else ctx)
 
 
 _DEFAULT_NEXT_SESSION_READY = next_session_ready
 
 
-def pop_next_session(repo: str | Path, *, ctx: Context | None = None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+def pop_next_session(
+    repo: str | Path = "",
+    *,
+    slug: str | None = None,
+    ctx: Context | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Atomically consume `next-session.json`. Returns `(fresh_spec, expired_spec)`:
     - `(dict, None)` when fresh and valid;
     - `(None, dict)` when present on disk past `SEAT_NEXT_MAX_AGE` (so `seat` runs fallback instead of dropping to shell);
     - `(None, None)` when no `next-session.json` exists."""
     c = Context.from_env() if ctx is None else ctx
-    path = c.home.project_for(repo).next_session
+    path = seat_project_files(repo, slug=slug, ctx=c).next_session
     try:
         if not path.exists():
             return None, None
-        mtime = path.stat().st_mtime
-        raw = path.read_text()
+        data = read(path)
+        valid_age = fresh(path, c.clock.time(), data)
         path.unlink(missing_ok=True)
     except OSError:
         return None, None
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    now_ts = c.clock.time()
-    created = data.get("created_ts")
-    age = max(now_ts - mtime, (now_ts - created) if isinstance(created, (int, float)) else 0)
-    if age > SEAT_NEXT_MAX_AGE:
+    if not valid_age:
         return None, data
     if not isinstance(data.get("argv"), list) or not data["argv"]:
         return None, data
@@ -370,10 +509,30 @@ def _close_win_job(job: int | None) -> None:
 def _spawn_seat_child(argv: list[str], cwd: str, env: Mapping[str, str],
                       win_job: int | None = None) -> subprocess.Popen[Any]:
     if osutil.WINDOWS:
+        # CreateProcess uses the parent PATH when searching for the program.
+        if not os.path.dirname(argv[0]):
+            program = shutil.which(argv[0], path=env.get("PATH", os.defpath))
+            if program:
+                argv = [program, *argv[1:]]
         proc = subprocess.Popen(argv, cwd=cwd, env=env, **osutil.own_group(background=False))
         _assign_win_job(win_job, proc)
         return proc
     return subprocess.Popen(argv, cwd=cwd, env=env, preexec_fn=_seat_child_preexec)
+
+
+def agy_interactive_prompt(argv, env, repo):
+    """Probe the selected executable before using the interactive opening-prompt option."""
+    if Path(argv[0]).stem.lower() != "agy":
+        return False
+    binary = shutil.which(argv[0], path=env["PATH"])
+    if not binary:
+        return False
+    try:
+        help_text = subprocess.run([binary, "--help"], cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return help_text.returncode == 0 and b"--prompt-interactive" in help_text.stdout.split()
 
 
 def _seat_prompt_sender(
@@ -383,6 +542,7 @@ def _seat_prompt_sender(
     prompt: str,
     *,
     repo: str | Path = "",
+    slug: str = "",
     ctx: Context | None = None,
 ) -> threading.Thread:
     """Type `prompt` into `term` once the child agent is ready, aborting immediately if `proc` exits."""
@@ -390,6 +550,7 @@ def _seat_prompt_sender(
     prompt_key = f"seat_opening:{term}:{new_env_id(int(float(c.clock.time()) * 1000))}"
 
     def _run() -> None:
+        attempted = False
         for attempt in range(20):
             if proc.poll() is not None:
                 return
@@ -408,7 +569,7 @@ def _seat_prompt_sender(
                 now_ms = int(float(c.clock.time()) * 1000)
                 ep = parse_legacy_endpoint(term, runtime_hint="hc")
                 if ep is not None:
-                    proj = project_slug(repo) if repo else "seat"
+                    proj = slug or (project_slug(repo) if repo else "seat")
                     env = Envelope(
                         env_id=new_env_id(now_ms),
                         idempotency_key=prompt_key,
@@ -425,21 +586,31 @@ def _seat_prompt_sender(
                     )
                     # The same envelope on every attempt: typed but its turn never started (and the terminal has
                     # not moved on since) is typed again, as before mailboxes; a late start is not retyped.
+                    attempted = True
                     out = deliver_under_typist_lock(
                         c, ep, env, repo=repo, if_idle=False, attempts=attempt + 1, retry_unstarted=True
                     )
                     if out is not None and out.status == "typed" and (out.started_turn is True or not status or marked):
                         return
 
+        if attempted:
+            text = c.config.tr("Opening message delivery could not be confirmed. Check the PM terminal before retrying.",
+                               "无法确认开场消息是否送达，请查看 PM 终端后再决定是否重试。")
+        else:
+            text = c.config.tr("Opening message was not sent because the PM terminal did not report ready. "
+                               "Check its startup screen, then send a project message.",
+                               "PM 终端未报告就绪，开场消息尚未发送。请查看启动界面，待就绪后发送项目消息。")
+        Conversation(c, repo, slug=slug).record("pm", text=text, notice=True)
+
     t = threading.Thread(target=_run, daemon=True)
     t.start()
     return t
 
 
-def _check_next_session_ready(repo: str | Path, ctx: Context) -> bool:
+def _check_next_session_ready(repo: str | Path, ctx: Context, *, slug: str | None = None) -> bool:
     if getattr(ctx, "_legacy", False) and next_session_ready is not _DEFAULT_NEXT_SESSION_READY:
         return bool(next_session_ready(repo))
-    return _next_session_ready_impl(repo, ctx=ctx)
+    return _next_session_ready_impl(repo, slug=slug, ctx=ctx)
 
 
 def _wait_seat_session(
@@ -450,6 +621,7 @@ def _wait_seat_session(
     rotated_in: bool,
     stopping: list[bool],
     *,
+    slug: str | None = None,
     ctx: Context | None = None,
 ) -> tuple[bool, str]:
     """Wait for `proc` while verifying startup if `rotated_in`. Returns (started_ok, failure_reason)."""
@@ -466,7 +638,7 @@ def _wait_seat_session(
     while True:
         if stopping[0]:
             return True, ""
-        if not started and _check_next_session_ready(repo, c):
+        if not started and _check_next_session_ready(repo, c, slug=slug):
             started = True
         rc = proc.poll()
         if rc is not None:

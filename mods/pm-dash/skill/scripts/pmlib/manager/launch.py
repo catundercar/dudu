@@ -12,12 +12,13 @@ import sys
 from typing import Any, Mapping, Sequence
 
 from .. import osutil
+from ..agents.foreground import host_command, is_host_command
 from ..agents.base import ClaudeAgent, CodexAgent, PiAgent, is_seat_argv
 from ..agents.reads import _rule_path, wide_folder
 from ..context import Context
 from ..errors import Refused
 from ..home import project_slug
-from ..procs import launcher
+from ..procs import launcher, pi_compact_ext, skill_dir
 from ..project.project import ProjectRegistry
 from ..store import project_folders, registration_slug, write_atomic
 from ..terminals.tabs import pm_tab_name
@@ -31,7 +32,7 @@ CLAUDE_IDLE_COMPACT_MIN_TOKENS = 150_000
 CODEX_COMPACT_TOKENS = 220_000
 CODEX_POST_TURN_COMPACT_PERCENT = 80
 PI_COMPACT_TOKENS = 220_000
-PI_COMPACT_EXT = launcher().parent / "pm_pi_compact.js"
+PI_COMPACT_EXT = pi_compact_ext()
 AGY_COMPACT_ENV = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
 AGY_KINDS = frozenset({"agy", "antigravity"})
 
@@ -230,7 +231,8 @@ def _build_pm_settings(
     compact = claude_compact_settings(ctx=c)
     lean = (c.config.read().get("pm") or {}).get("lean", True) is not False
     shared = str(c.home.pm_settings)
-    path = str(c.home.project(slug).ensure() / "pm-settings.json") if (slug and (mine or perms)) else shared
+    scoped = mine or (isinstance(rec, Mapping) and isinstance(rec.get("folders"), list))
+    path = str(c.home.project(slug).ensure() / "pm-settings.json") if slug and scoped else shared
     if not (lean or compact or mine or perms):
         return {}, path
     settings = {**(c.agents.claude_lean_settings() if lean else {}), **compact, **mine, **perms}
@@ -244,14 +246,15 @@ def sync_pm_folder_settings(ctx: Context, slug: str, rec: Mapping[str, Any]) -> 
     if kind != "claude" and not own_path.is_file():
         return None
     settings, path = _build_pm_settings(ctx, kind, slug, rec, repo=rec.get("repo") or None)
-    if not settings:
-        return None
     out_path = Path(path)
+    if not settings and not (out_path == own_path and own_path.is_file()):
+        return None
     write_atomic(out_path, (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return out_path
 
 
-def lean_pm(kind: str, argv: Sequence[str], repo: str | Path | None = None, *, ctx: Context | None = None) -> list[str]:
+def lean_pm(kind: str, argv: Sequence[str], repo: str | Path | None = None, *,
+            slug: str = "", folders: list[dict[str, Any]] | None = None, ctx: Context | None = None) -> list[str]:
     """The PM's command started lean and compaction-configured (Claude Code only): no MCP servers, no Chrome,
     and the settings of `lean_settings` + `claude_compact_settings` (written to pm-settings.json in the ledger
     home, again at each start and swap). config.json {"pm": {"lean": false}} drops MCP/plugin hiding while
@@ -260,8 +263,13 @@ def lean_pm(kind: str, argv: Sequence[str], repo: str | Path | None = None, *, c
     if kind != "claude":
         return list(argv)
     c = Context.from_env() if ctx is None else ctx
-    rec = ProjectRegistry(c).pm_record(repo) if repo else None
-    slug = registration_slug(rec) if isinstance(rec, dict) else (project_slug(repo) if repo else "")
+    if slug:
+        rec = c.store.registration(slug)
+    else:
+        rec = ProjectRegistry(c).pm_record(repo) if repo else None
+        slug = registration_slug(rec) or (project_slug(repo) if repo else "")
+    if folders is not None:
+        rec = {**(rec or {}), "folders": folders}
     settings, path = _build_pm_settings(c, kind, slug, rec, repo=repo)
     shared = str(c.home.pm_settings)
     argv_list = list(argv)
@@ -282,7 +290,7 @@ def lean_pm(kind: str, argv: Sequence[str], repo: str | Path | None = None, *, c
         head += LEAN
     if settings and "--settings" not in head:
         c.home.root.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
+        write_atomic(Path(path), (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         head += ["--settings", path]
     return head + argv_list[cut:]
 
@@ -323,11 +331,28 @@ def pi_pm_compact(kind: str, argv: Sequence[str], *, ctx: Context | None = None)
     )
 
 
-def pm_argv(kind: str, argv: Sequence[str], repo: str | Path | None = None, *, ctx: Context | None = None) -> list[str]:
+def restricted_pm(ctx, slug, kind, argv=()):
+    config = ctx.config.read().get("pm") or {}
+    projects = config.get("restricted_pm_projects")
+    legacy = config.get("restricted_agy_projects")
+    return ((isinstance(projects, list) and slug in projects)
+            or (is_agy_kind(kind, argv) and isinstance(legacy, list) and slug in legacy))
+
+
+def seat_prompt(kind, argv, prompt, ctx):
+    return prompt if is_host_command(argv) or not ctx.agents.takes_prompt(kind) else ""
+
+
+def pm_argv(kind: str, argv: Sequence[str], repo: str | Path | None = None, *, slug: str = "",
+            folders: list[dict[str, Any]] | None = None, ctx: Context | None = None) -> list[str]:
     """The command a PM session is started with: narrowed, lean and compact-configured for Claude,
     working-set compaction flags for Codex, and compaction extension for pi."""
     c = Context.from_env() if ctx is None else ctx
-    out = lean_pm(kind, narrow_pm(kind, argv, ctx=c), repo, ctx=c)
+    if not slug and repo:
+        slug = registration_slug(ProjectRegistry(c).pm_record(repo)) or project_slug(repo)
+    if restricted_pm(c, slug, kind, argv):
+        return host_command(c.home.root, slug, argv, kind)
+    out = lean_pm(kind, narrow_pm(kind, argv, ctx=c), repo, slug=slug, folders=folders, ctx=c)
     out = codex_pm_compact(kind, out, ctx=c)
     return pi_pm_compact(kind, out, ctx=c)
 
@@ -373,6 +398,7 @@ def seat_argv(
     kind: str = "",
     prompt: str = "",
     *,
+    slug: str = "",
     ctx: Context | None = None,
 ) -> list[str]:
     """Wrap a PM agent command in `pm.py seat`, keeping `argv` at the end after `--`."""
@@ -383,6 +409,8 @@ def seat_argv(
     )
     prefix = [*seat_python(), seat_script_path(ctx=c), *(["--home", *home_arg] if home_arg else []),
               "seat", "--repo", repo]
+    if slug:
+        prefix += ["--slug", slug]
     if kind:
         prefix += ["--kind", kind]
     if prompt:
@@ -392,7 +420,8 @@ def seat_argv(
 
 def default_start_prompt(repo: str, *, display_name: str | None = None, ctx: Context | None = None) -> str:
     c = Context.from_env() if ctx is None else ctx
-    skill = c.procs.launcher().parent.parent
+    lch = c.procs.launcher()
+    skill = skill_dir(lch) if lch == launcher() else lch.parent.parent
     handover = f"{c.procs.pm_script()} handover"
     label = str(display_name or "").strip() or Path(repo).name
     return "[from pm.py start] " + c.config.tr(
@@ -404,11 +433,12 @@ def default_start_prompt(repo: str, *, display_name: str | None = None, ctx: Con
         "然后用三四句话告诉用户：有哪些在办的事、哪些事在等他。")
 
 
-def pm_start_argv(repo: str, kind: str, model: str, prompt: str, *, ctx: Context | None = None) -> list[str]:
+def pm_start_argv(repo: str, kind: str, model: str, prompt: str, *, slug: str = "",
+                  folders: list[dict[str, Any]] | None = None, ctx: Context | None = None) -> list[str]:
     """The inner agent argv for a fresh PM session started by `start`, `claim`, or fallback."""
     c = Context.from_env() if ctx is None else ctx
     argv = c.agents.get(kind).pm_start_argv(model, prompt)
-    return pm_argv(kind, argv, repo, ctx=c)
+    return pm_argv(kind, argv, repo, slug=slug, folders=folders, ctx=c)
 
 
 def build_pm_seat_parts(
@@ -417,6 +447,8 @@ def build_pm_seat_parts(
     model: str | None = "",
     prompt: str | None = None,
     *,
+    slug: str = "",
+    folders: list[dict[str, Any]] | None = None,
     display_name: str | None = None,
     ctx: Context | None = None,
 ) -> tuple[list[str], list[str], str]:
@@ -429,8 +461,8 @@ def build_pm_seat_parts(
         or (PM_MODEL if eff_kind == "claude" else "")
     )
     eff_prompt = prompt or default_start_prompt(repo, display_name=display_name, ctx=c)
-    inner = pm_start_argv(repo, eff_kind, effective_model, eff_prompt, ctx=c)
-    s_argv = seat_argv(repo, inner, kind=eff_kind, prompt="" if c.agents.takes_prompt(eff_kind) else eff_prompt, ctx=c)
+    inner = pm_start_argv(repo, eff_kind, effective_model, eff_prompt, slug=slug, folders=folders, ctx=c)
+    s_argv = seat_argv(repo, inner, kind=eff_kind, slug=slug, prompt=seat_prompt(eff_kind, inner, eff_prompt, c), ctx=c)
     return s_argv, inner, eff_prompt
 
 
@@ -440,10 +472,13 @@ def build_pm_seat_command(
     model: str | None = "",
     prompt: str | None = None,
     *,
+    slug: str = "",
     display_name: str | None = None,
     ctx: Context | None = None,
 ) -> tuple[list[str], str]:
-    s_argv, _, eff_prompt = build_pm_seat_parts(repo, kind, model, prompt=prompt, display_name=display_name, ctx=ctx)
+    s_argv, _, eff_prompt = build_pm_seat_parts(
+        repo, kind, model, prompt=prompt, slug=slug, display_name=display_name, ctx=ctx
+    )
     return s_argv, eff_prompt
 
 

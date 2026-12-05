@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 if str(SCRIPTS) not in sys.path:
@@ -18,7 +19,9 @@ if str(TESTS_DIR) not in sys.path:
 
 from fakes import FakeClock, FakeHc, FakeProcs, make_ctx  # noqa: E402
 from pmlib.events.stalls import StallWatcher  # noqa: E402
-from pmlib.home import project_slug  # noqa: E402
+from pmlib.home import project_slug
+from pmlib.messaging.typist import TypistLease
+from test_screen import AGY_STARTUP  # noqa: E402
 from pmlib.messaging.address import parse_legacy_endpoint, safe_endpoint_uid  # noqa: E402
 from pmlib.messaging.transport import ObserveBatch  # noqa: E402
 from pmlib.messaging.transports.local_hc import LocalHcTransport  # noqa: E402
@@ -30,7 +33,7 @@ from pmlib.project.turn_state import EndpointTurnStore  # noqa: E402
 AGY_TRUST_SCREEN = (
     "Workspace Trust Required\n"
     "Do you trust this workspace?\n"
-    "/Users/dev/.herdr/worktrees/dudu/dev-worker-sup-wt\n\n"
+    "{directory}\n\n"
     "  ▸ 1. Trust this workspace\n"
     "    2. Cancel\n"
 )
@@ -199,9 +202,36 @@ class WorkerSupervisionTests(unittest.TestCase):
         self.assertEqual(st["turn"]["phase"], "generating")
         self.assertIn(st["turn"]["health"], ("ok", "slow"))
 
+    def test_worker_rechecks_trust_menu_inside_lease(self) -> None:
+        tree = "/host-a/project-a/task-1"
+        ctx, hc, task = self._setup_worker(screen=AGY_STARTUP.format(directory=tree), worktree=tree)
+        row = hc.terminals["t20"]
+        take = TypistLease.try_acquire
+
+        def switch(lease, **kw):
+            acquired = take(lease, **kw)
+            row["screen"] = AGY_STARTUP.format(directory="/other/repo-a")
+            return acquired
+
+        watcher = StallWatcher(ctx)
+        cfg = watcher._worker_cfg(self._store_for(ctx), task)
+        with mock.patch.object(TypistLease, "try_acquire", switch):
+            watcher._try_unblock_safe_prompt(task, "t20", {}, cfg)
+        self.assertFalse(row.get("keys"))
+
+    def test_blocked_worker_respects_disabled_trust_recovery(self) -> None:
+        tree = "/host-a/project-a/task-1"
+        ctx, hc, task = self._setup_worker(screen=AGY_STARTUP.format(directory=tree), worktree=tree,
+                                          extra_config={"worker": {"recovery": {"allow_trust": False}}})
+        hc.terminals["t20"]["status"] = {"state": "blocked"}
+        watcher, stops, bases = StallWatcher(ctx, stall_grace=0), {}, {}
+        for _ in range(3):
+            watcher.watch_workers([task], stops, bases)
+        self.assertFalse(hc.terminals["t20"].get("keys"))
+
     def test_worker_frozen_screen_auto_unblocks_safe_trust_dialog(self) -> None:
         wt = str(Path.home() / ".herdr" / "worktrees" / "dudu" / "dev-worker-sup-wt")
-        ctx, hc, task = self._setup_worker(screen=AGY_TRUST_SCREEN, worktree=wt)
+        ctx, hc, task = self._setup_worker(screen=AGY_TRUST_SCREEN.format(directory=wt), worktree=wt)
         watcher = StallWatcher(ctx, stall_grace=0)
         stops, bases = {}, {}
 

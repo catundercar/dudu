@@ -1,9 +1,9 @@
 import { View, div, svg, image } from 'gpui-kit';
 import { v_flex, h_flex, TextView, TextareaState, Textarea, InputState, Input, ScrollHandle, Scrollbar, Popup } from 'gpui-base';
-import { theme, home, appHome, exec, readTextFile, writeTextFile, watchFolder, nextCommand, layout, run, terminals, agents, panes, spaces, shared, setShared, props, openOverlay, closeOverlay, pickFolder, window as appWindow } from 'herdr';
+import { theme, home, appHome, exec, readTextFile, writeTextFile, watchFolder, nextCommand, layout, run, terminals, agents, panes, spaces, shared, setShared, props, openOverlay, closeOverlay, pickFolder, settings, window as appWindow } from 'herdr';
 import {
-  word, timeline, parseConversation, settlePending, answeredTasks, markAnswered, bellStops, bellNext, bellCount, bellThread, detailQuestion, askKey, timelineRows, rowOf, rowOfKey, blockIndexForKey, riseAfterWheel, riseAfterJump, answerText, clock, dayLabel, shortPath,
-  terminalSendArgv, rejectsOption, SEND_WAIT_SECONDS, makeClientMsgId, projectSendArgv, projectInterruptArgv, rotatePmArgs,
+  word, timeline, timelineSteps, turnSteps, parseConversation, settlePending, answeredTasks, markAnswered, bellStops, bellNext, bellCount, bellThread, detailQuestion, askKey, timelineRows, rowOf, rowOfKey, blockIndexForKey, riseAfterWheel, riseAfterJump, answerText, clock, dayLabel, shortPath,
+  terminalSendArgv, rejectsOption, SEND_WAIT_SECONDS, makeClientMsgId, projectSendArgv, projectSubmitArgv, operationRows, projectInterruptArgv, rotatePmArgs,
   readScreenArgv, pmLiveStatus, pmTurnWorking, pmActivityView, recoveryStepLabel, incidentRowView, pmBusyComposerView, queuedReasonText, formatPmActionFeedback, pmSessionKey, pmCanReceive, deliveryLineView, inboxSignature,
   createAsyncGate, tryEnterAsyncGate, finishAsyncGate, computeClockOffsetMs, eventTimeUtcMs,
   isDialogOrDraftSendError, isTargetGoneSendError, isQueueableSendError, reconcilePendingSends, classifyPmDialog, pmBlockedBannerText, undeliveredBannerText,
@@ -14,16 +14,25 @@ import {
   pmStartState, startPmArgs, startPmArgv, lostShown, mergeDismissedLost, lostSummary, bringBackSteps,
   engineLabel, engineTip, engineChip, wasEscalated, endedEngine, escapeStep, searchShortcutLabel,
   subThreads, parentThread, foldParts, PARTS_LIMIT, foldReviews, threadFor,
-  taskTree, taskSteps, taskDependencies, formatDepRef, threadAgents, threadAgentLayout, inlineAgentBadgeParts, inlineAgentBadgeText, agentActionLabel, resolveAgentProgram, AGENT_WINDOW_MAX, normalizeAgentWindowSize, nextAgentWindowSize, agentWindowDimensions, agentWindowTerminalAddresses, agentWindowOpen, toggleAgentWindow, focusAgentWindow, closeAgentWindow, setAgentWindowOverlay, toggleAgentWindowMode, setAgentWindowSize, reconcileAgentWindows, resolveHelperResultPath,
-  age, eventTime, workingTasks, reviewWorking, taskNumber, formatTaskNumber, threadLink, resolveThreadRef, decorateThreadLinks, logText, compactLogLine, draftKey, draftText, readDrafts, keepDraft,
-  validInputTokens, draftTokens, projectFilesArgv, parseRefLink, parseMentionSpans, splitMentionSegments,
+  taskTree, taskSteps, taskDependencies, resolveDepEntry, formatDepRef, threadAgents, threadAgentLayout, inlineAgentBadgeParts, inlineAgentBadgeText, agentActionLabel, resolveAgentProgram, AGENT_WINDOW_MAX, normalizeAgentWindowSize, nextAgentWindowSize, agentWindowDimensions, agentWindowTerminalAddresses, agentWindowOpen, toggleAgentWindow, focusAgentWindow, closeAgentWindow, setAgentWindowOverlay, toggleAgentWindowMode, setAgentWindowSize, reconcileAgentWindows, resolveHelperResultPath,
+  age, eventTime, workingTasks, reviewWorking, taskNumber, formatTaskNumber, threadLink, resolveThreadRef, buildThreadLinkIndex, threadLinkIndexSteps, decorateThreadLinks, logText, compactLogLine, draftKey, draftText, readDrafts, keepDraft,
+  validInputTokens, draftTokens, projectFilesArgv, parseRefLink, normalizeRepoDocTarget, parseMentionSpans, splitMentionSegments,
   projectFoldersLsArgv, projectFoldersAddArgv, projectFoldersRemoveArgv, projectFoldersRenameAliasArgv, projectSetSpaceArgv,
   REMOTE_PROBE_SH, REMOTE_LIST_DIRS_SH, REMOTE_MKDIR_SH, parseRemoteProbe, parseRemoteDirs,
-  folderName, projectFolders, foldersSignature, headerFoldersView, activeThreadsInFolder, threadFolderBadge,
-  detectMentionQuery, parseGitLsFiles, indexRepoFiles, buildMentionMenu, REPO_FILES_LIMIT, MENTION_KEY_BINDINGS, SEARCH_KEY_BINDINGS,
-  plainTextToHtml, markdownToPlain, extractClipboardQuote, withQuote, withoutQuote, quotePreviewLine, quoteCardPreview,
+  folderName, projectFolders, foldersSignature, headerFoldersView, activeThreadsInFolder, threadFolderBadge, resolveWorkspaceFile, NON_GIT_SKIP_DIRS,
+  detectMentionQuery, parseGitLsFiles, indexRepoFiles, buildMentionMenu, REPO_FILES_LIMIT, MENTION_KEY_BINDINGS, SEARCH_KEY_BINDINGS, SLASH_KEY_BINDINGS,
+  DEFAULT_ADVISOR_MAX_CALLS, ADVISOR_MAX_CALLS_MIN, ADVISOR_MAX_CALLS_MAX, ADVISOR_PROFILE_INHERIT, ADVISOR_PROFILE_OFF,
+  parseStateAdvisor, parseAdviseConfigPayload, advisorSourceLabel, advisorProfileMeta, advisorProfileListLayout, advisorHeaderView,
+  advisorDraftForScope, isAdvisorDraftDirty, adviseConfigShowArgv, buildAdviseConfigArgv, applyAdvisorConfigToState, formatAdvisorSavedFeedback,
+  SLASH_COMMANDS, detectSlashCommandQuery, buildSlashCommandMenu, parseSlashCommandSubmission, formatAdvisePmMessage,
+  plainTextToHtml, markdownToPlain, extractClipboardQuote, withQuote, findQuoteMatch, upsertQuote, withoutQuote, quotePreviewLine, quoteCardPreview,
   splitMarkdownParagraphs, locateQuoteRange, quoteScope, quoteScopeLabel, quoteScopeTip,
   formatQuotedMessage, splitQuotedMessage, draftQuotes, selectionToolbarState,
+  SELECTION_BAR_WIDTH, SELECTION_BAR_HEIGHT, INLINE_REMARK_EST_HEIGHT, INLINE_REMARK_MAX_GROW_HEIGHT,
+  resolveSelectionAnchor, floatingOverlayPosition, composerEnterAction,
+  INLINE_REMARK_SCROLL_CLOSE_PX, inlineRemarkAnchorKey, createInlineRemarkState, inlineRemarkCardWidth,
+  isImeComposingEvent, inlineRemarkKeyAction, shouldCloseInlineRemarkOnScroll,
+  commitInlineRemarkToQuotes, mergeRemarkIntoComposerDraft, buildInlineRemarkPayload,
   draftFiles, withFiles, withoutFile, notFiles, pickedPaths, addFiles, messageText, afterSend, fileName, isImage, pasteName, pasteDir, pastesIn, uploadSteps, landedPath, sentFiles,
   heldFiles, sentLeftovers, staleArgv, staleFiles,
   CHOOSE_FILES, SAVE_CLIPBOARD_IMAGE, PANEL_WIDTH, PANEL_MIN, panelWidth, draggedWidth, readPanelWidth, keepPressHandler,
@@ -41,7 +50,7 @@ import {
   parseVersionConflict, isLibraryRelevantChange, isMemoryRelevantChange, contextKey,
   validLibraryPayload, validMemoryPayload, formatDreamStatus, formatBytes, formatHistoryStamp, contextDay,
   contextShowMode, contextFileError, isWritableDoc, libraryDocTitle, topicLabel, memoryTypeLabel,
-  libraryGroups, memoryGroups, searchLibrary, searchMemory, makeDocCacheEntry, isFreshDocEntry,
+  libraryGroups, memoryGroups, searchLibrary, searchMemory, makeDocCacheEntry, isFreshDocEntry, isSameDocContent,
   makeDocFailEntry, isFreshDocFailure, reconcileDocCache, reconcileDocFailures, keepDocCache,
   documentView, resolveContextLink, markdownChunks, parseFrontmatter, buildMemoryMarkdown,
   INLINE_IMAGE_CACHE_DIR, INLINE_IMAGE_MAX_BYTES, INLINE_IMAGE_REMOTE_MAX_BYTES,
@@ -59,17 +68,18 @@ import {
   isMissingSessionModule, isUnsupportedSessionError, isQuietNoSession, isReplacedSessionError,
   supportedSessionKind, taskSessionKind, knownUnsupportedSession,
   sessionTabAvailable, wantThreadSession, projectSessionArgv,
-  takeSessionWindow, trimSessionWindow, workedDuration, sessionTurns,
+  takeSessionWindow, trimSessionWindow, workedDuration, sessionTurns, briefPreview,
   CHANGE_DIFF_LIMIT, CHANGE_TIMEOUT_LOCAL_MS, CHANGE_TIMEOUT_REMOTE_MS,
-  projectChangeArgv, changeDiffKey, createChangeState, openChangeView, closeChangeView,
+  readChangePage, changeDiffKey, createChangeState, openChangeView, closeChangeView,
   enterChangeFiles, enterChangeFileDiff, stepBackChangeView, appendDiffPage, toggleDiffHunk, toggleAllDiffHunks,
   tooltipLayout, pendingSignature, hostLiveSignature, windowControlButtons,
   SIDE_TABS_KEY, SIDE_TABS_MAX, sideTabKey, threadTabStripLabel, createSideTabsState,
   openSideTab, activateSideTab, showSideIndex, toggleSideIndex,
   closeSideTab, closeOtherSideTabs, closeRightSideTabs, closeAllSideTabs,
-  updateSideTab, upgradeDraftTab, cycleSideTab,
+  updateSideTab, healSideDocTab, upgradeDraftTab, cycleSideTab,
   readSideTabsStore, hydrateProjectTabs, serializeProjectTabs,
   estimateSideTabWidth, computeSideTabOverflow,
+  hasHcRef, buildAgentRefIndex, agentRefIndexSteps, agentHostSnapshotSteps, agentHostsMatch, resolveAgentRef, agentChipClickTarget, agentChipTooltip, splitInlineAgentBlocks,
 } from './model.js';
 import { execPython } from './python.js';
 import { createErrorLogger } from './error_log.js';
@@ -78,6 +88,17 @@ import {
   buildProjectSearch, stepSearchSelection, stepSearchScope, stepSearchEscape, renderProjectSearchOverlay,
 } from './search.js';
 import { renderStepsCard, renderDepsCard } from './steps.js';
+import {
+  QUICK_SESSION_LIMIT, isQuickRef, parseQuickRemoteStates, quickSessionKey, parseQuickKey,
+  allQuickSessions, quickEngineBadge, quickMachineLabel, quickMachineOptions, quickModelOptions,
+  readQuickPrefs, saveQuickPrefs, quickSessionTurns,
+  quickStartArgv, quickSendArgv, quickSessionArgv, quickFilesArgv, quickRenameArgv,
+  quickStopArgv, quickArchiveArgv, quickRestoreArgv, quickDeleteArgv, quickPromoteArgv, quickOpenDirArgv,
+} from './quick.js';
+import {
+  renderQuickHeaderBar, renderQuickTabStrip, renderQuickQuestionCard, renderQuickComposer,
+  renderScratchFilesPanel, renderQuickPromoteModal, renderQuickDeleteConfirmModal, renderQuickRenameModal,
+} from './quick_view.js';
 
 // The project view reads the ledger through the original pm-dash bundle, like pm-list.
 const PM_SCRIPT = '/mods/pm-dash/skill/scripts/pm.py';
@@ -104,6 +125,30 @@ const STEP_ICONS = {
 const COLUMN = 680, FADE = { duration: 180, easing: 'ease-out' };
 // The space above the first row of the conversation and after its last.
 const TAIL = 28;
+// Older rows remain addressable by key; only one page owns native elements.
+const CONVERSATION_PAGE_ROWS = 8;
+const PARAGRAPHS_PER_PAGE = 4;
+const THREAD_ROWS_PER_PAGE = 8;
+
+function tasksForProject(list, pmName) {
+  const mine = pmName ? list.filter(t => t && t.pm === pmName) : list;
+  return mine.length ? mine : list;
+}
+
+
+// Day dividers belong to the content that follows and never consume a message slot.
+function historyBoundary(blocks, from, direction) {
+  let at = from, rows = 0;
+  while ((direction < 0 ? at > 0 : at < blocks.length) && rows < CONVERSATION_PAGE_ROWS) {
+    const block = direction < 0 ? blocks[at - 1] : blocks[at];
+    at += direction;
+    if (block.kind !== 'day') rows++;
+  }
+  if (direction < 0 && blocks[at - 1]?.kind === 'day') at--;
+  return at;
+}
+const PREPARE_BATCH_THRESHOLD = 32;
+const EMPTY_ROWS = Object.freeze([]);
 // From this width the conversation column and the side panel fit side by side, so the panel rests open.
 const WIDE = SPLIT_WIDE_MIN;
 // Where the panel's dragged width is kept, in this mod's localStorage.
@@ -225,8 +270,8 @@ export default class PmProject extends View {
     this.winSession = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     this.lastWinEventSeq = 0;
     this.agentWindowSlot = 0;
-    // Worker session conversation ("对话" tab in the thread panel).
-    this.threadTab = 'log'; this.remoteNoSession = '';
+    // Worker session conversation ("对话" tab in the thread panel; default first when supported).
+    this.threadTab = 'session'; this.remoteNoSession = '';
     this.change = createChangeState(); this.remoteNoChange = '';
     this.threadSession = null; this.threadSessionState = ''; this.threadSessionTask = ''; this.threadSessionStale = false;
     this.threadSessionLoading = false; this.threadSessionAgain = false; this.threadSessionError = '';
@@ -253,7 +298,7 @@ export default class PmProject extends View {
     this.memoryFoldOverrides = new Map();
     this.memoryProjectOpen = true; this.memoryPersonalOpen = false; this.memoryCandidatesOpen = false;
     this.memoryQuery = ''; this.memoryBusy = ''; this.memoryNoticeError = '';
-    this.activeDoc = null; this.docCache = new Map(); this.docFailed = new Map();
+    this.activeDoc = null; this.docCache = new Map(); this.docFailed = new Map(); this.docInFlight = new Map();
     this.imageCache = new Map(); this.imageLoading = new Set(); this.imageFailed = new Map();
     this._imageQueue = new Map(); this._imageFlushScheduled = false;
     this._imageStatQueue = new Map(); this._imageStatScheduled = false; this._imageStatRunning = new Set();
@@ -285,16 +330,14 @@ export default class PmProject extends View {
     this.fadingKeys = null; this.fadeClearTimer = null;
     this._timelineCache = null; this._taskTreeCache = null; this._mdLinkCache = null; this._taskNumIndex = null;
     this._blockKeySet = null;
-    this._renderTerms = null; this._renderTermsMachine = null;
-    this._renderLive = null; this._renderLiveMachine = null;
-    this._renderProjTasks = null; this._renderSpacesTabs = null;
+    this._renderSnapshot = null;
     // panelSizes: dual-mode persisted widths ({ compactPx, splitRatio }), migrated from legacy panelWidth;
     // panelDrag: {x, width, mode, moved} at the press while its edge is being dragged;
     // viewWidth: the whole view's width; gripLit: the pointer is on the edge, which then shows.
     this._shellCx = cx;
     this.panelSizes = this.keptPanelSizes();
     this.panelWant = this.keptPanelWidth();
-    this.panelDrag = null; this.panelDragWidth = null; this.viewWidth = 0; this.gripLit = false;
+    this.panelDrag = null; this.panelDragWidth = null; this.viewWidth = 0; this.viewHeight = 0; this.gripLit = false;
     this.panelTransitioning = false; this.panelTransitionTimer = null; this._panelLockWidth = null;
     this._lastPanelTargetWidth = null; this._lastPanelOpen = false;
     this._panelOpenedFromClosed = false; this._panelPrevTab = 'threads';
@@ -353,6 +396,10 @@ export default class PmProject extends View {
     this.mentionDismissed = null;
     this.mentionConsumedKey = false;
     this.mentionPicking = false;
+    this.slash = null;
+    this.slashDismissed = false;
+    this.slashConsumedKey = false;
+    this.slashPicking = false;
     this.mentionTasksQuery = '';
     this.mentionTasksRows = [];
     this.mentionTasksLoading = false;
@@ -370,8 +417,21 @@ export default class PmProject extends View {
     this.foldersRemoteOpen = false; this.foldersRemotePath = '';
     this.foldersRemoteCheck = null;
     this.foldersRemotePicker = { open: false, loading: false, error: '', base: '', home: '', entries: [] };
+    this.advisorOpen = false;
+    this.advisorScope = 'project';
+    this.advisorDraftProfile = ADVISOR_PROFILE_INHERIT;
+    this.advisorDraftMaxCalls = DEFAULT_ADVISOR_MAX_CALLS;
+    this.advisorLoading = false;
+    this.advisorSaving = false;
+    this.advisorError = '';
+    this.advisorUnsupported = '';
+    this.advisorLive = null;
+    this.advisorLiveSlug = '';
     this.pathCopiedAt = 0;
     this.quotes = []; this.quoteSeq = 0; this.hoveredMsg = ''; this.hoverClipboard = null; this.selectionBar = null;
+    this._convBounds = null; this._convPaneSize = { width: 0, height: 0 }; this._lastConvPointer = null;
+    this.inlineRemark = null; this.inlineRemarkDraft = ''; this.inlineRemarkScrollAccum = 0;
+    this._inlineRemarkClosedAnchor = ''; this._inlineRemarkClosedAt = 0; this._inlineRemarkConsumedKey = false;
     this.hoveredPara = ''; this.pendingHoverPara = ''; this.paraHoverShowTimer = null; this.paraHoverHideTimer = null; this.paraHoverSeq = 0; this.flashPara = '';
     this.paraCache = new Map();
     this.lastBlocks = []; this.lastTopOffset = 0; this.lastHeights = []; this.lastTall = 0;
@@ -379,6 +439,7 @@ export default class PmProject extends View {
       cx.bind_keys([
         ...(Array.isArray(MENTION_KEY_BINDINGS) ? MENTION_KEY_BINDINGS : []),
         ...(Array.isArray(SEARCH_KEY_BINDINGS) ? SEARCH_KEY_BINDINGS : []),
+        ...(Array.isArray(SLASH_KEY_BINDINGS) ? SLASH_KEY_BINDINGS : []),
       ]);
     }
     // The page's keyboard, for Esc (escapeStep): taken each time the stage turns to this page; typing:
@@ -403,33 +464,70 @@ export default class PmProject extends View {
       const content = this.boxContent(this.input);
       this.draft = content.text;
       this.typed(this.mainKey, content.text, content.tokens);
-      const changedMention = this.syncMention('main', cx);
-      if (had !== Boolean(this.draft.trim()) || changedMention) this.notifyPanes(cx, { shell: false, conv: true });
+      const changedSlash = this.syncSlash(cx);
+      let changedMention = false;
+      if (this.slash) {
+        if (this.mention?.which === 'main') {
+          this.mention = null;
+          this.resetMentionTasks();
+          changedMention = true;
+        }
+      } else {
+        changedMention = this.syncMention('main', cx);
+      }
+      if (had !== Boolean(this.draft.trim()) || changedSlash || changedMention) this.notifyPanes(cx, { shell: false, conv: true });
     });
     // Enter sends (the key handler below catches it first); Shift+Enter stays a new line.
     this.input.on('submit', (e, cx) => {
-      if (e?.shift || this.mentionConsumedKey) return;
+      if (e?.shift || e?.modifiers?.shift || isImeComposingEvent(e) || this.mentionConsumedKey || this.slashConsumedKey || this._inlineRemarkConsumedKey || this.inlineRemark) return;
+      if (this.slashOpenFor('main')) {
+        this.consumeSlashKey(cx);
+        this.acceptSlash(cx, { fromEnter: true });
+        return;
+      }
       if (this.mentionOpenFor('main')) {
         this.consumeMentionKey(cx);
         this.acceptMention('main', cx);
         return;
       }
-      this.sendMain(cx);
+      const action = composerEnterAction(
+        { ...(e && typeof e === 'object' ? e : {}), type: 'submit' },
+        {
+          enabled: Boolean(this.pmTerminal() || this.isPmStarting()),
+          text: this.input.value?.() ?? this.draft,
+          filesCount: this.files?.length || 0,
+          quotesCount: this.quotes?.length || 0,
+          inlineRemarkOpen: Boolean(this.inlineRemark),
+          consumedKey: Boolean(this.mentionConsumedKey || this.slashConsumedKey || this._inlineRemarkConsumedKey),
+        },
+      );
+      if (action === 'send') this.sendMain(cx);
     });
     // A paste that found no text: the clipboard's image, if it holds one, becomes an attachment.
     this.input.on('paste_other', (_e, cx) => this.pasteImage('main', cx));
     this.input.on('focus', (_e, cx) => {
+      const wasMain = this.typing === 'main';
       this.typing = 'main';
-      if (this.syncMention('main', cx)) cx?.notify?.();
+      const changedSlash = this.syncSlash(cx);
+      const changedMention = this.slash ? false : this.syncMention('main', cx);
+      if (!wasMain || changedSlash || changedMention) this.notifyPanes(cx, { shell: false, conv: true });
     });
     this.input.on('blur', (_e, cx) => {
-      if (this.typing === 'main') this.typing = '';
+      const wasMain = this.typing === 'main';
+      if (wasMain) this.typing = '';
+      if (wasMain) this.notifyPanes(cx, { shell: false, conv: true });
       cx?.timer?.after(150, cx => {
+        let changed = false;
         if (!this.mentionPicking && this.typing !== 'main' && this.mention?.which === 'main') {
           this.mention = null;
           this.resetMentionTasks();
-          cx.notify();
+          changed = true;
         }
+        if (!this.slashPicking && this.typing !== 'main' && this.slash) {
+          this.slash = null;
+          changed = true;
+        }
+        if (changed) cx.notify();
       });
     });
     this.threadInput = TextareaState.new({ rows: 1 });
@@ -465,6 +563,33 @@ export default class PmProject extends View {
           cx.notify();
         }
       });
+    });
+    this.inlineRemarkInput = TextareaState.new({ rows: 1 });
+    this.inlineRemarkInput.set_auto_grow(1, 4);
+    this.inlineRemarkInput.on('change', (_e, cx) => {
+      const prev = String(this.inlineRemarkDraft ?? '');
+      const next = String(this.inlineRemarkInput.value?.() ?? '');
+      this.inlineRemarkDraft = next;
+      if (Boolean(prev) !== Boolean(next) || Boolean(prev.trim()) !== Boolean(next.trim())) {
+        this.notifyPanes(cx, { shell: false, conv: true });
+      }
+    });
+    this.inlineRemarkInput.on('submit', (e, cx) => {
+      const action = inlineRemarkKeyAction(
+        { ...(e && typeof e === 'object' ? e : {}), type: 'submit' },
+        { draft: this.inlineRemarkInput.value?.() ?? this.inlineRemarkDraft, enabled: true },
+      );
+      if (action === 'stage') this.commitInlineRemark(cx);
+    });
+    this.inlineRemarkInput.on('focus', (_e, cx) => {
+      this.typing = 'inlineRemark';
+      this.notifyPanes(cx, { shell: false, conv: true });
+    });
+    this.inlineRemarkInput.on('blur', (_e, cx) => {
+      if (this.typing === 'inlineRemark') {
+        this.typing = '';
+        this.notifyPanes(cx, { shell: false, conv: true });
+      }
     });
     this.threadsInput = InputState.new();
     this.threadsInput.on('change', (_e, cx) => {
@@ -560,6 +685,109 @@ export default class PmProject extends View {
         this.probeRemoteFolderPath(this.foldersRemotePath, cx, { addIfExists: false });
       }
     });
+    this.quickMode = false;
+    this.quickId = '';
+    this.quickNewMode = false;
+    this.quickNavSeq = 0;
+    this.quickRemoteStates = {};
+    this.quickRemoteSig = undefined;
+    this.quickMachines = [];
+    this.quickConfig = {};
+    this.quickShowArchived = false;
+    this.quickFilesOpen = false;
+    this.quickSessionData = null;
+    this.quickSessionKey = '';
+    this.quickSessionLoading = false;
+    this.quickSessionError = '';
+    this.quickEarlierLoading = false;
+    this.quickEarlierError = '';
+    this.quickToolsOpen = new Set();
+    this.quickBriefsOpen = new Set();
+    this.quickPendingByKey = new Map();
+    this.quickFilesData = null;
+    this.quickFilesKey = '';
+    this.quickFilesLoading = false;
+    this.quickFilesError = '';
+    this.quickSelectedFile = '';
+    this.quickFilePreview = null;
+    this.quickFilePreviewLoading = false;
+    this.quickMachineMenuOpen = false;
+    this.quickModelMenuOpen = false;
+    this.quickPrefs = readQuickPrefs();
+    this.quickPromoteOpen = false;
+    this.quickPromoteName = '';
+    this.quickPromoteBusy = false;
+    this.quickPromoteError = '';
+    this.quickPromoteFolders = [];
+    this.quickPromoteFolderInputValue = '';
+    this.quickPromoteGitInit = false;
+    this.quickDeleteConfirmId = '';
+    this.quickRenameOpen = false;
+    this.quickRenameValue = '';
+    this.quickActionBusy = '';
+    this.quickActionError = '';
+    this.quickCopiedAt = 0;
+    this.quickDraft = '';
+    this.quickAttachFiles = [];
+    this.quickAttachError = '';
+    this.quickQuotes = [];
+    this.quickSending = false;
+    this.lastQuickSendAt = 0;
+    this.quickScroll = ScrollHandle.new();
+    this.quickFilesScroll = ScrollHandle.new();
+    this.quickPreviewScroll = ScrollHandle.new();
+    this.quickInput = TextareaState.new({ rows: 1 });
+    this.quickInput.set_auto_grow(1, 6);
+    this.quickInput.on('change', (_e, cx) => {
+      const next = String(this.quickInput.value?.() ?? '');
+      const had = Boolean(this.quickDraft?.trim());
+      this.quickDraft = next;
+      if (had !== Boolean(next.trim())) cx?.notify?.();
+    });
+    this.quickInput.on('submit', (e, cx) => {
+      const action = composerEnterAction(
+        { ...(e && typeof e === 'object' ? e : {}), type: 'submit' },
+        {
+          enabled: !this.quickSending,
+          text: this.quickInput.value?.() ?? this.quickDraft,
+          filesCount: this.quickAttachFiles?.length || 0,
+          quotesCount: this.quickQuotes?.length || 0,
+          inlineRemarkOpen: Boolean(this.inlineRemark),
+          consumedKey: Boolean(this._inlineRemarkConsumedKey),
+        },
+      );
+      if (action === 'send') this.sendQuickMessage(null, cx);
+    });
+    this.quickInput.on('paste_other', (_e, cx) => this.pasteQuickImage(cx));
+    this.quickInput.on('focus', () => { this.typing = 'quick'; });
+    this.quickInput.on('blur', () => { if (this.typing === 'quick') this.typing = ''; });
+    this.quickPromoteNameInput = InputState.new();
+    this.quickPromoteNameInput.on('change', (_e, cx) => {
+      this.quickPromoteName = String(this.quickPromoteNameInput.value?.() ?? '');
+      cx?.notify?.();
+    });
+    this.quickPromoteNameInput.on('submit', (_e, cx) => {
+      const cur = this.activeQuickSession();
+      if (cur && !this.quickPromoteBusy) this.submitQuickPromote(cur, cx);
+    });
+    this.quickPromoteNameInput.on('focus', () => { this.typing = 'quickPromoteName'; });
+    this.quickPromoteNameInput.on('blur', () => { if (this.typing === 'quickPromoteName') this.typing = ''; });
+    this.quickPromoteFolderInput = InputState.new();
+    this.quickPromoteFolderInput.on('change', (_e, cx) => {
+      this.quickPromoteFolderInputValue = String(this.quickPromoteFolderInput.value?.() ?? '');
+      cx?.notify?.();
+    });
+    this.quickPromoteFolderInput.on('submit', (_e, cx) => this.addQuickPromoteFolderFromInput(cx));
+    this.quickPromoteFolderInput.on('focus', () => { this.typing = 'quickPromoteFolder'; });
+    this.quickPromoteFolderInput.on('blur', () => { if (this.typing === 'quickPromoteFolder') this.typing = ''; });
+    this.quickRenameInput = InputState.new();
+    this.quickRenameInput.on('change', (_e, cx) => {
+      this.quickRenameValue = String(this.quickRenameInput.value?.() ?? '');
+      cx?.notify?.();
+    });
+    this.quickRenameInput.on('submit', (_e, cx) => this.submitQuickRename(cx));
+    this.quickRenameInput.on('focus', () => { this.typing = 'quickRename'; });
+    this.quickRenameInput.on('blur', () => { if (this.typing === 'quickRename') this.typing = ''; });
     cx.spawn(async cx => {
       // Until the first state reports `home`, apply pm.py's rule without waiting for it.
       let fallback = home() + '/.dudu';
@@ -571,7 +799,13 @@ export default class PmProject extends View {
     });
     this.refresh(cx);
     cx.timer.every(10000, cx => this.refresh(cx));
-    cx.timer.every(SESSION_POLL_LOCAL_MS, cx => { if (this.shouldPollThreadSession()) this.readThreadSession(cx); });
+    cx.timer.every(SESSION_POLL_LOCAL_MS, cx => {
+      if (this.shouldPollThreadSession()) this.readThreadSession(cx);
+      if (this.shouldPollQuickSession()) {
+        this.readQuickSession(cx);
+        if (this.quickFilesOpen) this.readQuickFiles(cx);
+      }
+    });
     if (!this.__renderCheckOwnsCommands && typeof nextCommand === 'function' && typeof cx?.spawn === 'function') {
       cx.spawn(async cmdCx => {
         for (;;) {
@@ -608,6 +842,16 @@ export default class PmProject extends View {
     if (!this.ledgerHome) return;
     this.watch(this.ledgerHome + '/tasks', (_paths, cx) => this.refresh(cx), cx);
     this.watch(this.ledgerHome + '/pms', (_paths, cx) => this.refresh(cx), cx);
+    this.watch(this.ledgerHome + '/quick', (_paths, cx) => {
+      this.refresh(cx);
+      if (this.quickMode && this.quickId && !this.quickNewMode) {
+        this.readQuickSession(cx);
+        if (this.quickFilesOpen) this.readQuickFiles(cx);
+      }
+    }, cx);
+    this.watch(this.ledgerHome + '/cache', (_paths, cx) => {
+      if (this.quickMode) this.readQuickRemoteCache(cx);
+    }, cx);
     // The conversation logs, project documents and project memories live in <ledger home>/projects/<project>/.
     this.watch(this.ledgerHome + '/projects', (paths, cx) => {
       if (!this.machine && (!this.logPath || paths.some(p => p === this.logPath || !p.endsWith('.jsonl')))) this.readLog(cx);
@@ -696,13 +940,17 @@ export default class PmProject extends View {
       try {
         // A project on another machine is read there, through herdr-core (its folders cannot be watched
         // from here: the 10-second read + live status edge trigger keeps it current).
-        const r = machine ? await exec(...remotePmArgv(['state']), { on: machine, timeout: 15000 })
-          : await execPython(exec, [appHome() + PM_SCRIPT, 'state'], { timeout: 15000 });
+        const readState = args => machine
+          ? exec(...remotePmArgv(args), { on: machine, timeout: 15000 })
+          : execPython(exec, [appHome() + PM_SCRIPT, ...args], { timeout: 15000 });
+        let r = await readState(['state', '--operations']);
+        if (rejectsOption(r, '--operations')) r = await readState(['state']);
         if (r.code !== 0) throw new Error(r.stderr || `pm.py: ${r.code}`);
         const state = JSON.parse(r.stdout);
         if (!Array.isArray(state.pms) || !Array.isArray(state.tasks)) throw new Error('state is missing pms/tasks arrays');
         if (machine === this.machine) {
           const gotAt = this.nowMs();
+          const previousPm = this.pm();
           this.state = state; this.stateFor = machine;
           const off = computeClockOffsetMs(state, gotAt);
           this.clockOffsetMs = typeof off === 'number' && Number.isFinite(off) ? off : 0;
@@ -714,6 +962,18 @@ export default class PmProject extends View {
           if (machine) this.remoteHome = typeof state.home === 'string' ? state.home : '';
           else { this.setLedgerHome(state.home, cx); this.arm(cx); }
           const curPm = this.pm();
+          // A PM command or hourly sweep can invalidate the offsets of pages already loaded.
+          if (curPm && previousPm?.name === curPm.name) {
+            const oldArchive = previousPm.archived_tasks || [];
+            const archive = curPm.archived_tasks || [];
+            if (curPm.archived_count !== previousPm.archived_count || oldArchive.length !== archive.length || oldArchive.some((t, i) => t.id !== archive[i].id)) {
+              this.resetFinishedPages();
+              this.loadMoreFinished(cx);
+            }
+          }
+          if (curPm && curPm.archived_count > (curPm.archived_tasks || []).length && this.finishedTotal == null && !this.finishedError) {
+            this.loadMoreFinished(cx);
+          }
           const curSlug = projectSlug(curPm);
           if (curSlug) {
             const mergedSig = state.tasks
@@ -740,9 +1000,19 @@ export default class PmProject extends View {
         if (!busy) this.loading = false;
         this.readLog(cx);
         this.readThread(cx);
-        if ((this.machine && !this.libraryProbed) ||
-            (this.libraryVisible() && (Boolean(this.machine) || !this.libraryRead || this.libraryStale))) {
+        const willReadLibrary = Boolean(
+          (this.machine && !this.libraryProbed) ||
+          (this.libraryVisible() && (Boolean(this.machine) || !this.libraryRead || this.libraryStale)),
+        );
+        if (willReadLibrary) {
           this.readLibrary(cx);
+        } else if (!this.detail && this.listResting() && this.activeDoc?.root === 'repo' && !this.editingDoc) {
+          const openKey = contextKey(this.activeDoc);
+          const cached = this.docCache.get(openKey);
+          const failed = this.docFailed.get(openKey);
+          if (contextShowMode(null, this.activeDoc.path) === 'text' && (Boolean(cached) || !isFreshDocFailure(failed, null))) {
+            this.readDoc('repo', this.activeDoc.path, cx, { force: true, background: true });
+          }
         }
         if (this.memoryVisible() && (Boolean(this.machine) || !this.memoryRead || this.memoryStale)) {
           this.readMemory(cx);
@@ -874,9 +1144,9 @@ export default class PmProject extends View {
     const pm = this.pm(), slug = this.logSlug, path = this.logPath, machine = this.machine;
     if (!pm || !slug || !this.logState?.earlier || this.earlierLoading) return;
     const anchor = timelineAnchor(blocks);
-    const visibleCount = events => timeline(events, this.state.tasks, { pm: pm.name, taskNumbers: this.state.task_numbers })
-      .reduce((n, item) => n + (item.kind === 'threads' ? item.rows.length : 1), 0);
-    const beforeCount = visibleCount(this.events);
+    // Keep the disk-page boundary in view until the newly prepended rows are ready.
+    const pageKey = blocks?.[blocks.length - 1]?.key;
+    if (pageKey) this.historyPageKey = pageKey;
     this.earlierLoading = true;
     this.earlierError = '';
     this.rest(Math.max(this.rise || 0, this.tall || this.high || 1));
@@ -907,9 +1177,10 @@ export default class PmProject extends View {
           this.logState = prependEventWindow(this.logState, askedFrom, got);
           this.events = this.logState.events;
           this.markEarlierEventsSeen(logKey(machine, path, slug), got?.events || []);
-          if (visibleCount(this.events) > beforeCount || !this.logState.earlier) break;
+          if (!this.logState.earlier || got.events?.some(e => ['pm', 'user', 'thread', 'decision'].includes(e?.type)
+            || (e?.type === 'event' && e.source === 'pm-incident'))) break;
         }
-        if (path === this.logPath && machine === this.machine) {
+        if (path === this.logPath && machine === this.machine && pageKey && this.historyPageKey === pageKey) {
           this.rest(Math.max(this.rise || 0, this.tall || this.high || 1));
           if (anchor) this.earlierAnchor = { anchor, left: SETTLE };
         }
@@ -925,6 +1196,21 @@ export default class PmProject extends View {
     });
   }
 
+  async resolveTaskDepsFromHome(depIds, home, on) {
+    const ids = (Array.isArray(depIds) ? depIds : []).map(x => String(x || '').trim()).filter(Boolean);
+    if (!ids.length || !home) return [];
+    const results = await Promise.all(ids.map(async depId => {
+      try {
+        const text = await readTextFile(`${home}/tasks/${depId}.json`, on);
+        const raw = text ? JSON.parse(text) : null;
+        return resolveDepEntry(depId, raw);
+      } catch (_) {
+        return resolveDepEntry(depId, null);
+      }
+    }));
+    return results.filter(Boolean);
+  }
+
   // The open thread's ledger entry (branch, worktree, base, options), paginated log, and session transcript.
   readThread(cx) {
     const id = this.thread, home = this.machine ? this.remoteHome : this.ledgerHome, on = this.where();
@@ -934,8 +1220,15 @@ export default class PmProject extends View {
         try {
           const text = await readTextFile(`${home}/tasks/${id}.json`, on);
           if (id === this.thread) {
-            this.threadTask = text ? JSON.parse(text) : null;
-            this.syncThreadSession(cx);
+            const parsed = text ? JSON.parse(text) : null;
+            this.threadTask = parsed;
+            if (this.threadSessionTask !== id && !this.threadSessionLoading) this.syncThreadSession(cx);
+            if (parsed && Array.isArray(parsed.depends_on) && parsed.depends_on.length && (!Array.isArray(parsed.deps) || !parsed.deps.length)) {
+              const resolved = await this.resolveTaskDepsFromHome(parsed.depends_on, home, on);
+              if (id === this.thread && this.threadTask === parsed && resolved.length) {
+                this.threadTask = { ...parsed, deps: resolved };
+              }
+            }
           }
         } catch (_) { /* Keep what is shown. */ }
         cx.notify();
@@ -1028,6 +1321,8 @@ export default class PmProject extends View {
   }
 
   resetThreadsHistoryState() {
+    this.archivedOpen = false;
+    this.taskArchiveError = '';
     this.threadsSearchTimer?.cancel?.();
     this.threadsSearchTimer = null;
     this.threadsSearchSeq = (this.threadsSearchSeq || 0) + 1;
@@ -1039,6 +1334,11 @@ export default class PmProject extends View {
     this.threadsSearchLoading = false;
     this.threadsSearchError = '';
     this.threadsSearchLocal = false;
+    this.resetFinishedPages();
+    this.resetMentionTasks();
+  }
+
+  resetFinishedPages() {
     this.finishedSeq = (this.finishedSeq || 0) + 1;
     this.finishedExtra = [];
     this.finishedTotal = null;
@@ -1046,7 +1346,6 @@ export default class PmProject extends View {
     this.finishedMore = true;
     this.finishedLoading = false;
     this.finishedError = '';
-    this.resetMentionTasks();
   }
 
   tasksQuerySupported() {
@@ -1147,6 +1446,25 @@ export default class PmProject extends View {
       } finally {
         if (seq === this.threadsSearchSeq && machine === this.machine) {
           this.threadsSearchLoading = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  changeTaskArchive(row, cx) {
+    const pm = this.pmName, machine = this.machine;
+    const action = row.archived_at ? 'restore' : 'archive';
+    this.taskArchiveError = '';
+    cx.spawn(async cx => {
+      try {
+        const result = await this.runProjectWrite(['task', action, row.task, '--json']);
+        if (pm !== this.pmName || machine !== this.machine) return;
+        if (result.code !== 0) throw new Error(result.stderr || result.stdout || `pm.py task ${action}: ${result.code}`);
+        this.refresh(cx);
+      } catch (e) {
+        if (pm === this.pmName && machine === this.machine) {
+          this.taskArchiveError = String(e?.message || e).trim();
           cx.notify();
         }
       }
@@ -1275,6 +1593,16 @@ export default class PmProject extends View {
     }
     const knownFromState = contextTokens(stateTask?.context_tokens) > 0;
     const knownSupported = supportedSessionKind(taskSessionKind(stateTask, task));
+    // Wait until tasks/<id>.json settles when opening a local/remote thread with an existing home, unless
+    // no home is known yet (so we avoid probing an unsupported closed task whose worker kind is in its file).
+    const home = this.machine ? this.remoteHome : this.ledgerHome;
+    if (!stateTask && home && !this.threadTask && this.threadSessionTask !== id) return;
+    const status = (stateTask?.review ? stateTask.status : (task?.status || stateTask?.status)) || '';
+    if (status === 'proposed' && !task?.session && !stateTask?.session && !knownFromState && !knownSupported) {
+      this.threadSessionTask = id;
+      this.threadSessionState = 'unavailable';
+      return;
+    }
     const wantSession = wantThreadSession({
       threadTab: this.threadTab,
       stateTask,
@@ -1307,16 +1635,7 @@ export default class PmProject extends View {
       }
       return;
     }
-    // Wait until tasks/<id>.json settles when opening a local/remote thread with an existing home, unless
-    // no home is known yet (so we avoid probing an unsupported closed task whose worker kind is in its file).
-    const home = this.machine ? this.remoteHome : this.ledgerHome;
-    if (!stateTask && home && !this.threadTask && this.threadSessionTask !== id) return;
     if (this.threadSessionTask !== id) {
-      if (task?.status === 'proposed' && !task?.session) {
-        this.threadSessionTask = id;
-        this.threadSessionState = 'unavailable';
-        return;
-      }
       this.readThreadSession(cx);
     }
   }
@@ -1503,10 +1822,12 @@ export default class PmProject extends View {
     return (this.libraryFiles || []).find(f => f.root === root && f.path === path) || null;
   }
 
-  dropCachePrefix(prefixes) {
-    for (const map of [this.docCache, this.docFailed]) {
+  dropCachePrefix(prefixes, { keepKey = '', failOnly = false } = {}) {
+    const targets = failOnly ? [this.docFailed] : [this.docCache, this.docFailed];
+    for (const map of targets) {
       if (!(map instanceof Map)) continue;
       for (const k of [...map.keys()]) {
+        if (keepKey && map === this.docCache && k === keepKey) continue;
         if (prefixes.some(p => k.startsWith(p))) map.delete(k);
       }
     }
@@ -1514,8 +1835,10 @@ export default class PmProject extends View {
 
   onLocalLibraryChange(cx) {
     if (this.machine) return;
-    this.dropCachePrefix(['docs/', 'repo_docs/', 'research/']);
-    if (this.libraryVisible()) {
+    const visible = this.libraryVisible();
+    const keepKey = this.activeDoc?.tab === 'library' ? contextKey(this.activeDoc) : '';
+    this.dropCachePrefix(['docs/', 'repo_docs/', 'research/'], { keepKey, failOnly: visible });
+    if (visible) {
       this.libraryStale = false;
       this.readLibrary(cx);
     } else {
@@ -1525,8 +1848,10 @@ export default class PmProject extends View {
 
   onLocalMemoryChange(root, cx) {
     if (this.machine) return;
-    this.dropCachePrefix([`${root}/`]);
-    if (this.memoryVisible()) {
+    const visible = this.memoryVisible();
+    const keepKey = this.activeDoc?.tab === 'memory' ? contextKey(this.activeDoc) : '';
+    this.dropCachePrefix([`${root}/`], { keepKey, failOnly: visible });
+    if (visible) {
       this.memoryStale = false;
       this.readMemory(cx);
     } else {
@@ -1537,6 +1862,7 @@ export default class PmProject extends View {
   resetLibraryDocState() {
     this.docCache = new Map();
     this.docFailed = new Map();
+    this.docInFlight = new Map();
     this.docLoading = '';
     this.docError = '';
     this.activeDoc = null;
@@ -1593,9 +1919,16 @@ export default class PmProject extends View {
           const parsed = validLibraryPayload(got);
           this.libraryRoots = parsed.roots;
           this.libraryFiles = parsed.files;
+          const openKey = this.activeDoc?.tab === 'library' && !this.editingDoc ? contextKey(this.activeDoc) : '';
+          const preserveKeys = openKey ? new Set([openKey]) : null;
+          this.docCache = reconcileDocCache(this.docCache, parsed.files, {
+            roots: ['docs', 'repo_docs', 'research', 'instructions'],
+            preserveKeys,
+          });
+          this.docFailed = reconcileDocFailures(this.docFailed, parsed.files, {
+            roots: ['docs', 'repo_docs', 'research', 'instructions'],
+          });
           const all = this.allKnownFiles();
-          this.docCache = reconcileDocCache(this.docCache, all);
-          this.docFailed = reconcileDocFailures(this.docFailed, all);
           this.imageCache = reconcileImageCache(this.imageCache, all, { machine: machine || 'local', slug });
           this.libraryRead = true;
           this.libraryStale = false;
@@ -1603,12 +1936,13 @@ export default class PmProject extends View {
           this.reconcileMissingTabs('library');
           if (this.sideTab === 'library') {
             this.prefetchLibraryDocs(cx);
-            if (this.activeDoc?.tab === 'library' && !this.editingDoc) {
-              const openKey = contextKey(this.activeDoc);
+            if (openKey) {
               const openMeta = this.findDocMeta(this.activeDoc.root, this.activeDoc.path);
               const cached = this.docCache.get(openKey);
               const failed = this.docFailed.get(openKey);
-              if (!isFreshDocEntry(cached, openMeta) && !isFreshDocFailure(failed, openMeta)) {
+              const isRepoText = this.activeDoc.root === 'repo' && contextShowMode(openMeta, this.activeDoc.path) === 'text';
+              const shouldRefreshRepo = isRepoText && (Boolean(cached) || !isFreshDocFailure(failed, openMeta));
+              if (shouldRefreshRepo || (!isFreshDocEntry(cached, openMeta) && !isFreshDocFailure(failed, openMeta))) {
                 this.readDoc(this.activeDoc.root, this.activeDoc.path, cx, { force: true, background: true });
               }
             }
@@ -1663,16 +1997,23 @@ export default class PmProject extends View {
         const got = raw ? JSON.parse(raw) : {};
         if (slug === this.memorySlug && machine === this.machine) {
           this.memoryData = validMemoryPayload(got);
+          const memFiles = this.memoryData?.files || [];
+          const openKey = this.activeDoc?.tab === 'memory' && !this.editingDoc ? contextKey(this.activeDoc) : '';
+          const preserveKeys = openKey ? new Set([openKey]) : null;
+          this.docCache = reconcileDocCache(this.docCache, memFiles, {
+            roots: ['memory', 'personal'],
+            preserveKeys,
+          });
+          this.docFailed = reconcileDocFailures(this.docFailed, memFiles, {
+            roots: ['memory', 'personal'],
+          });
           const all = this.allKnownFiles();
-          this.docCache = reconcileDocCache(this.docCache, all);
-          this.docFailed = reconcileDocFailures(this.docFailed, all);
           this.imageCache = reconcileImageCache(this.imageCache, all, { machine: machine || 'local', slug });
           this.memoryRead = true;
           this.memoryStale = false;
           this.memoryError = '';
           this.reconcileMissingTabs('memory');
-          if (this.sideTab === 'memory' && this.activeDoc?.tab === 'memory' && !this.editingDoc) {
-            const openKey = contextKey(this.activeDoc);
+          if (this.sideTab === 'memory' && openKey) {
             const openMeta = this.findDocMeta(this.activeDoc.root, this.activeDoc.path);
             const cached = this.docCache.get(openKey);
             const failed = this.docFailed.get(openKey);
@@ -1703,8 +2044,10 @@ export default class PmProject extends View {
         && f.size <= 65536 && contextShowMode(f, f.path) === 'text')
       .sort((a, b) => String(b.modified || '').localeCompare(String(a.modified || '')))
       .slice(0, 8);
+    const activeKey = this.activeDoc?.tab === 'library' && !this.editingDoc ? contextKey(this.activeDoc) : '';
     for (const f of candidates) {
       const key = contextKey(f);
+      if (key === activeKey) continue;
       if (isFreshDocEntry(this.docCache.get(key), f) || isFreshDocFailure(this.docFailed.get(key), f)) continue;
       const snapMeta = f;
       cx.spawn(async cx => {
@@ -1731,48 +2074,129 @@ export default class PmProject extends View {
 
   readDoc(root, path, cx, { force = false, background = false } = {}) {
     const pm = this.pm(), slug = projectSlug(pm), machine = this.machine;
-    if (!pm || !slug || !root || !path || (root !== 'repo' && !this.librarySupported())) return;
+    if (!pm || !slug || !root || !path) return;
+    if (root === 'repo') {
+      const norm = normalizeRepoDocTarget({ root, path }, this.docLinkContext());
+      if (norm && (norm.root !== root || norm.path !== path)) {
+        const nextTab = norm.tab || (norm.root === 'memory' || norm.root === 'personal' ? 'memory' : 'library');
+        const st = this.sideTabsState();
+        const cur = this.activeSideTab?.();
+        const targetTab = (cur && cur.kind === 'doc' && cur.root === root && cur.path === path)
+          ? cur
+          : st.tabs.find(t => t.kind === 'doc' && t.root === root && t.path === path);
+        if (targetTab) {
+          const healed = healSideDocTab(st, targetTab.id, {
+            tab: nextTab,
+            root: norm.root,
+            path: norm.path,
+            title: fileName(norm.path),
+          });
+          if (healed.changed) {
+            if (healed.removedTabId) this.releaseTabHandles(healed.removedTabId);
+            this.tabState = healed.state;
+            this.persistSideTabs();
+          }
+        }
+        if (this.activeDoc && this.activeDoc.root === root && this.activeDoc.path === path) {
+          this.activeDoc = { ...this.activeDoc, tab: nextTab, root: norm.root, path: norm.path };
+          if (nextTab === 'memory' && this.memorySupported()) this.sideTab = 'memory';
+          else if (nextTab === 'library') this.sideTab = 'library';
+        }
+        root = norm.root;
+        path = norm.path;
+      }
+    }
+    if (root !== 'repo' && !this.librarySupported()) return;
     const key = `${root}/${path}`;
     const meta = this.findDocMeta(root, path);
     const mode = contextShowMode(meta, path);
     if (mode !== 'text') {
-      this.docLoading = '';
-      this.docError = '';
-      cx.notify();
+      const isActive = Boolean(this.activeDoc && `${this.activeDoc.root}/${this.activeDoc.path}` === key);
+      const changed = this.docLoading === key || (isActive && Boolean(this.docError));
+      if (this.docLoading === key) this.docLoading = '';
+      if (isActive) this.docError = '';
+      if (!background || changed) cx.notify();
       return;
     }
-    if (!force && isFreshDocEntry(this.docCache.get(key), meta)) {
-      this.docLoading = '';
-      this.docError = '';
+    const prevCached = this.docCache.get(key) || null;
+    if (!force && isFreshDocEntry(prevCached, meta)) {
+      const isActive = Boolean(this.activeDoc && `${this.activeDoc.root}/${this.activeDoc.path}` === key);
+      const changed = this.docLoading === key || (isActive && Boolean(this.docError));
+      if (this.docLoading === key) this.docLoading = '';
+      if (isActive) this.docError = '';
       this.docFailed?.delete(key);
-      cx.notify();
+      if (!background || changed) cx.notify();
       return;
     }
     const existingFail = this.docFailed?.get(key);
     if (!force && isFreshDocFailure(existingFail, meta)) {
-      this.docLoading = '';
-      this.docError = existingFail.error;
-      cx.notify();
+      const isActive = Boolean(this.activeDoc && `${this.activeDoc.root}/${this.activeDoc.path}` === key);
+      const changed = this.docLoading === key || (isActive && this.docError !== existingFail.error);
+      if (this.docLoading === key) this.docLoading = '';
+      if (isActive) this.docError = existingFail.error;
+      if (!background || changed) cx.notify();
       return;
     }
+    const inFlight = (this.docInFlight instanceof Map ? this.docInFlight : (this.docInFlight = new Map()));
+    const flightKey = `${machine || 'local'}|${slug}|${key}`;
+    const activeFlight = inFlight.get(flightKey);
+    if (activeFlight) {
+      if (force) {
+        activeFlight.rerun = {
+          root,
+          path,
+          force: true,
+          background: activeFlight.rerun ? (activeFlight.rerun.background && background) : background,
+        };
+      }
+      return;
+    }
+    const flight = { rerun: null };
+    inFlight.set(flightKey, flight);
     if (force) this.docFailed?.delete(key);
     const snapMeta = meta || null;
-    const hasCached = Boolean(this.docCache.get(key));
-    if (!background || !hasCached) {
+    const hasCached = Boolean(prevCached);
+    const startedLoading = !background || !hasCached;
+    if (startedLoading) {
       this.docLoading = key;
       this.docError = '';
       cx.notify();
     }
     cx.spawn(async cx => {
+      let shouldNotify = startedLoading;
       try {
         let got = null;
         const r = await this.runProject(projectFileArgv(slug, root, path));
         if (r.code !== 0) {
           const errText = `${r.stderr || ''}\n${r.stdout || ''}`;
-          if (root === 'repo' && machine && (isOldPmCommand(r) || /invalid choice.*repo|invalid document root/i.test(errText)) && pm.repo) {
-            const chk = await exec('git', ['--literal-pathspecs', '-C', pm.repo, 'ls-files', '-z', '--error-unmatch', '--', path], { ...this.where(), timeout: 10000 });
-            if (chk.code !== 0 || !parseGitLsFiles(chk.stdout).includes(path)) throw new Error(`no such document: ${key}`);
-            const rawText = await readTextFile(`${pm.repo}/${path}`, this.where());
+          if (root === 'repo' && machine && (isOldPmCommand(r) || /invalid choice.*repo|invalid document root/i.test(errText))) {
+            const target = resolveWorkspaceFile(pm, path);
+            if (!target) throw new Error(`no such document: ${key}`);
+            let checkNonGit = !target.git;
+            if (target.git) {
+              const chk = await exec(
+                'git',
+                ['--literal-pathspecs', '-C', target.root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', target.relPath],
+                { ...this.where(), timeout: 10000 },
+              );
+              if (chk.code !== 0) {
+                const gitErr = `${chk.stderr || ''}\n${chk.stdout || ''}`;
+                if (/not a git repository/i.test(gitErr)) {
+                  checkNonGit = true;
+                } else {
+                  throw new Error(`no such document: ${key}`);
+                }
+              } else if (!parseGitLsFiles(chk.stdout).includes(target.relPath)) {
+                throw new Error(`no such document: ${key}`);
+              }
+            }
+            if (checkNonGit) {
+              const segs = target.relPath.split('/');
+              if (segs.some(p => p.startsWith('.')) || segs.slice(0, -1).some(p => NON_GIT_SKIP_DIRS.has(p.toLowerCase()))) {
+                throw new Error(`no such document: ${key}`);
+              }
+            }
+            const rawText = await readTextFile(target.fullPath, this.where());
             if (rawText == null) throw new Error(`no such document: ${key}`);
             if (rawText.includes('\0')) throw new Error('not a text file');
             got = { text: rawText, size: rawText.length, version: '' };
@@ -1780,6 +2204,7 @@ export default class PmProject extends View {
             this.remoteNoLibrary = machine;
             this.remoteNoMemory = machine;
             if (machine === this.machine && (this.sideTab === 'library' || this.sideTab === 'memory')) this.sideTab = 'threads';
+            shouldNotify = true;
             return;
           } else {
             throw new Error((r.stderr || r.stdout || `pm.py: ${r.code}`).trim().split('\n').pop());
@@ -1788,24 +2213,45 @@ export default class PmProject extends View {
           got = JSON.parse(r.stdout);
         }
         if (projectSlug(this.pm()) === slug && machine === this.machine && typeof got?.text === 'string') {
+          const before = this.docCache.get(key) || null;
+          const nextEntry = makeDocCacheEntry(got, snapMeta);
+          const sameContent = isSameDocContent(before, nextEntry);
+          const isActive = Boolean(this.activeDoc && `${this.activeDoc.root}/${this.activeDoc.path}` === key);
+          const hadError = Boolean(isActive && this.docError);
           this.docFailed?.delete(key);
-          this.docCache = keepDocCache(this.docCache, key, makeDocCacheEntry(got, snapMeta));
-          if (this.activeDoc && `${this.activeDoc.root}/${this.activeDoc.path}` === key) this.docError = '';
+          this.docCache = keepDocCache(this.docCache, key, nextEntry);
+          if (isActive) this.docError = '';
+          if (!background || !sameContent || hadError) shouldNotify = true;
         }
       } catch (e) {
         if (projectSlug(this.pm()) === slug && machine === this.machine) {
-          const friendly = contextFileError(this.lang || this.state?.lang, e?.message || e, {
+          const rawErr = e?.message || e;
+          const friendly = contextFileError(this.lang || this.state?.lang, rawErr, {
             isMemory: root === 'memory' || root === 'personal',
             isRepo: root === 'repo',
           });
-          this.docFailed?.set(key, makeDocFailEntry(friendly, snapMeta));
-          if (this.activeDoc && `${this.activeDoc.root}/${this.activeDoc.path}` === key) {
-            this.docError = friendly;
+          const isMissing = /no such document|not found|enoent/i.test(String(rawErr || ''));
+          const hasNow = Boolean(this.docCache.get(key));
+          if (!background || !hasNow || isMissing) {
+            this.docFailed?.set(key, makeDocFailEntry(friendly, snapMeta));
+            if (this.activeDoc && `${this.activeDoc.root}/${this.activeDoc.path}` === key) {
+              this.docError = friendly;
+            }
+            shouldNotify = true;
           }
         }
       } finally {
-        if (this.docLoading === key) this.docLoading = '';
-        cx.notify();
+        if (inFlight.get(flightKey) === flight) inFlight.delete(flightKey);
+        if (this.docLoading === key) {
+          this.docLoading = '';
+          shouldNotify = true;
+        }
+        if (shouldNotify) cx.notify();
+        if (flight.rerun && projectSlug(this.pm()) === slug && machine === this.machine) {
+          const next = flight.rerun;
+          flight.rerun = null;
+          this.readDoc(next.root, next.path, cx, { force: next.force, background: next.background });
+        }
       }
     });
   }
@@ -2214,6 +2660,7 @@ export default class PmProject extends View {
   openImageLightbox(target, entry, cx) {
     if (!target && !entry?.rel) return;
     this.hoverKey = '';
+    this.closeInlineRemark(null);
     const lang = this.lang || this.state?.lang || 'en';
     const cKey = target ? this.imageCacheKey(target) : '';
     const freshEntry = (cKey && this.imageCache?.get(cKey)) || entry;
@@ -2719,7 +3166,7 @@ export default class PmProject extends View {
     if (!tab) return;
     if (tab.kind === 'thread') {
       this.tabState = updateSideTab(this.sideTabsState(), tab.id, {
-        threadTab: this.threadTab || 'log',
+        threadTab: this.threadTab || 'session',
         change: this.change || createChangeState(),
         logExpanded: Boolean(this.threadLogExpanded),
         cachedTask: this.threadTask,
@@ -2780,7 +3227,7 @@ export default class PmProject extends View {
       this.activeDoc = null;
       this.editingDoc = null;
       this.historyView = null;
-      this.threadTab = tab.threadTab || 'log';
+      this.threadTab = tab.threadTab || 'session';
       this.change = tab.change || createChangeState();
       this.threadLogExpanded = Boolean(tab.logExpanded);
       if (changedThread) {
@@ -2804,7 +3251,10 @@ export default class PmProject extends View {
       }
       if (cx) {
         this.readThread(cx);
-        if (this.threadTab === 'session') this.syncThreadSession(cx);
+        if (this.change.open && (this.change.busy || this.change.summaryLoading
+          || this.change.commitLoading || this.change.diffLoading || this.change.diffLoadingMore)) {
+          this.refreshThreadChange(cx);
+        }
       }
       return;
     }
@@ -2985,6 +3435,7 @@ export default class PmProject extends View {
 
   openDoc(target, cx, opts = {}) {
     if (!target?.root || !target?.path) return;
+    target = normalizeRepoDocTarget(target, this.docLinkContext());
     this.panelClosing = false;
     const wasOpen = this.isPanelOpen();
     const prevTabCount = this.sideTabsState().tabs.length;
@@ -3807,18 +4258,34 @@ export default class PmProject extends View {
   }
   // exec/readTextFile's options for the project's machine; {} here.
   where() { return this.machine ? { on: this.machine } : {}; }
-  // The terminals and agents as the project's machine sees them (machineView).
+  // A retained pane can render independently, or synchronously inside the shell.
+  // Capture host lists lazily so a render with no agent references needs no extra reads.
+  withRenderSnapshot(render) {
+    if (this._renderSnapshot) return render();
+    this._renderSnapshot = {};
+    try {
+      return render();
+    } finally {
+      this._renderSnapshot = null;
+    }
+  }
   terms() {
-    if (this._renderTerms && this._renderTermsMachine === this.machine) return this._renderTerms;
-    return machineView(terminals(), this.machine);
+    const snap = this._renderSnapshot;
+    if (!snap) return machineView(terminals(), this.machine);
+    return snap.terms ??= machineView(snap.allTerms ??= terminals(), this.machine);
   }
   live() {
-    if (this._renderLive && this._renderLiveMachine === this.machine) return this._renderLive;
-    return machineView(agents(), this.machine);
+    const snap = this._renderSnapshot;
+    if (!snap) return machineView(agents(), this.machine);
+    return snap.live ??= machineView(snap.allLive ??= agents(), this.machine);
   }
   pmTerminal() {
+    const snap = this._renderSnapshot;
+    if (snap && 'pmTerm' in snap) return snap.pmTerm;
     const row = pmRow(this.pm());
-    return row ? terminalFor(row, this.terms()) || null : null;
+    const term = row ? terminalFor(row, this.terms()) || null : null;
+    if (snap) snap.pmTerm = term;
+    return term;
   }
   threadTerminal() {
     const task = this.threadTask || this.state.tasks.find(t => t.id === this.thread);
@@ -4304,7 +4771,7 @@ export default class PmProject extends View {
         let truncated = false;
         const singleLocalGit = !machine && folders.length === 1 && folders[0].git !== false && repo;
         if (singleLocalGit) {
-          const r = await exec('git', ['-C', repo, 'ls-files', '-z'], { timeout: 10000 });
+          const r = await exec('git', ['-C', repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { timeout: 10000 });
           if (r.code === 0) {
             const parsed = parseGitLsFiles(r.stdout);
             truncated = parsed.length > REPO_FILES_LIMIT;
@@ -4323,7 +4790,7 @@ export default class PmProject extends View {
             paths = Array.isArray(got.files) ? got.files : [];
             truncated = Boolean(got.truncated);
           } else if (machine && isOldPmCommand(pr) && folders.length <= 1 && repo) {
-            const r = await exec('git', ['-C', repo, 'ls-files', '-z'], { on: machine, timeout: 15000 });
+            const r = await exec('git', ['-C', repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { on: machine, timeout: 15000 });
             if (r.code !== 0) throw new Error((r.stderr || r.stdout || `git: ${r.code}`).trim().split('\n').pop());
             const parsed = parseGitLsFiles(r.stdout);
             truncated = parsed.length > REPO_FILES_LIMIT;
@@ -4610,15 +5077,213 @@ export default class PmProject extends View {
     cx.notify();
   }
 
-  docLinkContext() {
+  // ---- / slash commands: extensible registry menu, IME-safe navigation & execution ----
+
+  slashOpenFor(which) {
+    return which === 'main' && Boolean(this.slash && this.typing === 'main');
+  }
+
+  consumeSlashKey(cx) {
+    this.slashConsumedKey = true;
+    Promise.resolve().then(() => { this.slashConsumedKey = false; });
+    cx?.timer?.after?.(0, () => { this.slashConsumedKey = false; });
+  }
+
+  syncSlash(_cx) {
+    const box = this.input;
+    if (!box) return false;
+    const content = this.boxContent(box);
+    const sel = typeof box.selected_range === 'function'
+      ? box.selected_range()
+      : { start: content.text.length, end: content.text.length };
+    if (!sel || sel.start !== sel.end) {
+      const had = Boolean(this.slash);
+      if (had) this.slash = null;
+      return had;
+    }
+    const trigger = detectSlashCommandQuery(content.text, sel.start, content.tokens);
+    if (!trigger) this.slashDismissed = false;
+    if (!trigger || this.slashDismissed) {
+      const had = Boolean(this.slash);
+      if (had) this.slash = null;
+      return had;
+    }
+    const queryChanged = !this.slash || this.slash.query !== trigger.query;
+    this.slash = {
+      start: trigger.start,
+      end: trigger.end,
+      query: trigger.query,
+      index: queryChanged ? 0 : (this.slash?.index || 0),
+      key: queryChanged ? '' : (this.slash?.key || ''),
+    };
+    return true;
+  }
+
+  slashMenuFor() {
+    if (!this.slash) return null;
     const pm = this.pm();
-    return {
+    const menu = buildSlashCommandMenu({
+      lang: this.lang,
+      query: this.slash.query,
+      commands: SLASH_COMMANDS,
+      context: { pm, advisor: this.currentAdvisorState(pm) },
+    });
+    let index = 0;
+    if (menu.items.length) {
+      if (this.slash.key) {
+        const found = menu.items.findIndex(it => it.key === this.slash.key);
+        index = found >= 0 ? found : Math.min(this.slash.index || 0, menu.items.length - 1);
+      } else {
+        index = Math.max(0, Math.min(this.slash.index || 0, menu.items.length - 1));
+      }
+    }
+    return { ...menu, index };
+  }
+
+  moveSlash(delta, cx) {
+    const menu = this.slashMenuFor();
+    if (!menu || !menu.items.length) return;
+    const n = menu.items.length;
+    const next = ((menu.index + delta) % n + n) % n;
+    this.slash = { ...this.slash, index: next, key: menu.items[next].key };
+    this.notifyPanes(cx, { shell: false, conv: true });
+  }
+
+  acceptSlash(cx, { fromEnter = false } = {}) {
+    const menu = this.slashMenuFor();
+    if (!menu || !menu.items.length) {
+      this.slash = null;
+      this.slashDismissed = true;
+      if (fromEnter) this.sendMain(cx);
+      else this.notifyPanes(cx, { shell: false, conv: true });
+      return;
+    }
+    const row = menu.items[menu.index];
+    if (row) this.pickSlash(row, cx);
+  }
+
+  escapeSlash(cx) {
+    if (!this.slash) return false;
+    this.slashDismissed = true;
+    this.slash = null;
+    this.notifyPanes(cx, { shell: false, conv: true });
+    return true;
+  }
+
+  pickSlash(row, cx) {
+    const box = this.input;
+    if (!box || !row) return;
+    this.slashPicking = true;
+    Promise.resolve().then(() => { this.slashPicking = false; });
+    cx?.timer?.after?.(0, () => { this.slashPicking = false; });
+    const content = this.boxContent(box);
+    const sel = typeof box.selected_range === 'function'
+      ? box.selected_range()
+      : { start: content.text.length, end: content.text.length };
+    const liveTrigger = detectSlashCommandQuery(content.text, sel.start, content.tokens, false);
+    const range = liveTrigger
+      ? { start: liveTrigger.start, end: liveTrigger.end }
+      : (this.slash ? { start: this.slash.start, end: this.slash.end } : { start: 0, end: content.text.length });
+    this.slash = null;
+    this.slashDismissed = false;
+    if (row.mode === 'action') {
+      this.executeSlashCommand({
+        command: row,
+        name: row.name,
+        mode: 'action',
+        rawArgs: '',
+        rawText: row.command,
+      }, cx);
+      return;
+    }
+    const rest = content.text.slice(range.end).replace(/^\s*/, '');
+    const nextText = `${row.command} ${rest}`;
+    box.set_value(nextText);
+    if (typeof box.set_selected_range === 'function') {
+      const pos = row.command.length + 1;
+      box.set_selected_range({ start: pos, end: pos });
+    }
+    const updated = this.boxContent(box);
+    this.draft = updated.text;
+    this.typed(this.mainKey, updated.text, updated.tokens);
+    box.focus?.();
+    this.notifyPanes(cx, { shell: false, conv: true });
+  }
+
+  clearMainComposerAfterCommand() {
+    this.input.set_value('');
+    this.draft = '';
+    this.typed(this.mainKey, '', []);
+    this.slash = null;
+    this.slashDismissed = false;
+    if (this.mention?.which === 'main') { this.mention = null; this.resetMentionTasks(); }
+    if (this.mentionDismissed?.which === 'main') this.mentionDismissed = null;
+  }
+
+  executeSlashCommand(parsed, cx) {
+    if (!parsed || !parsed.name) return false;
+    const handlers = {
+      advisor: () => {
+        this.clearMainComposerAfterCommand();
+        this.openAdvisorPopover(cx);
+        return true;
+      },
+      advise: () => {
+        const question = String(parsed.rawArgs || '').trim();
+        if (!question) {
+          this.showCustomPmFeedback(this.pmName, 'advise', word(this.lang, 'slashAdviseNeedQuestion'), 'warn', cx);
+          const next = '/advise ';
+          this.input.set_value(next);
+          if (typeof this.input.set_selected_range === 'function') {
+            this.input.set_selected_range({ start: next.length, end: next.length });
+          }
+          const updated = this.boxContent(this.input);
+          this.draft = updated.text;
+          this.typed(this.mainKey, updated.text, updated.tokens);
+          this.slash = null;
+          this.slashDismissed = false;
+          this.input.focus?.();
+          this.notifyPanes(cx, { shell: false, conv: true });
+          return false;
+        }
+        const adv = this.currentAdvisorState();
+        const msg = formatAdvisePmMessage(this.lang, question, adv.effective);
+        if (this.say(msg, cx, undefined, this.files, this.answering?.title, this.quotes)) {
+          this.clearMainComposerAfterCommand();
+          this.files = []; this.quotes = []; this.selectionBar = null; this.answering = null;
+          if (this.inlineRemark) this.closeInlineRemark(null);
+          const fbText = adv.effective.profile
+            ? word(this.lang, 'slashAdviseSentWithProfile', adv.effective.profile)
+            : adv.hasExplicitState
+              ? word(this.lang, 'slashAdviseSentNoProfile')
+              : word(this.lang, 'slashAdviseSent');
+          const fbTone = (!adv.effective.profile && adv.hasExplicitState) ? 'warn' : 'info';
+          this.showCustomPmFeedback(this.pmName, 'advise', fbText, fbTone, cx);
+          this.notifySafe(cx);
+          return true;
+        }
+        return false;
+      },
+    };
+    const handler = handlers[parsed.name];
+    return typeof handler === 'function' ? handler() : false;
+  }
+
+  docLinkContext() {
+    const snap = this._renderSnapshot;
+    if (snap?.docLinks) return snap.docLinks;
+    const pm = this.pm();
+    const context = {
       repo: pm?.repo || '',
       folders: projectFolders(pm),
       ledgerHome: this.machine ? this.remoteHome : this.ledgerHome,
+      homeDir: this.machine ? '' : (typeof home === 'function' ? home() : ''),
+      worktrees: pm?.worktrees || '',
       slug: projectSlug(pm),
       conversation: pm?.conversation || '',
     };
+    if (snap) snap.docLinks = context;
+    return context;
   }
 
   openMentionRef(targetOrToken, cx) {
@@ -4653,6 +5318,10 @@ export default class PmProject extends View {
     if (ref.kind === 'session') {
       this.focusTerminal(ref.target);
       return true;
+    }
+    if (ref.kind === 'agent') {
+      const ag = resolveAgentRef(ref.raw || `hc:${ref.target}`, this.currentAgentRefIndex(cx));
+      return ag ? this.activateAgentChip(ag, cx) : false;
     }
     if (ref.kind === 'library') {
       this.openDoc({ root: ref.root, path: ref.path }, cx);
@@ -4947,9 +5616,14 @@ export default class PmProject extends View {
     const text = rawFb && typeof rawFb.text === 'string' ? rawFb.text : '';
     const tone = rawFb && typeof rawFb.tone === 'string' ? rawFb.tone : 'info';
     if (!text) return;
+    this.showCustomPmFeedback(pmKey, action, text, tone, cx);
+  }
+  showCustomPmFeedback(pmKey, action, text, tone = 'info', cx = null) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
     const stamp = this.nowMs();
-    this.pmActionFeedback = { pm: pmKey, action, text, tone, at: stamp };
-    const ttlMs = tone === 'info' ? 12000 : 20000;
+    this.pmActionFeedback = { pm: pmKey, action, text: clean, tone, at: stamp };
+    const ttlMs = tone === 'info' ? 8000 : 16000;
     if (cx?.timer?.after) {
       cx.timer.after(ttlMs, liveCx => {
         if (this.pmActionFeedback?.at === stamp && this.pmActionFeedback?.pm === pmKey) {
@@ -4959,6 +5633,62 @@ export default class PmProject extends View {
       });
     }
   }
+  submitOperation(cx, operation, target, desired) {
+    const slug = projectSlug(this.pm()), machine = this.machine, pmKey = this.pmName;
+    const key = JSON.stringify([machine, slug, operation, target, desired]);
+    this.operationRequests ??= new Map();
+    const previous = this.operationRequests.get(key);
+    if (!slug || previous?.busy) return;
+    const msgId = previous?.msgId || makeClientMsgId();
+    this.operationRequests.set(key, { msgId, busy: true });
+    this.operationPicker = '';
+    const request = this.runProjectWrite(projectSubmitArgv(slug, msgId, operation, target, desired));
+    cx.spawn(async liveCx => {
+      try {
+        const result = await request;
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout || String(result.code)).trim());
+        const receipt = JSON.parse(result.stdout);
+        if (!receipt.operation_id) throw new Error(this.lang === 'zh' ? '尚未确认受理' : 'Acceptance unconfirmed');
+        this.operationRequests.delete(key);
+        if (machine === this.machine && pmKey === this.pmName) this.refresh(liveCx);
+      } catch (err) {
+        this.operationRequests.set(key, { msgId, busy: false });
+        if (machine === this.machine && pmKey === this.pmName) {
+          this.showCustomPmFeedback(pmKey, operation, String(err.message || err), 'error', liveCx);
+        }
+      }
+      this.notifyPanes(liveCx, { shell: false, conv: true });
+    });
+  }
+
+  operationStatus(pm, t, cx) {
+    const zh = this.lang === 'zh', slug = projectSlug(pm);
+    const rows = operationRows(pm, this.lang, this.serverNowMs || Date.now());
+    const picker = Boolean(this.operationPicker) && this.operationPicker === this.keyOf('main');
+    return v_flex().w_full().gap(2)
+      .when(picker, el => el.child(h_flex().gap(8).items_center()
+        .child(zh ? '切换 PM 至' : 'Switch PM to')
+        .children(['agy', 'claude', 'codex', 'pi'].filter(kind => kind !== pm.agent).map(kind =>
+          div().id('pm-switch-' + kind).rounded(4).px(6).cursor_pointer().hover(s => s.bg(t.hover))
+            .on_click((_e, clickCx) => this.submitOperation(clickCx, 'pm.set_agent',
+              { machine: 'local', project: slug }, { agent_kind: kind })).child(kind)))))
+      .when(pm.operation_claims === 'paused', el => el.child(div().text_size(12).text_color(t.muted)
+        .child(zh ? '后台已暂停领取新操作' : 'New operation claims paused')))
+      .when(rows.length > 0, el => el.child(v_flex().w_full().max_h(72).overflow_y_scrollbar()
+        .children(rows.map(op => {
+          const action = op.operation === 'pm.set_agent' ? (zh ? '切换 PM' : 'Switch PM') : op.operation;
+          const text = [op.label, action, op.summary, op.target.machine + '/' + op.target.project,
+            op.operation_id].filter(Boolean).join(' · ');
+          return h_flex().w_full().items_center().gap(4)
+            .child(this.withTip('receipt-' + op.operation_id,
+              div().id('receipt-' + op.operation_id).min_w(0).truncate().text_size(12).text_color(t.muted).child(text),
+              text, t, { placement: 'above-left' }))
+            .when(op.cancellable && !pm.archived, row => row.child(this.iconButton('cancel-' + op.operation_id,
+              'close', zh ? '取消操作' : 'Cancel operation', clickCx => this.submitOperation(clickCx || cx,
+                'operation.cancel', op.target, { operation_id: op.operation_id }), t, 12)));
+        }))));
+  }
+
   interruptPm(cx, { sendDraftAfter = false } = {}) {
     const pm = this.pm(), slug = projectSlug(pm), pmKey = this.pmName;
     if (!pm || !slug || this.interruptingPm === pmKey) return;
@@ -5476,7 +6206,8 @@ export default class PmProject extends View {
     const pmStarting = this.isPmStarting();
     if (!message || (!terminal && !pmStarting)) return false;
     // words: the box's own words, without the title, which is what its draft holds.
-    const key = question ? '' : this.mainKey;
+    // Inline remarks keep the bottom composer's own draft/quotes intact.
+    const key = (question || opts?.preserveMainDraft) ? '' : this.mainKey;
     const now = this.nowMs();
     const status = pmLiveStatus(terminal, this.live());
     const mustQueue = !terminal || !pmCanReceive(status) || this.flushingQueue || this.pending.some(p => p.queued && !p.failed && !p.serverQueued);
@@ -5520,10 +6251,18 @@ export default class PmProject extends View {
     return true;
   }
   sendMain(cx) {
-    if (this.say(this.input.value(), cx, undefined, this.files, this.answering?.title, this.quotes)) {
+    const raw = this.input.value();
+    const parsedSlash = parseSlashCommandSubmission(raw, SLASH_COMMANDS);
+    if (parsedSlash) {
+      this.executeSlashCommand(parsedSlash, cx);
+      return;
+    }
+    if (this.say(raw, cx, undefined, this.files, this.answering?.title, this.quotes)) {
       this.input.set_value(''); this.draft = ''; this.files = []; this.quotes = []; this.selectionBar = null; this.answering = null;
+      if (this.inlineRemark) this.closeInlineRemark(null);
       if (this.mention?.which === 'main') { this.mention = null; this.resetMentionTasks(); }
       if (this.mentionDismissed?.which === 'main') this.mentionDismissed = null;
+      this.slash = null; this.slashDismissed = false;
       this.notifySafe(cx);
     }
   }
@@ -5631,24 +6370,33 @@ export default class PmProject extends View {
   }
 
   projectTasks() {
-    if (this._renderProjTasks) return this._renderProjTasks;
-    const list = this.tasks || foldReviews(this.state.tasks);
+    if (this._renderSnapshot?.tasks) return this._renderSnapshot.tasks;
+    const list = this.tasks || foldReviews(this.state?.tasks);
     const pmName = this.pm()?.name || '';
+    const timeline = this._timelineCache;
+    if (timeline?.projectTasks && timeline.foldedTasks === list && timeline.pmName === pmName) {
+      if (this._renderSnapshot) this._renderSnapshot.tasks = timeline.projectTasks;
+      return timeline.projectTasks;
+    }
     const listLen = list.length;
     const listFirst = listLen ? list[0] : null, listLast = listLen ? list[listLen - 1] : null;
     const c = this._projTasksCache;
     if (c && c.list === list && c.listLen === listLen && c.listFirst === listFirst && c.listLast === listLast && c.pmName === pmName) {
-      if (this._inRender) this._renderProjTasks = c.res;
+      if (this._renderSnapshot) this._renderSnapshot.tasks = c.res;
       return c.res;
     }
-    const mine = pmName ? list.filter(t => t && (t.pm || '') === pmName) : list;
-    const res = mine.length ? mine : list;
+    const res = tasksForProject(list, pmName);
     this._projTasksCache = { list, listLen, listFirst, listLast, pmName, res };
-    if (this._inRender) this._renderProjTasks = res;
+    if (this._renderSnapshot) this._renderSnapshot.tasks = res;
     return res;
   }
   resetRenderCaches() {
+    this.tasks = null;
     this._timelineCache = null;
+    this._timelineJob = null;
+    this._agentJob = this._agentMarkdown = null;
+    this.partPages?.clear();
+    this.historyPageKey = '';
     this._taskTreeCache = null;
     this._mdLinkCache = null;
     this._taskNumIndex = null;
@@ -5659,7 +6407,7 @@ export default class PmProject extends View {
     this.fadeClearTimer = null;
   }
   taskNumberIndex() {
-    if (this._renderTaskNumIdx) return this._renderTaskNumIdx;
+    if (this._renderSnapshot?.taskNumbers) return this._renderSnapshot.taskNumbers;
     const list = this.tasks || this.state.tasks || [];
     const retired = this.state.retired_parts || [];
     const taskNumbers = this.state.task_numbers || null;
@@ -5670,7 +6418,7 @@ export default class PmProject extends View {
     if (c && c.list === list && c.listLen === listLen && c.listFirst === listFirst && c.listLast === listLast
       && c.retired === retired && c.retiredLen === retiredLen && c.retiredFirst === retiredFirst && c.retiredLast === retiredLast
       && c.taskNumbers === taskNumbers) {
-      if (this._inRender) this._renderTaskNumIdx = c;
+      if (this._renderSnapshot) this._renderSnapshot.taskNumbers = c;
       return c;
     }
     const listMap = new Map();
@@ -5685,7 +6433,7 @@ export default class PmProject extends View {
     }
     const next = { list, listLen, listFirst, listLast, retired, retiredLen, retiredFirst, retiredLast, taskNumbers, listMap, retiredMap };
     this._taskNumIndex = next;
-    if (this._inRender) this._renderTaskNumIdx = next;
+    if (this._renderSnapshot) this._renderSnapshot.taskNumbers = next;
     return next;
   }
   taskNumberFor(idOrObj) {
@@ -5704,13 +6452,13 @@ export default class PmProject extends View {
     if (!raw) return '';
     const src = raw.includes('![') ? rewriteMarkdownImagesForDisplay(raw, this.docLinkContext()) : raw;
     // Fast path: without `](thread:`, decorateThreadLinks is a no-op and viewMarkdown is pure (cached in model.js).
-    if (!src.includes('](thread:')) return viewMarkdown(src);
-    let map = this._renderMdLinkMap;
-    if (!map) {
+    if (!src.includes('](thread:') || this._timelineCache?.preparing) return viewMarkdown(src);
+    let cache = this._renderSnapshot?.markdown;
+    if (!cache) {
       const tasks = projTasks || this.projectTasks();
       const taskNumbers = this.state.task_numbers || null;
-      const retiredParts = this.state.retired_parts || [];
-      const events = Array.isArray(this.events) ? this.events : [];
+      const retiredParts = this.state.retired_parts || EMPTY_ROWS;
+      const events = Array.isArray(this.events) ? this.events : EMPTY_ROWS;
       const evLen = events.length;
       const evFirst = evLen ? events[0] : null;
       const evLast = evLen ? events[evLen - 1] : null;
@@ -5737,25 +6485,53 @@ export default class PmProject extends View {
           map: new Map(),
         };
       }
-      map = this._mdLinkCache.map;
-      if (this._inRender) this._renderMdLinkMap = map;
+      cache = this._mdLinkCache;
+      if (this._renderSnapshot) this._renderSnapshot.markdown = cache;
     }
+    const map = cache.map;
     let hit = map.get(src);
     if (hit !== undefined) return hit;
-    const tasks = projTasks || this.projectTasks();
-    hit = viewMarkdown(decorateThreadLinks(src, tasks, this.state.task_numbers || null, {
-      retiredParts: this.state.retired_parts || [], events: Array.isArray(this.events) ? this.events : [],
-    }));
+    const snap = this._renderSnapshot;
+    const timeline = this._timelineCache;
+    const prepared = timeline?.projectTasks === cache.tasks && timeline.taskNumbers === cache.taskNumbers
+      && timeline.retiredParts === cache.retiredParts && timeline.events === cache.events && timeline.threadLinks;
+    const index = snap?.threadLinks || (cache.index ??= prepared || buildThreadLinkIndex(cache.tasks, cache.taskNumbers, cache));
+    if (snap) snap.threadLinks = index;
+    hit = viewMarkdown(decorateThreadLinks(src, cache.tasks, cache.taskNumbers, { index }));
     if (map.size >= 512) map.delete(map.keys().next().value);
     map.set(src, hit);
     return hit;
   }
-  resolveTimelineData(pm, today, typingNow) {
-    const events = Array.isArray(this.events) ? this.events : [];
-    const tasks = Array.isArray(this.state?.tasks) ? this.state.tasks : [];
+  prepareInSlices(field, job, steps, cx, publish) {
+    this[field] = job;
+    const run = liveCx => {
+      if (this[field] !== job) return;
+      const until = Date.now() + 3;
+      for (let i = 0; i < 8; i++) {
+        const step = steps.next();
+        if (step.done) {
+          publish(step.value);
+          if (this.quickMode || this.agentWindow) liveCx.notify();
+          else {
+            const side = Boolean(this.detail || (field === '_agentJob' && this.panelMounted));
+            this.notifyPanes(liveCx, { shell: Boolean(this.searchOpen), conv: true, side });
+          }
+          return;
+        }
+        if (Date.now() >= until) break;
+      }
+      liveCx.timer.after(1, run);
+    };
+    cx.timer.after(1, run);
+  }
+
+  resolveTimelineData(pm, today, typingNow, cx) {
+    const events = Array.isArray(this.events) ? this.events : EMPTY_ROWS;
+    const tasks = Array.isArray(this.state?.tasks) ? this.state.tasks : EMPTY_ROWS;
     const taskNumbers = this.state?.task_numbers || null;
-    const pending = Array.isArray(this.pending) ? this.pending : [];
-    const pastes = Array.isArray(this.pastes) ? this.pastes : [];
+    const retiredParts = this.state?.retired_parts || EMPTY_ROWS;
+    const pending = Array.isArray(this.pending) ? this.pending : EMPTY_ROWS;
+    const pastes = Array.isArray(this.pastes) ? this.pastes : EMPTY_ROWS;
     const pmName = pm?.name || '';
     const pmPane = pm?.pane || '';
     const pmCountsWaiting = Number.isFinite(pm?.counts?.waiting) ? pm.counts.waiting : null;
@@ -5782,43 +6558,76 @@ export default class PmProject extends View {
       && c.events === events && c.eventsLen === evLen && c.eventsFirst === evFirst && c.eventsLast === evLast
       && c.eventsLastText === evLastText && c.eventsLastStatus === evLastStatus
       && c.tasks === tasks && c.tasksLen === tLen && c.tasksFirst === tFirst && c.tasksLast === tLast
-      && c.taskNumbers === taskNumbers
+      && c.taskNumbers === taskNumbers && c.retiredParts === retiredParts
       && c.pendingSig === pendingSig && c.inboxSig === inboxSig
       && c.pastes === pastes && c.pastesLen === paLen && c.pastesLast === paLast) {
       return c;
     }
-    const items = timeline(events, tasks, {
-      pending, today, typing, pastes, pm: pmName, pmPane, taskNumbers, clockOffsetMs, inbox,
-    });
-    const stops = bellStops(items, tasks, pm);
-    const blocks = timelineRows(turns(items, pmPane));
-    const blockKeySet = new Set();
-    for (let i = 0; i < blocks.length; i++) {
-      const b = blocks[i];
-      if (b?.key) blockKeySet.add(b.key);
-      if (Array.isArray(b?.parts)) {
-        for (let j = 0; j < b.parts.length; j++) {
-          const pk = b.parts[j]?.key;
-          if (pk) blockKeySet.add(pk);
+    const options = { pending, today, typing, pastes, pm: pmName, pmPane, taskNumbers, clockOffsetMs, inbox };
+    function* prepare(rows, sliced) {
+      const items = sliced ? yield* timelineSteps(rows, tasks, options) : timeline(rows, tasks, options);
+      if (sliced) yield;
+      const stops = bellStops(items, tasks, pm);
+      const grouped = sliced ? yield* turnSteps(items, pmPane) : turns(items, pmPane);
+      if (sliced) yield;
+      const blocks = [];
+      for (let i = 0; i < grouped.length; i += 32) {
+        if (sliced && i) yield;
+        blocks.push(...timelineRows(grouped.slice(i, i + 32)));
+      }
+      const blockKeySet = new Set();
+      for (let i = 0; i < blocks.length; i++) {
+        if (sliced && i && i % 64 === 0) yield;
+        const b = blocks[i];
+        if (b?.key) blockKeySet.add(b.key);
+        if (Array.isArray(b?.parts)) {
+          for (let j = 0; j < b.parts.length; j++) {
+            const pk = b.parts[j]?.key;
+            if (pk) blockKeySet.add(pk);
+          }
         }
       }
+      if (sliced) yield;
+      const newest = newestReply(items);
+      const keys = items.map(i => i.key);
+      const answered = answeredTasks(items);
+      const foldedTasks = foldReviews(markAnswered(tasks, answered));
+      if (sliced) yield;
+      const waiting = bellCount(pm, tasks, answered);
+      const result = { items, stops, blocks, blockKeySet, newest, keys, answered, foldedTasks, waiting };
+      if (sliced && items.some(i => i.kind === 'pm' && i.text.includes('](thread:'))) {
+        yield;
+        result.projectTasks = tasksForProject(foldedTasks, pmName);
+        result.threadLinks = yield* threadLinkIndexSteps(result.projectTasks, taskNumbers, { retiredParts, events });
+      }
+      return result;
     }
-    const newest = newestReply(items);
-    const keys = items.map(i => i.key);
-    const answered = answeredTasks(items);
-    const foldedTasks = foldReviews(markAnswered(tasks, answered));
-    const waiting = bellCount(pm, tasks, answered);
     const next = {
       pmName, pmPane, pmCountsWaiting, today, typing, clockOffsetMs,
       events, eventsLen: evLen, eventsFirst: evFirst, eventsLast: evLast,
       eventsLastText: evLastText, eventsLastStatus: evLastStatus,
       tasks, tasksLen: tLen, tasksFirst: tFirst, tasksLast: tLast,
-      taskNumbers,
+      taskNumbers, retiredParts,
       pendingSig, inboxSig,
       pastes, pastesLen: paLen, pastesLast: paLast,
-      items, stops, blocks, blockKeySet, newest, keys, answered, foldedTasks, waiting,
     };
     this._timelineCache = next;
+    this._timelineJob = null;
+    if (evLen > PREPARE_BATCH_THRESHOLD && cx?.timer?.after) {
+      // Paint the newest messages immediately. Preserve the previous canonical model
+      // during refresh (including its question/answer associations and search keys).
+      const keepPage = this.historyPageKey && c?.pmName === pmName
+        && (c.eventsFirst === evFirst || c.eventsLast === evLast);
+      const preview = keepPage ? c : prepare(events.slice(-CONVERSATION_PAGE_ROWS), false).next().value;
+      for (const key of ['items', 'stops', 'blocks', 'blockKeySet', 'newest', 'keys', 'answered', 'foldedTasks', 'waiting']) next[key] = preview[key];
+      if (keepPage && c.tasks !== tasks) next.foldedTasks = foldReviews(markAnswered(tasks, preview.answered));
+      next.preparing = true;
+      this.prepareInSlices('_timelineJob', next, prepare(events, true), cx, result => {
+        Object.assign(next, result, { preparing: false });
+      });
+    } else {
+      Object.assign(next, prepare(events, false).next().value);
+    }
     return next;
   }
   resolveTaskTree(pm, allTasks, termsNow, liveNow, tabsNow, lang, alreadyFolded = false) {
@@ -5848,7 +6657,7 @@ export default class PmProject extends View {
       && c.tasks === tasks && c.tasksLen === tLen && c.tasksFirst === tFirst && c.tasksLast === tLast
       && c.events === events && c.eventsLen === evLen && c.eventsFirst === evFirst && c.eventsLast === evLast
       && c.retiredParts === retiredParts && c.retiredLen === rLen && c.retiredFirst === rFirst && c.retiredLast === rLast
-      && c.hostSig === hostSig && c.pmHelpers === pmHelpers) {
+      && c.hostSig === hostSig && c.pmHelpers === pmHelpers && c.archivedTasks === pm?.archived_tasks && c.archivedCount === pm?.archived_count) {
       return c.tree;
     }
     const tree = taskTree(pm, tasks, events, {
@@ -5859,14 +6668,14 @@ export default class PmProject extends View {
       tasks, tasksLen: tLen, tasksFirst: tFirst, tasksLast: tLast,
       events, eventsLen: evLen, eventsFirst: evFirst, eventsLast: evLast,
       retiredParts, retiredLen: rLen, retiredFirst: rFirst, retiredLast: rLast,
-      hostSig, pmHelpers, tree,
+      hostSig, pmHelpers, archivedTasks: pm?.archived_tasks, archivedCount: pm?.archived_count, tree,
     };
     return tree;
   }
   listResting() { return this.listShown ?? this.wide; }
   openThread(id, cx, { forceOpen = false, insertAdjacent = false } = {}) {
     // A review thread is shown in the task it reviews (foldReviews), and `#42` resolves in project scope.
-    id = resolveThreadRef(this.projectTasks(), id, this.state.task_numbers, {
+    if (!this.pm()?.archived_tasks?.some(t => t.id === id)) id = resolveThreadRef(this.projectTasks(), id, this.state.task_numbers, {
       retiredParts: this.state.retired_parts, events: this.events,
     });
     if (!id) return;
@@ -5885,6 +6694,7 @@ export default class PmProject extends View {
     this.confirmCloseTabId = '';
     const allTasks = this.tasks || this.state.tasks || [];
     const foundTask = allTasks.find(x => x.id === id)
+      || this.pm()?.archived_tasks?.find(t => t.id === id)
       || (this.finishedExtra || []).find(r => r.task === id)
       || (this.threadsSearchRows || []).find(r => r.task === id);
     const title = foundTask?.title || id;
@@ -6001,6 +6811,7 @@ export default class PmProject extends View {
   openProjectSearch(cx, { scope = '' } = {}) {
     if (!this.pm()) return;
     this.hoverKey = '';
+    this.closeInlineRemark(null);
     this.mention = null;
     this.resetMentionTasks();
     this.searchOpen = true;
@@ -6157,6 +6968,10 @@ export default class PmProject extends View {
     const blocks = this.lastBlocks || [];
     const topOffset = this.lastTopOffset || 0;
     const row = rowOfKey(blocks, itemKey);
+    if (row < 0) {
+      const target = rowOfKey(this._timelineCache?.blocks, itemKey);
+      if (target >= 0) { this.showHistoryPage(target + CONVERSATION_PAGE_ROWS, cx, itemKey); }
+    }
     if (row >= 0) {
       const heights = blocks.map(b => this.heights.get(b.key) || 0);
       const tall = this.tall || this.high || 1;
@@ -6194,6 +7009,10 @@ export default class PmProject extends View {
 
   handleKeyDown(e, cx) {
     if (this.imageLightbox && this.handleLightboxKeyDown(e, cx)) return;
+    if (this.quickMode) {
+      this.escape(e, cx);
+      return;
+    }
     const ks = e?.keystroke || '';
     if (ks === 'cmd-k' || ks === 'ctrl-k') {
       cx.stop_propagation?.();
@@ -6246,7 +7065,7 @@ export default class PmProject extends View {
       this.openProjectSearch(cx);
       return;
     }
-    if (ks === '/' && !this.typing && !this.searchOpen && !this.mention && this.isPanelOpen() && !this.activeSideTab() && !this.detail && !this.activeDoc && !this.editingDoc && !this.historyView) {
+    if (ks === '/' && !this.typing && !this.searchOpen && !this.mention && !this.slash && !this.advisorOpen && !this.foldersOpen && this.isPanelOpen() && !this.activeSideTab() && !this.detail && !this.activeDoc && !this.editingDoc && !this.historyView) {
       cx.stop_propagation?.();
       this.openInlineFilter(cx);
       return;
@@ -6375,7 +7194,12 @@ export default class PmProject extends View {
   // Esc, one layer a press: @ mention submenu -> @ mention menu -> project search -> answer card -> delete confirm -> dirty box blur -> editor -> retopic -> search -> agent small windows -> history -> bringBack -> change view (diff -> files -> commits) -> thread detail -> open doc -> narrow panel.
   escape(e, cx) {
     if (e.keystroke !== 'escape') return;
-    if (this.mentionConsumedKey || this.searchConsumedKey) { cx.stop_propagation?.(); return; }
+    if (this.quickMode) {
+      if (this.handleQuickEscape(e, cx)) return;
+      if (this.hoverKey) { this.clearHoverNow(cx); cx.stop_propagation?.(); }
+      return;
+    }
+    if (this.mentionConsumedKey || this.slashConsumedKey || this.searchConsumedKey) { cx.stop_propagation?.(); return; }
     const composerBox = this.typing === 'thread' ? this.threadInput : this.typing === 'main' ? this.input : null;
     const composerTyping = Boolean(composerBox?.value().trim());
     const onLib = this.libraryVisible() || (this.activeDoc?.root === 'repo' && this.sideTab === 'library' && this.listResting() && !this.detail);
@@ -6394,14 +7218,18 @@ export default class PmProject extends View {
     const inTabSearch = ((onSide && !hasDoc && !hasEdit && !hasHistory) || onThreads) &&
       (this.typing === searchTyping || Boolean(tabQuery?.trim()) || Boolean(this.inlineFilterOpen));
     const mentionOpen = Boolean(this.mention && this.typing === this.mention.which);
+    const slashOpen = Boolean(this.slash && this.typing === 'main');
     const activeTab = this.activeSideTab();
     const step = escapeStep({
       imageLightbox: Boolean(this.imageLightbox),
+      slash: slashOpen,
       mentionSub: mentionOpen && this.mention.category !== 'all',
       mention: mentionOpen,
       projectSearch: Boolean(this.searchOpen),
+      advisorPopover: Boolean(this.advisorOpen),
       foldersPopover: Boolean(this.foldersOpen),
       tabMenu: Boolean(this.tabMenu),
+      inlineRemark: Boolean(this.inlineRemark),
       selectionBar: Boolean(this.selectionBar),
       answering: Boolean(this.answering) && this.typing !== 'thread',
       confirmDelete: onSide && hasDoc && Boolean(this.confirmDeleteKey),
@@ -6426,8 +7254,10 @@ export default class PmProject extends View {
     cx.stop_propagation?.();
     this.clearHoverNow(null);
     if (step === 'imageLightbox') { this.closeImageLightbox(cx); return; }
+    if (step === 'slash') { this.escapeSlash(cx); return; }
     if (step === 'mentionSub' || step === 'mention') { this.escapeMention(this.mention.which, cx); return; }
     if (step === 'projectSearch') { this.escapeProjectSearch(cx); return; }
+    if (step === 'advisorPopover') { this.closeAdvisorPopover(cx); return; }
     if (step === 'foldersPopover') {
       if (this.foldersEditingAlias) { this.foldersEditingAlias = null; this.keyFocus?.focus?.(); }
       else if (this.foldersRemotePicker?.open) { this.foldersRemotePicker = { ...this.foldersRemotePicker, open: false }; }
@@ -6438,7 +7268,8 @@ export default class PmProject extends View {
       return;
     }
     if (step === 'tabMenu') { this.tabMenu = null; this.notifyPanes(cx, { shell: false, side: true }); return; }
-    if (step === 'selectionBar') { this.selectionBar = null; cx.notify(); return; }
+    if (step === 'inlineRemark') { this.closeInlineRemark(cx, { restoreFocus: true }); return; }
+    if (step === 'selectionBar') { this.selectionBar = null; this.notifyPanes(cx, { shell: false, conv: true }); return; }
     if (step === 'answer') this.answering = null;
     else if (step === 'confirmDelete') this.confirmDeleteKey = '';
     else if (step === 'confirmCloseDirty') { this.confirmCloseTabId = ''; this.notifyPanes(cx, { shell: false, side: true }); return; }
@@ -6510,7 +7341,7 @@ export default class PmProject extends View {
   openThreadChange(cx) {
     if (!this.thread || !this.threadChangeSupported()) return;
     this.change = openChangeView(this.change, this.thread);
-    this.changeScroll?.scroll_to_item?.(0);
+    this.tabScrollHandle('change')?.scroll_to_item?.(0);
     this.readThreadChangeSummary(cx);
     this.notifyPanes(cx, { shell: true, side: true });
   }
@@ -6529,7 +7360,10 @@ export default class PmProject extends View {
     const res = stepBackChangeView(this.change);
     if (!res.handled) return false;
     this.change = res.state;
-    this.changeScroll?.scroll_to_item?.(0);
+    if (this.change.repoId && this.change.level === 'files' && !this.change.filesPage) {
+      this.readRepoChangePage('files', cx);
+    }
+    this.tabScrollHandle('change')?.scroll_to_item?.(0);
     this.notifyPanes(cx, { shell: true, side: true });
     return true;
   }
@@ -6549,31 +7383,62 @@ export default class PmProject extends View {
     );
   }
 
-  readThreadChangeSummary(cx, { force = false } = {}) {
+  beginChangeRead() {
+    const task = this.thread, project = projectSlug(this.pm()), machine = this.machine;
+    const request = {};
+    this.change = { ...this.change, request, summaryLoading: false };
+    return {
+      current: () => this.change.request === request && this.isThreadChangeOpen()
+        && this.thread === task && this.machine === machine && projectSlug(this.pm()) === project,
+      read: (options, legacy = false) => readChangePage(
+        args => this.runProject(args, { timeout: machine ? CHANGE_TIMEOUT_REMOTE_MS : CHANGE_TIMEOUT_LOCAL_MS }),
+        project, task, options, legacy),
+    };
+  }
+
+  readThreadChangeSummary(cx, { force = false, cursor = '', restore = null } = {}) {
     const id = this.thread, machine = this.machine, slug = projectSlug(this.pm());
     if (!id || !slug || !this.threadChangeSupported()) return;
-    if (!force && this.change?.taskId === id && this.change.summary && !this.change.summaryError) return;
-    const seq = (this.change?.reqSeq || 0) + 1;
-    this.change = { ...this.change, taskId: id, summaryLoading: true, summaryError: '', reqSeq: seq };
+    const previous = this.change.manifest;
+    const startedAt = this.nowMs();
+    const ageMs = startedAt - this.change.summaryReadAt;
+    const reusable = this.change.summaryReadAt != null && ageMs >= 0 && ageMs < 5000;
+    if (!force && !cursor && reusable && this.change.summary && !this.change.summaryError) return;
+    const { read, current } = this.beginChangeRead();
+    const version = JSON.stringify([machine, this.state?.build_id || this.state?.source_sha]);
+    this.change = { ...this.change, summaryLoading: true, summaryError: '' };
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const timeout = machine ? CHANGE_TIMEOUT_REMOTE_MS : CHANGE_TIMEOUT_LOCAL_MS;
-        const r = await this.runProject(projectChangeArgv(slug, id), { timeout });
-        if (id !== this.thread || machine !== this.machine || this.change?.taskId !== id) return;
-        if (r.code !== 0) {
-          if (machine && isOldPmCommand(r)) {
-            this.remoteNoChange = machine;
-            this.resetThreadChange();
-            return;
-          }
-          throw new Error((r.stderr || r.stdout || `pm.py: ${r.code}`).trim().split('\n').pop());
+        const options = { view: 'summary', snapshot: cursor ? previous.snapshot : '', cursor };
+        const page = await read(options, !cursor && !force && this.changeLegacyVersion === version);
+        if (!current()) return;
+        this.changeLegacyVersion = page.legacy ? version : null;
+        if (cursor) {
+          this.change = { ...this.change, summaryLoading: false,
+            manifest: { ...page, touched: [...previous.touched, ...page.touched] } };
+          return;
         }
-        const got = JSON.parse(String(r.stdout || '').trim());
-        this.change = { ...this.change, summary: got, summaryLoading: false, summaryError: '' };
+        const summaryReadAt = page.collected_at == null ? startedAt : Math.min(startedAt, page.collected_at * 1000);
+        this.change = { ...openChangeView(null, id), request: this.change.request, summaryReadAt,
+          summary: page, manifest: page.legacy ? null : page };
+        const task = this.currentThreadPair().task;
+        // Historical tasks keep the original branch/merge history alongside discovered changes.
+        if (!page.legacy && !task?.diff_workspace && !task?.repos?.length && (task?.branch || task?.commit)) {
+          const history = await read(options, true);
+          if (!this.isThreadChangeOpen() || this.change.manifest?.snapshot !== page.snapshot) return;
+          this.change = { ...this.change, summary: history };
+        }
+        if (restore && current() && page.repos?.some(r => r.repo_id === restore.repoId && r.state !== 'unavailable')) {
+          this.pickChangeRepo(restore.repoId, cx, restore);
+        }
       } catch (e) {
-        if (id === this.thread && machine === this.machine && this.change?.taskId === id) {
-          this.change = { ...this.change, summaryLoading: false, summaryError: String(e?.message || e).trim() };
+        if (!current()) return;
+        if (machine && e.message === 'unsupported_change') {
+          this.remoteNoChange = machine;
+          this.resetThreadChange();
+        } else {
+          this.change = { ...this.change, summaryLoading: false, summaryError: String(e.message || e) };
         }
       } finally {
         cx.notify();
@@ -6581,9 +7446,59 @@ export default class PmProject extends View {
     });
   }
 
+  pickChangeRepo(repoId, cx, { filter = '', commitHash = '', observed = false, fileMeta = null } = {}) {
+    this.change = { ...this.change, level: 'files', repoId, filter, commitHash, observed,
+      commitIndex: commitHash ? this.change.filesPage : null, filesPage: null, fileMeta: null,
+      diffData: null, pageError: '', summaryLoading: false, busy: false };
+    this.tabScrollHandle('change')?.scroll_to_item?.(0);
+    this.readRepoChangePage('files', cx, '', fileMeta);
+  }
+
+  readRepoChangePage(view, cx, cursor = '', relocate = null) {
+    const state = this.change;
+    const { repoId, manifest, commitHash, filter, fileMeta, observed } = state;
+    const { read, current } = this.beginChangeRead();
+    const patch = view === 'patch';
+    const list = !patch && filter === 'commits' && !commitHash ? 'commits' : '';
+    const rows = patch ? 'lines' : list ? 'commits' : 'files';
+    const slot = patch ? 'diffData' : 'filesPage';
+    const options = { view, repoId, snapshot: manifest.snapshot, cursor, list,
+      attribution: observed ? 'observed' : '', commit: commitHash,
+      scope: !patch && filter !== 'commits' ? filter : '',
+      fileId: patch ? fileMeta.file_id : '', stage: patch ? fileMeta.stage : '' };
+    this.change = { ...this.change, busy: true, pageError: '' };
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const page = await read(options);
+        if (!current()) return;
+        const merged = cursor ? { ...page, [rows]: [...state[slot][rows], ...page[rows]] } : page;
+        this.change = { ...this.change, [slot]: merged, busy: false };
+        if (relocate && !patch && !list) {
+          const file = page.files.find(f => f.path_key === relocate.path_key && f.scope === relocate.scope);
+          const part = file?.parts.find(p => p.stage === relocate.stage && p.commit === relocate.commit);
+          if (part?.preview === 'text') this.pickChangePart(file, part, cx);
+          else if (!file && page.next_cursor) this.readRepoChangePage(view, cx, page.next_cursor, relocate);
+        }
+      } catch (e) {
+        if (current()) this.change = { ...this.change, busy: false, pageError: String(e.message || e) };
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  pickChangePart(file, part, cx) {
+    this.change = { ...this.change, level: 'diff', filePath: file.path,
+      fileMeta: { ...file, ...part, insertions: part.plus, deletions: part.minus },
+      diffData: null, foldedHunks: {}, busy: false, pageError: '' };
+    this.tabScrollHandle('change')?.scroll_to_item?.(0);
+    this.readThreadChangeDiff({}, cx);
+  }
+
   pickChangeAll(cx) {
     this.change = enterChangeFiles(this.change, { scope: 'all' });
-    this.changeScroll?.scroll_to_item?.(0);
+    this.tabScrollHandle('change')?.scroll_to_item?.(0);
     cx.notify();
   }
 
@@ -6591,40 +7506,23 @@ export default class PmProject extends View {
     const hash = String(commitMeta?.hash || '');
     if (!hash) return;
     this.change = enterChangeFiles(this.change, { scope: 'commit', commitHash: hash, commitMeta });
-    this.changeScroll?.scroll_to_item?.(0);
+    this.tabScrollHandle('change')?.scroll_to_item?.(0);
     if (!this.change.commitCache?.[hash]) this.readThreadChangeCommit(hash, cx);
     else cx.notify();
   }
 
   readThreadChangeCommit(hash, cx) {
-    const id = this.thread, machine = this.machine, slug = projectSlug(this.pm());
-    if (!id || !slug || !hash || !this.threadChangeSupported()) return;
+    const { read, current } = this.beginChangeRead();
     this.change = { ...this.change, commitLoading: true, commitError: '' };
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const timeout = machine ? CHANGE_TIMEOUT_REMOTE_MS : CHANGE_TIMEOUT_LOCAL_MS;
-        const r = await this.runProject(projectChangeArgv(slug, id, { commit: hash }), { timeout });
-        if (id !== this.thread || machine !== this.machine || this.change?.taskId !== id) return;
-        if (r.code !== 0) {
-          if (machine && isOldPmCommand(r)) {
-            this.remoteNoChange = machine;
-            this.resetThreadChange();
-            return;
-          }
-          throw new Error((r.stderr || r.stdout || `pm.py: ${r.code}`).trim().split('\n').pop());
-        }
-        const got = JSON.parse(String(r.stdout || '').trim());
-        const commitCache = { ...(this.change.commitCache || {}), [hash]: got };
-        this.change = {
-          ...this.change,
-          commitCache,
-          ...(this.change.commitHash === hash ? { commitData: got, commitLoading: false, commitError: '' } : {}),
-        };
+        const got = await read({ view: 'files', commit: hash }, true);
+        if (!current()) return;
+        this.change = { ...this.change, commitData: got, commitLoading: false,
+          commitCache: { ...this.change.commitCache, [hash]: got } };
       } catch (e) {
-        if (id === this.thread && machine === this.machine && this.change?.taskId === id && this.change?.commitHash === hash) {
-          this.change = { ...this.change, commitLoading: false, commitError: String(e?.message || e).trim() };
-        }
+        if (current()) this.change = { ...this.change, commitLoading: false, commitError: String(e.message || e) };
       } finally {
         cx.notify();
       }
@@ -6637,15 +7535,18 @@ export default class PmProject extends View {
     const scope = this.change?.scope || 'all';
     const commitHash = scope === 'commit' ? (this.change?.commitHash || '') : '';
     this.change = enterChangeFileDiff(this.change, fileMeta);
-    this.changeScroll?.scroll_to_item?.(0);
+    this.tabScrollHandle('change')?.scroll_to_item?.(0);
     const key = changeDiffKey(scope, commitHash, path);
     if (!this.change.diffCache?.[key]) this.readThreadChangeDiff({ scope, commitHash, path, offset: 0 }, cx);
     else cx.notify();
   }
 
-  readThreadChangeDiff({ scope, commitHash, path, offset = 0 }, cx) {
-    const id = this.thread, machine = this.machine, slug = projectSlug(this.pm());
-    if (!id || !slug || !path || !this.threadChangeSupported()) return;
+  readThreadChangeDiff({ scope, commitHash, path, offset = 0, cursor = '' }, cx) {
+    if (this.change.repoId) {
+      this.readRepoChangePage('patch', cx, cursor);
+      return;
+    }
+    const { read, current } = this.beginChangeRead();
     const key = changeDiffKey(scope, commitHash, path);
     const isMore = offset > 0;
     this.change = {
@@ -6657,38 +7558,14 @@ export default class PmProject extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const timeout = machine ? CHANGE_TIMEOUT_REMOTE_MS : CHANGE_TIMEOUT_LOCAL_MS;
-        const r = await this.runProject(projectChangeArgv(slug, id, {
-          commit: scope === 'commit' ? commitHash : '',
-          file: path,
-          offset,
-          limit: CHANGE_DIFF_LIMIT,
-        }), { timeout });
-        if (id !== this.thread || machine !== this.machine || this.change?.taskId !== id) return;
-        if (r.code !== 0) {
-          if (machine && isOldPmCommand(r)) {
-            this.remoteNoChange = machine;
-            this.resetThreadChange();
-            return;
-          }
-          throw new Error((r.stderr || r.stdout || `pm.py: ${r.code}`).trim().split('\n').pop());
-        }
-        const got = JSON.parse(String(r.stdout || '').trim());
-        const prev = offset > 0 ? this.change.diffCache?.[key] : null;
-        const merged = appendDiffPage(prev, got);
-        const diffCache = { ...(this.change.diffCache || {}), [key]: merged };
-        const onSame = changeDiffKey(this.change.scope, this.change.commitHash, this.change.filePath) === key;
-        this.change = {
-          ...this.change,
-          diffCache,
-          ...(onSame ? { diffData: merged, diffLoading: false, diffLoadingMore: false, diffError: '' } : {}),
-        };
+        const page = await read({ view: 'patch', commit: scope === 'commit' ? commitHash : '',
+          file: path, offset, limit: CHANGE_DIFF_LIMIT }, true);
+        if (!current()) return;
+        const merged = appendDiffPage(isMore ? this.change.diffCache?.[key] : null, page);
+        this.change = { ...this.change, diffData: merged, diffLoading: false, diffLoadingMore: false,
+          diffCache: { ...this.change.diffCache, [key]: merged } };
       } catch (e) {
-        const onSame = id === this.thread && machine === this.machine && this.change?.taskId === id
-          && changeDiffKey(this.change?.scope, this.change?.commitHash, this.change?.filePath) === key;
-        if (onSame) {
-          this.change = { ...this.change, diffLoading: false, diffLoadingMore: false, diffError: String(e?.message || e).trim() };
-        }
+        if (current()) this.change = { ...this.change, diffLoading: false, diffLoadingMore: false, diffError: String(e.message || e) };
       } finally {
         cx.notify();
       }
@@ -6697,6 +7574,10 @@ export default class PmProject extends View {
 
   loadMoreThreadChangeDiff(cx) {
     const d = this.change?.diffData;
+    if (this.change.repoId) {
+      if (d?.next_cursor && !this.change.busy) this.readThreadChangeDiff({ cursor: d.next_cursor }, cx);
+      return;
+    }
     if (!d?.has_more || this.change.diffLoading || this.change.diffLoadingMore) return;
     this.readThreadChangeDiff({
       scope: this.change.scope,
@@ -6708,6 +7589,11 @@ export default class PmProject extends View {
 
   refreshThreadChange(cx) {
     if (!this.change?.open) return;
+    if (this.change.manifest && (this.change.repoId || this.change.level === 'commits')) {
+      const restore = this.change.repoId ? { ...this.change, fileMeta: this.change.level === 'diff' ? this.change.fileMeta : null } : null;
+      this.readThreadChangeSummary(cx, { force: true, restore });
+      return;
+    }
     const level = this.change.level;
     if (level === 'diff' && this.change.filePath) {
       const key = changeDiffKey(this.change.scope, this.change.commitHash, this.change.filePath);
@@ -6759,6 +7645,13 @@ export default class PmProject extends View {
         onBack: cx => this.stepBackThreadChange(cx),
         onClose: null,
         onRefresh: cx => this.refreshThreadChange(cx),
+        onPickRepo: (repo, cx) => this.pickChangeRepo(repo.repo_id, cx, { observed: repo.state === 'detected_only' }),
+        onFilter: (filter, cx) => this.pickChangeRepo(this.change.repoId, cx, { filter, observed: this.change.observed }),
+        onRepoCommit: (commitHash, cx) => this.pickChangeRepo(this.change.repoId, cx,
+          { filter: 'commits', commitHash, observed: this.change.observed }),
+        onMoreFiles: cx => this.readRepoChangePage('files', cx, this.change.filesPage.next_cursor),
+        onMoreTouched: cx => this.readThreadChangeSummary(cx, { cursor: this.change.manifest.next_cursor }),
+        onPickPart: (file, part, cx) => this.pickChangePart(file, part, cx),
         onPickAll: cx => this.pickChangeAll(cx),
         onPickCommit: (c, cx) => this.pickChangeCommit(c, cx),
         onPickFile: (f, cx) => this.pickChangeFile(f, cx),
@@ -6783,7 +7676,13 @@ export default class PmProject extends View {
   // marker on every render until no block has changed height for SETTLE renders; a
   // block that changes height (markdown settling, the panel narrowing the column, a
   // turn gaining a part) starts that count again, unless the reader scrolled up.
-  follow() { this.away = false; this.rise = 0; this.settle = SETTLE; }
+  follow() {
+    this.historyPageKey = '';
+    this.earlierAnchor = this.jumpTarget = null;
+    this.away = false;
+    this.rise = 0;
+    this.settle = SETTLE;
+  }
   // The count of how far above the end the reader is changed (the wheel, or a jump from the bell).
   // While it is above zero (`away`), what arrives does not pull the view down; back at zero the
   // view follows from the next row on.
@@ -7520,6 +8419,51 @@ export default class PmProject extends View {
       .children(children);
   }
 
+  slashPopup(id, menu, t) {
+    const lang = this.lang;
+    const surf = tonalSurfaces(t);
+    const cardW = 360;
+    const children = [
+      h_flex().id(`${id}-slash-header`).h(24).px(12).pb(2).items_center().justify_between()
+        .child(div().text_size(11).font_medium().text_color(t.dim).child(word(lang, 'slashMenuHeader')))
+        .child(div().font_family('monospace').text_size(10.5).text_color(t.dim).child('↑↓ · Tab/Enter · Esc')),
+    ];
+    if (menu.items.length > 0) {
+      const listChildren = menu.items.map((row, i) => {
+        const selected = i === menu.index;
+        const tip = row.desc ? `${row.usage} — ${row.desc}` : row.usage;
+        return h_flex().id(`${id}-slash-row-${i}`).min_h(34).mx(4).px(8).py(4).gap(8).rounded(8).items_center().cursor_pointer()
+          .when(selected, el => el.bg(t.raised))
+          .when(!selected, el => el.hover(s => s.bg(t.hover)))
+          .accessibility_label(tip)
+          .on_mouse_down('left', (e, cx) => {
+            e?.stop_propagation?.(); cx?.stop_propagation?.();
+            this.slashPicking = true;
+            cx?.timer?.after?.(250, () => { this.slashPicking = false; });
+          })
+          .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.pickSlash(row, cx); })
+          .child(h_flex().size(22).flex_none().rounded(6).items_center().justify_center()
+            .bg(surf.well).border_1().border_color(surf.hairline)
+            .child(this.icon(row.icon || 'advisor', 12.5).text_color(selected ? t.accent : t.muted)))
+          .child(v_flex().flex_1().min_w(0).gap(1)
+            .child(h_flex().gap(6).items_center().min_w(0)
+              .child(div().flex_none().font_family('monospace').text_size(12.5).font_semibold().text_color(t.foreground).child(row.label))
+              .when(row.mode === 'arg', el => el.child(div().min_w(0).truncate().font_family('monospace').text_size(11).text_color(t.dim)
+                .child(lang === 'zh' ? '<问题>' : '<question>'))))
+            .when(Boolean(row.desc), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(row.desc))))
+          .when(Boolean(row.badge), el => el.child(h_flex().id(`${id}-slash-badge-${i}`).h(19).px(6).rounded(5).flex_none().items_center()
+            .bg(surf.pillMuted).font_family('monospace').text_size(10.5).text_color(t.muted).child(row.badge)));
+      });
+      children.push(v_flex().id(`${id}-slash-list`).max_h(240).gap(2).overflow_y_scrollbar().children(listChildren));
+    } else if (menu.emptyText) {
+      children.push(div().id(`${id}-slash-empty`).px(12).py(8).text_size(12).text_color(t.dim).child(menu.emptyText));
+    }
+    return v_flex().id(`${id}-slash-card`).w(cardW).mb(6).py(6).rounded(12).bg(t.surface)
+      .border_1().border_color(t.border).shadow_lg()
+      .on_mouse_down('left', (e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); })
+      .children(children);
+  }
+
   bindSelectableText(viewEl, source = null) {
     viewEl?.selectable?.(true);
     if (source && !globalThis.__diagnostics) {
@@ -7629,11 +8573,40 @@ export default class PmProject extends View {
     return { key, kind, rawText: String(rawText ?? ''), at: String(at || ''), time: at ? clock(at, today) : '', author };
   }
 
+  canSendToPm() {
+    if (this.quickMode) {
+      const cur = this.activeQuickSession?.();
+      return Boolean(cur && !this.quickNewMode && !cur.archived);
+    }
+    return Boolean(this.pmTerminal() || this.isPmStarting());
+  }
+
+  inlineRemarkOfflineTip() {
+    const lang = this.lang || this.state?.lang || 'en';
+    const pm = this.pm?.();
+    const pmTerm = this.pmTerminal?.();
+    const pmStart = pmStartState(pm, pmTerm, this.startingPm === this.pmName
+      || Boolean(this.bringingBack && this.bringBackProgress?.pmKey === this.pmName
+        && this.bringBackProgress.steps?.some(s => s.kind === 'pm' && s.state === 'running')));
+    return pmStart === 'archived' ? word(lang, 'pmOfflineArchived')
+      : (pmStart === 'tui' || pmStart === 'tui_live') ? word(lang, 'pmOfflineTui')
+      : pmStart === 'missing_repo' ? word(lang, 'pmOfflineMissingRepo')
+      : word(lang, 'offline');
+  }
+
+  isInlineRemarkAnchor(anchorKey) {
+    return Boolean(anchorKey && this.inlineRemark?.anchorKey === anchorKey);
+  }
+
   quoteButton(source, t, { whole = false } = {}) {
     const tip = word(this.lang, whole ? 'quoteWholeMessage' : 'quoteMessage');
+    const active = this.isInlineRemarkAnchor(source?.key);
+    const surf = tonalSurfaces(t);
     return this.withTip(`quote-btn-${source.key}`, keepPress(h_flex().id(`quote-btn-${source.key}`)).size(24).flex_none().rounded(7).items_center().justify_center()
-      .bg(t.surface).border_1().border_color(t.border).text_color(t.muted).cursor_pointer()
-      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .bg(active ? surf.chipOpen : t.surface)
+      .border_1().border_color(active ? surf.chipOpenBorder : t.border)
+      .text_color(active ? t.accent : t.muted).cursor_pointer()
+      .hover(s => active ? s.bg(surf.chipOpen).text_color(t.accent) : s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(tip)
       .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.hoverKey = ''; this.quoteFromMessage(source, cx); })
       .child(this.icon('quote', 12.5)), tip, t, { placement: 'above-right' });
@@ -7642,9 +8615,14 @@ export default class PmProject extends View {
   paragraphQuoteButton(source, para, t, { placement = 'above-right' } = {}) {
     const tip = word(this.lang, 'quoteParagraph');
     const btnId = `para-quote-btn-${source.key}-${para.index}`;
+    const paraKey = `${source.key}#p${para.index}`;
+    const active = this.isInlineRemarkAnchor(paraKey);
+    const surf = tonalSurfaces(t);
     return this.withTip(btnId, keepPress(h_flex().id(btnId)).size(22).flex_none().rounded(6).items_center().justify_center()
-      .bg(t.surface).border_1().border_color(t.border).text_color(t.muted).cursor_pointer()
-      .hover(s => s.bg(t.hover).border_color(withAlpha(t.accent, .55)).text_color(t.foreground))
+      .bg(active ? surf.chipOpen : t.surface)
+      .border_1().border_color(active ? surf.chipOpenBorder : t.border)
+      .text_color(active ? t.accent : t.muted).cursor_pointer()
+      .hover(s => active ? s.bg(surf.chipOpen).text_color(t.accent) : s.bg(t.hover).border_color(withAlpha(t.accent, .55)).text_color(t.foreground))
       .accessibility_label(tip)
       .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.hoverKey = ''; this.quoteFromParagraph(source, para, cx); })
       .child(this.icon('quote-paragraph', 12)), tip, t, { placement });
@@ -7701,12 +8679,44 @@ export default class PmProject extends View {
     let hit = cache.get(raw);
     if (!hit) {
       const blocks = splitMarkdownParagraphs(raw);
-      const multi = blocks.filter(x => x.quotable).length >= 2;
+      let number = 0, quotable = 0;
+      for (const block of blocks) {
+        if (block.quotable) quotable++;
+        const ol = block.kind === 'list-item' && /^(\d{1,9})([.)]\s+)/.exec(block.markdown);
+        number = ol ? (number > 0 ? number + 1 : Number(ol[1])) : 0;
+        if (ol && number !== Number(ol[1])) block.displayMarkdown = number + block.markdown.slice(ol[1].length);
+      }
+      const multi = quotable >= 2;
       hit = { blocks, multi };
       if (cache.size >= 256) cache.delete(cache.keys().next().value);
       cache.set(raw, hit);
     }
     return hit;
+  }
+
+  partWindow(key, total, limit, fromTail = false) {
+    const last = Math.max(0, Math.ceil(total / limit) - 1);
+    const page = Math.min(last, this.partPages?.get(key) || 0);
+    const start = fromTail ? Math.max(0, total - (page + 1) * limit) : page * limit;
+    const end = fromTail ? total - page * limit : Math.min(total, start + limit);
+    return { key, page, last, start, end, total, fromTail };
+  }
+
+  partNavigation(win, t) {
+    const { key, page, last, start, end, total, fromTail } = win;
+    const button = (suffix, label, to) => h_flex().id(key + suffix).min_h(24).px(4).items_center()
+      .cursor_pointer().text_color(t.dim).hover(s => s.text_color(t.foreground))
+      .accessibility_label(label).child(label).on_click((_e, cx) => {
+        (this.partPages ||= new Map()).set(key, to);
+        cx.notify();
+      });
+    const previous = fromTail ? page + 1 : page - 1, next = fromTail ? page - 1 : page + 1;
+    return h_flex().gap(8).items_center().text_size(12)
+      .when(previous >= 0 && previous <= last, el => el.child(button('-prev',
+        word(this.lang, fromTail ? 'earlierThreadRows' : 'previousParagraphs'), previous)))
+      .child(div().text_color(t.dim).child(`${start + 1}–${end} / ${total}`))
+      .when(next >= 0 && next <= last, el => el.child(button('-next',
+        word(this.lang, fromTail ? 'newerThreadRows' : 'nextParagraphs'), next)));
   }
 
   decorateQuoteMarkdown(md) {
@@ -7727,7 +8737,7 @@ export default class PmProject extends View {
     if (!picked.text) return false;
     if (picked.exact && this.hoveredMsg === source.key) this.hoverClipboard = clip;
     const range = picked.exact ? locateQuoteRange(source.rawText, picked.text) : null;
-    this.addQuote({
+    return this.openInlineRemark({
       id: `${source.key}#${picked.exact ? 'sel' : 'all'}#${++this.quoteSeq}`,
       targetKey: source.key,
       kind: source.kind,
@@ -7738,8 +8748,7 @@ export default class PmProject extends View {
       scope: picked.exact ? 'selection' : 'message',
       exact: picked.exact,
       ...(range ? { range } : {}),
-    }, cx);
-    return true;
+    }, cx, { anchorKind: 'message', anchorKey: source.key });
   }
 
   quoteFromParagraph(source, para, cx) {
@@ -7750,7 +8759,7 @@ export default class PmProject extends View {
       text = markdownToPlain(decorated) || decorated.trim() || text;
     }
     if (!text) return false;
-    this.addQuote({
+    return this.openInlineRemark({
       id: `${source.key}#p${para.index}#${++this.quoteSeq}`,
       targetKey: source.key,
       kind: source.kind,
@@ -7760,8 +8769,346 @@ export default class PmProject extends View {
       text,
       scope: 'paragraph',
       range: { start: para.start, end: para.end, paragraph: para.index, kind: para.kind },
-    }, cx);
+    }, cx, { anchorKind: 'paragraph', anchorKey: `${source.key}#p${para.index}` });
+  }
+
+  openInlineRemark(quote, cx, opts = {}) {
+    const now = typeof this.nowMs === 'function' ? this.nowMs() : Date.now();
+    const activeQuotes = this.quickMode ? (this.quickQuotes || []) : this.quotes;
+    const existing = opts.editingId ? null : findQuoteMatch(activeQuotes, quote);
+    const editingId = String(opts.editingId || existing?.id || '').trim();
+    const initialDraft = String(opts.editingId ? (quote?.reply ?? '') : (existing?.reply ?? quote?.reply ?? ''));
+    const next = createInlineRemarkState(
+      existing ? { ...quote, id: existing.id, reply: initialDraft } : quote,
+      { ...opts, editingId, now },
+    );
+    if (!next) return false;
+    // Toggle off when clicking the already-active anchor (including after capture-phase on_mouse_down_out).
+    if (this.inlineRemark?.anchorKey === next.anchorKey) {
+      this.closeInlineRemark(cx, { restoreFocus: true });
+      return false;
+    }
+    if (this._inlineRemarkClosedAnchor === next.anchorKey && (now - (this._inlineRemarkClosedAt || 0)) < 350) {
+      this._inlineRemarkClosedAnchor = '';
+      this._inlineRemarkClosedAt = 0;
+      return false;
+    }
+    this._inlineRemarkClosedAnchor = '';
+    this._inlineRemarkClosedAt = 0;
+    this.inlineRemark = next;
+    this.inlineRemarkDraft = initialDraft;
+    this.inlineRemarkScrollAccum = 0;
+    this.selectionBar = null;
+    this.hoverKey = '';
+    this.inlineRemarkInput?.set_value?.(initialDraft);
+    if (typeof cx?.timer?.after === 'function') {
+      cx.timer.after(0, () => { if (this.inlineRemark?.anchorKey === next.anchorKey) this.inlineRemarkInput?.focus?.(); });
+    } else {
+      this.inlineRemarkInput?.focus?.();
+    }
+    if (cx && cx?.phase?.() !== 'render') this.notifyPanes(cx, { shell: false, conv: true });
     return true;
+  }
+
+  editQuoteRemark(quote, cx) {
+    if (!quote?.id) return false;
+    return this.openInlineRemark(quote, cx, {
+      anchorKind: 'composer',
+      anchorKey: `composer-quote:${quote.id}`,
+      editingId: quote.id,
+      placement: 'above-left',
+    });
+  }
+
+  resetInlineRemarkState() {
+    this.inlineRemark = null;
+    this.inlineRemarkDraft = '';
+    this.inlineRemarkScrollAccum = 0;
+    this._inlineRemarkClosedAnchor = '';
+    this._inlineRemarkClosedAt = 0;
+    if (this.typing === 'inlineRemark') this.typing = '';
+  }
+
+  closeInlineRemark(cx, { restoreFocus = false, fromOutside = false } = {}) {
+    if (!this.inlineRemark) return false;
+    const wasComposer = this.inlineRemark.anchorKind === 'composer';
+    if (fromOutside) {
+      this._inlineRemarkClosedAnchor = this.inlineRemark.anchorKey || '';
+      this._inlineRemarkClosedAt = typeof this.nowMs === 'function' ? this.nowMs() : Date.now();
+    } else {
+      this._inlineRemarkClosedAnchor = '';
+      this._inlineRemarkClosedAt = 0;
+    }
+    this.inlineRemark = null;
+    this.inlineRemarkDraft = '';
+    this.inlineRemarkScrollAccum = 0;
+    if (cx?.phase?.() !== 'render') this.inlineRemarkInput?.set_value?.('');
+    if (this.typing === 'inlineRemark') this.typing = '';
+    if (restoreFocus && cx?.phase?.() !== 'render') {
+      if (wasComposer) this.input?.focus?.();
+      else this.keyFocus?.focus?.();
+    }
+    if (cx && cx?.phase?.() !== 'render') this.notifyPanes(cx, { shell: false, conv: true });
+    return true;
+  }
+
+  currentZoom() {
+    const z = typeof settings === 'function' ? Number(settings()?.zoom) : 1;
+    return Number.isFinite(z) && z > 0 ? z : 1;
+  }
+
+  consumeInlineRemarkKey(cx) {
+    this._inlineRemarkConsumedKey = true;
+    Promise.resolve().then(() => { this._inlineRemarkConsumedKey = false; });
+    cx?.timer?.after?.(0, () => { this._inlineRemarkConsumedKey = false; });
+  }
+
+  recordConvPointerEvent(e, cx, { isUp = false } = {}) {
+    if (!e || typeof e !== 'object') return;
+    const b = e.bounds;
+    const pos = e.position;
+    const local = e.local_position;
+    if (b && Number.isFinite(Number(b.x)) && Number.isFinite(Number(b.y))) {
+      this._convBounds = {
+        x: Number(b.x),
+        y: Number(b.y),
+        width: Number.isFinite(Number(b.width)) && Number(b.width) > 0 ? Number(b.width) : (this._convBounds?.width || 0),
+        height: Number.isFinite(Number(b.height)) && Number(b.height) > 0 ? Number(b.height) : (this._convBounds?.height || 0),
+      };
+    } else if (pos && local && Number.isFinite(Number(pos.x)) && Number.isFinite(Number(pos.y))
+      && Number.isFinite(Number(local.x)) && Number.isFinite(Number(local.y))) {
+      this._convBounds = {
+        x: Number(pos.x) - Number(local.x),
+        y: Number(pos.y) - Number(local.y),
+        width: this._convPaneSize?.width || this._convBounds?.width || 0,
+        height: this._convPaneSize?.height || this._convBounds?.height || 0,
+      };
+    }
+    if (local && Number.isFinite(Number(local.x)) && Number.isFinite(Number(local.y))) {
+      this._lastConvPointer = {
+        localX: Number(local.x),
+        localY: Number(local.y),
+        ...(pos && Number.isFinite(Number(pos.x)) && Number.isFinite(Number(pos.y))
+          ? { position: { x: Number(pos.x), y: Number(pos.y) } }
+          : {}),
+        at: typeof this.nowMs === 'function' ? this.nowMs() : Date.now(),
+        isUp: Boolean(isUp),
+      };
+    }
+    // If TextView emitted on_selection_change slightly before mouse-up populated bounds/pointer, resolve anchor now.
+    if (isUp && this.selectionBar && !this.selectionBar.anchor) {
+      const anchor = resolveSelectionAnchor(
+        { position: this.selectionBar.position, bounds: this.selectionBar.bounds },
+        { containerBounds: this._convBounds, pointer: this._lastConvPointer, zoom: this.currentZoom() },
+      );
+      if (anchor) {
+        this.selectionBar = { ...this.selectionBar, anchor };
+        if (this.quickMode) cx?.notify?.();
+        else this.notifyPanes(cx, { shell: false, conv: true });
+      }
+    }
+  }
+
+  convPaneViewport({ bodyOnly = this.bodyOnly, quickMode = this.quickMode } = {}) {
+    const zoom = this.currentZoom();
+    let width = (Number(this._convPaneSize?.width) || Number(this._convBounds?.width) || 0) / zoom;
+    if (!(width > 0)) {
+      const splitLay = !quickMode ? (this._lastLayout || this.currentSplitLayout?.()) : null;
+      const sideW = (!quickMode && this.isPanelOpen?.() && splitLay?.layoutKind === 'inline') ? (Number(splitLay.slotWidth) || 0) : 0;
+      const fallbackW = Number(this.viewWidth) > 0 ? Math.max(320, (Number(this.viewWidth) / zoom) - sideW) : COLUMN;
+      width = fallbackW;
+    }
+    let height = (Number(this._convPaneSize?.height) || Number(this._convBounds?.height) || 0) / zoom;
+    if (!(height > 0)) {
+      const rawH = Number(this.high) || Number(this.tall) || Number(this.viewHeight) || 640;
+      height = rawH / zoom;
+    }
+    const topInset = quickMode ? 12 : (bodyOnly ? 8 : 64);
+    return { width, height, topInset };
+  }
+
+  floatingSelectionOverlay(t) {
+    if (!this.selectionBar) return null;
+    const anchor = this.selectionBar.anchor || resolveSelectionAnchor(
+      { position: this.selectionBar.position, bounds: this.selectionBar.bounds },
+      { containerBounds: this._convBounds, zoom: this.currentZoom() },
+    );
+    if (!anchor) return null;
+    const bar = this.selectionPopover(t);
+    if (!bar) return null;
+    const vp = this.convPaneViewport();
+    const pos = floatingOverlayPosition(
+      anchor,
+      { width: SELECTION_BAR_WIDTH, height: SELECTION_BAR_HEIGHT },
+      { width: vp.width, height: vp.height, topInset: vp.topInset, bottomInset: 78, margin: 10 },
+      { gapAbove: anchor.height > 0 ? 8 : 16, gapBelow: anchor.height > 0 ? 8 : 14 },
+    );
+    if (!pos) return null;
+    return div().id('selection-quote-float').absolute().left(pos.left).top(pos.top).child(bar);
+  }
+
+  floatingInlineRemarkOverlay(t, cx) {
+    const state = this.inlineRemark;
+    if (!state || state.anchorKind !== 'selection' || !state.anchorPoint) return null;
+    const card = this.inlineRemarkPopover(t, cx);
+    if (!card) return null;
+    const vp = this.convPaneViewport();
+    const cardW = inlineRemarkCardWidth(vp.width || this.viewWidth);
+    const pos = floatingOverlayPosition(
+      state.anchorPoint,
+      { width: cardW, height: INLINE_REMARK_EST_HEIGHT },
+      { width: vp.width, height: vp.height, topInset: vp.topInset, bottomInset: 12, margin: 12 },
+      { gapAbove: state.anchorPoint.height > 0 ? 10 : 14, gapBelow: state.anchorPoint.height > 0 ? 10 : 14, maxHeight: INLINE_REMARK_MAX_GROW_HEIGHT },
+    );
+    if (!pos) return null;
+    const box = div().id('inline-remark-float').absolute().left(pos.left);
+    return (pos.useBottom ? box.bottom(pos.bottom) : box.top(pos.top)).child(card);
+  }
+
+  commitInlineRemark(cx) {
+    if (!this.inlineRemark) return false;
+    const state = this.inlineRemark;
+    const rawText = this.inlineRemarkInput && typeof this.inlineRemarkInput.value === 'function'
+      ? String(this.inlineRemarkInput.value() ?? '')
+      : String(this.inlineRemarkDraft ?? '');
+    if (this.quickMode) {
+      const res = commitInlineRemarkToQuotes(this.quickQuotes || [], state, rawText);
+      if (!res) return false;
+      this.quickQuotes = res.quotes;
+    } else {
+      const res = commitInlineRemarkToQuotes(this.quotes, state, rawText);
+      if (!res) return false;
+      this.quotes = res.quotes;
+    }
+    this.consumeInlineRemarkKey(cx);
+    this.selectionBar = null;
+    this.inlineRemark = null;
+    this.inlineRemarkDraft = '';
+    this.inlineRemarkScrollAccum = 0;
+    this._inlineRemarkClosedAnchor = '';
+    this._inlineRemarkClosedAt = 0;
+    this.inlineRemarkInput?.set_value?.('');
+    if (this.typing === 'inlineRemark') this.typing = '';
+    if (!this.quickMode && this.mainKey) this.keep(this.mainKey, this.draft, this.files, undefined, this.quotes);
+    // Hand focus straight to the bottom composer so a second Enter sends the stacked chips immediately,
+    // without touching timeline scroll (preserves the user's current reading position).
+    const targetInput = this.quickMode ? this.quickInput : this.input;
+    targetInput?.focus?.();
+    if (cx && cx?.phase?.() !== 'render') {
+      if (this.quickMode) cx.notify?.();
+      else this.notifyPanes(cx, { shell: false, conv: true });
+    }
+    return true;
+  }
+
+  addInlineRemarkToComposer(cx) {
+    return this.commitInlineRemark(cx);
+  }
+
+  inlineRemarkPopover(t, cx) {
+    const state = this.inlineRemark;
+    if (!state?.quote) return null;
+    const lang = this.lang || this.state?.lang || 'en';
+    const surf = tonalSurfaces(t);
+    const popoverBg = [t.popover, t.surface, surf.card].find(Boolean) || t.surface;
+    const cardW = inlineRemarkCardWidth(this.viewWidth);
+    const quote = state.quote;
+    const isEditing = Boolean(state.editingId);
+    const isComposer = state.anchorKind === 'composer';
+    const st = this.quoteScopeStyle(quote, t);
+    const from = word(lang, 'quoteFrom', quote.author || word(lang, 'quoteAuthorPm'), quote.time);
+    const preview = quoteCardPreview(quote.text, { maxLines: 2, maxWidthPx: cardW - 40, fontSize: 12 });
+    const draft = this.inlineRemarkInput && typeof this.inlineRemarkInput.value === 'function'
+      ? String(this.inlineRemarkInput.value() ?? this.inlineRemarkDraft ?? '')
+      : String(this.inlineRemarkDraft ?? '');
+    const hasDraft = Boolean(draft.trim());
+    const focused = this.typing === 'inlineRemark';
+    const closeTip = word(lang, 'inlineRemarkClose');
+    const confirmTip = word(lang, isEditing ? 'inlineRemarkSave' : 'inlineRemarkQueue');
+    const hintText = word(lang, isEditing ? 'inlineRemarkEditHint' : 'inlineRemarkHint');
+    const knownBlocks = this.lastBlocks || [];
+    const canJump = Boolean(isComposer && quote.targetKey && (this._blockKeySet ? this._blockKeySet.has(quote.targetKey) : blockIndexForKey(knownBlocks, quote.targetKey) >= 0));
+
+    const previewPod = v_flex().id('inline-remark-quote-preview').w_full().px(9).py(6).gap(3).rounded(8)
+      .bg(surf.well)
+      .when(canJump, el => el.cursor_pointer().hover(s => s.bg(surf.chipHover))
+        .on_click((e, cCx) => {
+          e?.stop_propagation?.(); cCx?.stop_propagation?.();
+          this.jumpToMessage(quote.targetKey, cCx, quote.range);
+        }))
+      .child(h_flex().w_full().h(18).items_center().gap(5)
+        .child(this.icon(st.icon, 11).flex_none().text_color(t.muted))
+        .child(this.quoteScopeBadge(quote, t, 'inline-remark-scope'))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(from))
+        .child(this.withTip('inline-remark-close', h_flex().id('inline-remark-close').size(18).flex_none().rounded(5)
+          .items_center().justify_center().cursor_pointer().text_color(t.dim)
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .accessibility_label(closeTip)
+          .on_mouse_down('left', (e, mCx) => { e?.stop_propagation?.(); mCx?.stop_propagation?.(); })
+          .on_click((e, cCx) => { e?.stop_propagation?.(); cCx?.stop_propagation?.(); this.hoverKey = ''; this.closeInlineRemark(cCx, { restoreFocus: true }); })
+          .child(this.icon('close', 10.5)), closeTip, t, { placement: 'above-right' })))
+      .child(v_flex().w_full().children(preview.lines.map(line =>
+        div().w_full().truncate().text_size(12).line_height('17px').text_color(t.muted).child(line))));
+
+    const placeholder = div().absolute().left(0).top(1).right(0).truncate().text_size(13).text_color(t.dim)
+      .child(word(lang, 'inlineRemarkPlaceholder'));
+    const inputField = this.inlineRemarkInput
+      ? div().relative().w_full().min_w(0).min_h(22).when(!draft, el => el.child(placeholder))
+          .child(Textarea.new(this.inlineRemarkInput).w_full().text_size(13).text_color(t.foreground))
+      : div().w_full().min_w(0).min_h(22).text_size(13).text_color(draft ? t.foreground : t.dim)
+          .child(draft || word(lang, 'inlineRemarkPlaceholder'));
+
+    const confirmBtn = this.withTip('inline-remark-confirm', h_flex().id('inline-remark-confirm').size(24).flex_none().rounded(12)
+      .items_center().justify_center().cursor_pointer()
+      .bg(hasDraft ? t.solid : surf.softChip)
+      .text_color(hasDraft ? t.solid_foreground : t.foreground)
+      .hover(s => hasDraft ? s.opacity(.9) : s.bg(t.hover))
+      .accessibility_label(confirmTip)
+      .on_mouse_down('left', (e, mCx) => { e?.stop_propagation?.(); mCx?.stop_propagation?.(); })
+      .on_click((e, cCx) => { e?.stop_propagation?.(); cCx?.stop_propagation?.(); this.hoverKey = ''; this.commitInlineRemark(cCx); })
+      .child(this.icon(isEditing ? 'check' : 'quote-composer', 12.5)), confirmTip, t, { placement: 'above-right' });
+
+    const inputSurface = v_flex().id('inline-remark-input-box').w_full().px(10).pt(7).pb(6).gap(6).rounded(9)
+      .bg(surf.dark ? t.background : t.surface)
+      .border_1().border_color(focused ? withAlpha(t.accent, .48) : surf.hairline)
+      .child(inputField)
+      .child(h_flex().w_full().items_center().justify_between().gap(8)
+        .child(div().flex_1().min_w(0).truncate().text_size(10.5)
+          .text_color(t.dim)
+          .child(hintText))
+        .child(confirmBtn));
+
+    return v_flex().id('inline-remark-popover').w(cardW).p(10).gap(8).rounded(12)
+      .bg(popoverBg).border_1().border_color(surf.hairline).shadow_lg()
+      .on_mouse_down('left', (e, mCx) => { e?.stop_propagation?.(); mCx?.stop_propagation?.(); })
+      .on_mouse_down_out((_e, outCx) => { this.closeInlineRemark(outCx, { fromOutside: true }); })
+      .on_scroll_wheel((e, wCx) => { e?.stop_propagation?.(); wCx?.stop_propagation?.(); })
+      .on_key_down((e, kCx) => {
+        const curDraft = this.inlineRemarkInput && typeof this.inlineRemarkInput.value === 'function'
+          ? String(this.inlineRemarkInput.value() ?? this.inlineRemarkDraft ?? '')
+          : String(this.inlineRemarkDraft ?? '');
+        const action = inlineRemarkKeyAction(e, { draft: curDraft, enabled: true });
+        if (action === 'close') {
+          e?.stop_propagation?.(); kCx?.stop_propagation?.();
+          this.closeInlineRemark(kCx, { restoreFocus: true });
+        } else if (action === 'stage') {
+          e?.stop_propagation?.(); kCx?.stop_propagation?.();
+          this.commitInlineRemark(kCx);
+        }
+      })
+      .child(previewPod)
+      .child(inputSurface);
+  }
+
+  inlineRemarkAnchor(anchorKey, t, cx, { align = 'right' } = {}) {
+    if (!this.isInlineRemarkAnchor(anchorKey)) return null;
+    const card = this.inlineRemarkPopover(t, cx);
+    if (!card) return null;
+    const box = div().id(`inline-remark-anchor-${anchorKey}`).absolute().top(-8).w(0).h(0);
+    if (align === 'left') {
+      return box.left(0).child(Popup.new('inline-remark-popup', div().w(0).h(0)).anchor('bottom_left').content(card));
+    }
+    return box.right(0).child(Popup.new('inline-remark-popup', div().w(0).h(0)).anchor('bottom_right').content(card));
   }
 
   addQuote(quote, cx) {
@@ -7776,24 +9123,39 @@ export default class PmProject extends View {
 
   removeQuote(id, cx) {
     this.quotes = withoutQuote(this.quotes, id);
+    if (this.inlineRemark?.editingId === id) this.closeInlineRemark(null);
     if (this.mainKey) this.keep(this.mainKey, this.draft, this.files, undefined, this.quotes);
     cx?.notify?.();
   }
 
-  // Seam invoked when Herdr TextView emits native selection changes (`{ text, bounds, range? }`).
+  // Seam invoked when Herdr TextView emits native selection changes (`{ text, position?, bounds?, range? }`).
   onTextSelection(source, selection, cx) {
     const resolved = (!selection?.range && source?.rawText && selection?.text)
       ? { ...selection, range: locateQuoteRange(source.rawText, selection.text) }
       : selection;
-    this.selectionBar = selectionToolbarState(resolved, source);
-    cx?.notify?.();
+    const now = typeof this.nowMs === 'function' ? this.nowMs() : Date.now();
+    const freshPointer = this._lastConvPointer && (now - (this._lastConvPointer.at || 0)) <= 600
+      ? this._lastConvPointer
+      : null;
+    this.selectionBar = selectionToolbarState(resolved, source, {
+      containerBounds: this._convBounds,
+      pointer: freshPointer,
+      zoom: this.currentZoom(),
+    });
+    if (this.quickMode) cx?.notify?.();
+    else this.notifyPanes(cx, { shell: false, conv: true });
   }
 
   acceptSelectionQuote(cx) {
     if (!this.selectionBar) return false;
-    const { text, source, range } = this.selectionBar;
-    this.addQuote({
-      id: `${source.key}#sel#${++this.quoteSeq}`,
+    const { text, source, range, position, bounds } = this.selectionBar;
+    const anchor = this.selectionBar.anchor || resolveSelectionAnchor(
+      { position, bounds },
+      { containerBounds: this._convBounds, zoom: this.currentZoom() },
+    );
+    const quoteId = `${source.key}#sel#${++this.quoteSeq}`;
+    return this.openInlineRemark({
+      id: quoteId,
       targetKey: source.key,
       kind: source.kind,
       author: source.author || word(this.lang, source.kind === 'user' ? 'quoteAuthorYou' : source.kind === 'question' ? 'quoteAuthorQuestion' : 'quoteAuthorPm'),
@@ -7803,8 +9165,11 @@ export default class PmProject extends View {
       scope: 'selection',
       exact: true,
       ...(range ? { range } : {}),
-    }, cx);
-    return true;
+    }, cx, {
+      anchorKind: anchor ? 'selection' : 'message',
+      anchorKey: anchor ? `${source.key}#sel:${this.quoteSeq}` : source.key,
+      ...(anchor ? { anchorPoint: anchor } : {}),
+    });
   }
 
   selectionPopover(t) {
@@ -7812,25 +9177,43 @@ export default class PmProject extends View {
     const quoteTip = word(this.lang, 'quoteSelectionAction');
     const closeTip = word(this.lang, 'dismissNotice');
     return keepPress(h_flex().id('selection-quote-bar')).px(6).py(4).gap(4).rounded(10).items_center()
-      .bg(t.surface).border_1().border_color(t.border).shadow_md()
+      .bg(t.popover || t.surface).border_1().border_color(t.border).shadow_md()
       .child(this.withTip('selection-quote-btn', h_flex().id('selection-quote-btn').size(26).rounded(7).items_center().justify_center()
         .cursor_pointer().text_color(t.foreground).hover(s => s.bg(t.hover))
         .accessibility_label(quoteTip)
-        .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.acceptSelectionQuote(cx); })
+        .on_mouse_down('left', (e, mCx) => { e?.stop_propagation?.(); mCx?.stop_propagation?.(); })
+        .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.hoverKey = ''; this.acceptSelectionQuote(cx); })
         .child(this.icon('quote', 13)), quoteTip, t, { placement: 'above-left' }))
       .child(this.withTip('selection-quote-close', h_flex().id('selection-quote-close').size(22).rounded(6).items_center().justify_center()
         .cursor_pointer().text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .accessibility_label(closeTip)
-        .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.selectionBar = null; cx?.notify?.(); })
+        .on_mouse_down('left', (e, mCx) => { e?.stop_propagation?.(); mCx?.stop_propagation?.(); })
+        .on_click((e, cx) => {
+          e?.stop_propagation?.(); cx?.stop_propagation?.();
+          this.selectionBar = null;
+          if (this.quickMode) cx?.notify?.();
+          else this.notifyPanes(cx, { shell: false, conv: true });
+        })
         .child(this.icon('close', 11)), closeTip, t, { placement: 'above-right' }));
   }
 
   jumpToMessage(targetKey, cx, range = null) {
     const blocks = this.lastBlocks || [];
     const row = blockIndexForKey(blocks, targetKey);
-    if (row < 0) return false;
-    const part = blocks[row]?.parts?.find(p => p?.key === targetKey);
+    let block = blocks[row];
+    if (!block) {
+      const all = this._timelineCache?.blocks || [];
+      const target = blockIndexForKey(all, targetKey);
+      if (target < 0) return false;
+      block = all[target];
+      this.showHistoryPage(target + CONVERSATION_PAGE_ROWS, cx, targetKey);
+    }
+    const part = block.parts?.find(p => p?.key === targetKey);
     if (part?.kind === 'pm' && part.long) this.unfolded.set(targetKey, true);
+    if (part?.kind === 'pm' && Number.isInteger(range?.paragraph) && range.paragraph >= 0) {
+      const ordinal = this.cachedParagraphs(part.text)?.blocks.findIndex(b => b.index === range.paragraph) ?? -1;
+      if (ordinal >= 0) (this.partPages ||= new Map()).set('paragraphs-' + targetKey, Math.floor(ordinal / PARAGRAPHS_PER_PAGE));
+    }
     this.flash = targetKey;
     const paraFlashKey = Number.isInteger(range?.paragraph) && range.paragraph >= 0 ? `${targetKey}#p${range.paragraph}` : '';
     this.flashPara = paraFlashKey;
@@ -7840,15 +9223,291 @@ export default class PmProject extends View {
       if (paraFlashKey && this.flashPara === paraFlashKey) { this.flashPara = ''; changed = true; }
       if (changed) cx?.notify?.();
     });
-    this.rest(riseAfterJump(this.rise, this.lastHeights || [], row, this.lastTall || this.high, TAIL));
-    this.scroll?.scroll_to_item?.((this.lastTopOffset || 0) + row);
+    if (row >= 0) {
+      this.rest(riseAfterJump(this.rise, this.lastHeights || [], row, this.lastTall || this.high, TAIL));
+      this.scroll?.scroll_to_item?.((this.lastTopOffset || 0) + row);
+    }
     cx?.notify?.();
     return true;
   }
 
-  renderMentionText(idPrefix, text, t, cx, source = null) {
+  currentAgentRefIndex(cx = null) {
+    const snap = this._renderSnapshot;
+    if (snap && 'agentRefs' in snap) return snap.agentRefs;
+    const baseTasks = this.projectTasks();
+    const tasks = this.finishedExtra?.length ? [...baseTasks, ...this.finishedExtra] : baseTasks;
+    const input = {
+      pm: this.pm(),
+      tasks,
+      retiredParts: this.state?.retired_parts || [],
+      taskNumbers: this.state?.task_numbers || null,
+      endedEngines: this.state?.ended_engines || null,
+      events: Array.isArray(this.events) ? this.events : [],
+      terms: this.terms(),
+      live: this.live(),
+      allTerms: snap?.allTerms || (typeof terminals === 'function' ? terminals() : []),
+      allLive: snap?.allLive || (typeof agents === 'function' ? agents() : []),
+      machine: this.machine || '',
+      lang: this.lang || this.state?.lang || 'en',
+    };
+    let idx;
+    if (cx?.timer?.after && Math.max(tasks.length, input.terms.length, input.allTerms.length, input.live.length, input.allLive.length,
+      input.events.length, input.pm?.helpers?.length || 0, input.retiredParts.length) > PREPARE_BATCH_THRESHOLD) {
+      // The host returns fresh arrays. Key the prepared result on their values, and
+      // never show a chip from another machine, project, language or ledger snapshot.
+      const hostTerms = input.allTerms.length ? input.allTerms : input.terms;
+      const hostLive = input.allLive.length ? input.allLive : input.live;
+      let job = this._agentJob;
+      if (!job || job.state !== this.state || job.events !== this.events || job.extra !== this.finishedExtra
+          || job.pm !== input.pm || job.machine !== input.machine || job.lang !== input.lang
+          || (job.index && !agentHostsMatch(job.host, hostTerms, hostLive))) {
+        job = { state: this.state, events: this.events, extra: this.finishedExtra, pm: input.pm,
+          machine: input.machine, lang: input.lang, index: null };
+        function* prepare() {
+          job.host = yield* agentHostSnapshotSteps(hostTerms, hostLive);
+          yield;
+          return yield* agentRefIndexSteps(input);
+        }
+        this.prepareInSlices('_agentJob', job, prepare(), cx, value => { job.index = value; });
+      }
+      idx = job.index;
+    } else idx = buildAgentRefIndex(input);
+    if (snap) snap.agentRefs = idx;
+    return idx;
+  }
+
+  activateAgentChip(agent, cx) {
+    const target = agentChipClickTarget(agent);
+    if (target.kind === 'window') {
+      this.clearHoverNow(cx);
+      this.toggleAgentSmallWindow(target.spec, cx);
+      return true;
+    }
+    if (target.kind === 'thread') {
+      this.clearHoverNow(cx);
+      this.openThread(target.taskId, cx, { insertAdjacent: true });
+      return true;
+    }
+    if (target.kind === 'focus_pm') {
+      this.clearHoverNow(cx);
+      this.focusTerminal(target.address);
+      return true;
+    }
+    return false;
+  }
+
+  renderInlineAgentChip(id, agent, t, cx, { panel = false, tightLeft = false, tightRight = false } = {}) {
+    const snap = this._renderSnapshot;
+    let colors = snap?.agentChipColors;
+    if (!colors || colors.theme !== t) {
+      const surf = tonalSurfaces(t);
+      colors = { theme: t, surf, base: withAlpha(t.accent, surf.dark ? .13 : .09),
+        hover: withAlpha(t.accent, surf.dark ? .22 : .16), idle: withAlpha(t.muted, .55) };
+      if (snap) snap.agentChipColors = colors;
+    }
+    const { surf } = colors;
+    const open = Boolean(agent?.clickAction === 'window' && agentWindowOpen(this.agentWindows, agent.key));
+    const ended = Boolean(agent?.ended);
+    const clickable = agentChipClickTarget(agent).kind !== 'none';
+    const lang = this.lang || this.state?.lang || 'en';
+    const tip = agentChipTooltip(lang, agent, { isOpen: open });
+    const name = agent?.displayName || agent?.rawHc || '';
+    const dotColor = !ended
+      ? (agent.status === 'blocked'
+        ? t.blocked
+        : agent.status === 'done'
+          ? (t.ansi2 ?? t.done ?? t.accent)
+          : agent.status === 'working'
+            ? (t.working ?? t.ansi3 ?? t.accent)
+            : colors.idle)
+      : '';
+    const chip = h_flex()
+      .id(id)
+      .h(20)
+      .px(6)
+      .ml(tightLeft ? 0 : 2.5)
+      .mr(tightRight ? 0 : 2.5)
+      .gap(4)
+      .rounded(5.5)
+      .flex_none()
+      .items_center()
+      .when(open, el => el.bg(surf.chipOpen).border_1().border_color(surf.chipOpenBorder))
+      .when(!open && !ended, el => el.bg(colors.base)
+        .hover(s => s.bg(colors.hover)))
+      .when(!open && ended, el => el.bg(surf.pillMuted).opacity(0.84).hover(s => s.bg(surf.softChip).opacity(1)))
+      .when(clickable, el => el.cursor_pointer().on_click((e, clickCx) => {
+        e?.stop_propagation?.();
+        clickCx?.stop_propagation?.();
+        this.activateAgentChip(agent, clickCx);
+      }))
+      .accessibility_label(tip || name)
+      .when(Boolean(dotColor), el => el.child(div().size(5).flex_none().rounded_full().bg(dotColor)))
+      .child(this.agentProgramIcon(agent?.program, 11.5, t, ended))
+      .child(div().flex_none().text_size(12).line_height('16px')
+        .text_color(open ? t.accent : ended ? t.muted : t.foreground)
+        .when(!ended, el => el.font_medium())
+        .child(name));
+    return this.withTip(id, chip, tip, t, { panel, placement: 'above-left', maxWidth: 320, maxLines: 5 });
+  }
+
+  renderMentionChip(id, seg, t, { panel = false } = {}) {
+    const segNum = seg.kind === 'thread' ? formatTaskNumber(this.taskNumberFor(seg.target)) : '';
+    const showSegNum = Boolean(segNum) && !new RegExp(`^@?${segNum}(?![0-9])`).test(seg.label || '');
+    const tip = word(this.lang, 'mentionOpenRef', seg.target);
+    return this.withTip(id, h_flex().id(id).h(21).max_w_full().px(6).mx(1.5).gap(4).rounded(6).items_center().cursor_pointer()
+      .bg(withAlpha(t.accent, .14)).border_1().border_color(withAlpha(t.accent, .32))
+      .hover(s => s.bg(withAlpha(t.accent, .24)))
+      .accessibility_label(`@${seg.label}`)
+      .on_click((e, clickCx) => { e?.stop_propagation?.(); clickCx?.stop_propagation?.(); this.openMentionRef(seg, clickCx); })
+      .child(this.icon(this.mentionRefIcon(seg.kind, seg.target), 11.5).text_color(t.accent))
+      .when(showSegNum, el => el.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.muted).child(segNum)))
+      .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(`@${seg.label}`)),
+      tip, t, { panel, placement: 'above-left' });
+  }
+
+  renderInlineTokenFlow(idPrefix, block, t, cx, source = null, { fontSize = 14, textColor = null, panel = false } = {}) {
+    const isHeading = block.prefixKind === 'heading';
+    const fz = isHeading ? (block.level === 1 ? 18 : block.level === 2 ? 16 : 14.5) : fontSize;
+    const color = textColor || t.foreground;
+    const tokens = Array.isArray(block.tokens) ? block.tokens : [];
+    const children = [];
+
+    const prevEndsOpen = ti => {
+      const prev = tokens[ti - 1];
+      if (!prev) return false;
+      const tail = prev.type === 'text' || prev.type === 'markdown' ? String(prev.text || '') : '';
+      return /[（《【「『“‘([]$/.test(tail);
+    };
+    const nextStartsClose = ti => {
+      const next = tokens[ti + 1];
+      if (!next) return false;
+      const head = next.type === 'text' || next.type === 'markdown' ? String(next.text || '') : '';
+      return /^[），。；：！？、）》】」』”’.,;:!?)\]}]/.test(head);
+    };
+
+    tokens.forEach((tok, ti) => {
+      if (tok.type === 'agent') {
+        children.push(this.renderInlineAgentChip(`${idPrefix}-ag-${ti}`, tok.agent, t, cx, {
+          panel,
+          tightLeft: prevEndsOpen(ti),
+          tightRight: nextStartsClose(ti),
+        }));
+        return;
+      }
+      if (tok.type === 'mention') {
+        children.push(this.renderMentionChip(`${idPrefix}-m-${ti}`, tok, t, { panel }));
+        return;
+      }
+      if (tok.type === 'markdown') {
+        const mdEl = this.bindSelectableText(
+          TextView.markdown(`${idPrefix}-md-${ti}`, tok.text).on_link_click((url, clickCx) => this.followLink(url, clickCx)),
+          source,
+        );
+        children.push(div().max_w_full().cursor_text().text_size(fz).text_color(color)
+          .when(isHeading, el => el.font_semibold())
+          .child(mdEl));
+        return;
+      }
+      if (tok.type === 'text') {
+        children.push(this.selectableText(`${idPrefix}-t-${ti}`, tok.text, source)
+          .text_size(fz).text_color(color)
+          .when(isHeading, el => el.font_semibold()));
+      }
+    });
+
+    const flow = h_flex().w_full().min_w(0).flex_wrap().items_center().gap_y(2).children(children);
+    if (block.prefixKind === 'bullet') {
+      const pad = Math.min(48, Math.floor((block.indent || 0) / 2) * 14 + 4);
+      return h_flex().w_full().items_start().gap(6).pl(pad)
+        .child(h_flex().w(12).h(Math.round(fz * 1.55)).flex_none().items_center().justify_center()
+          .text_size(fz).text_color(t.muted).child(block.marker || '•'))
+        .child(flow.flex_1());
+    }
+    if (block.prefixKind === 'ordered') {
+      const pad = Math.min(48, Math.floor((block.indent || 0) / 2) * 14 + 2);
+      return h_flex().w_full().items_start().gap(4).pl(pad)
+        .child(h_flex().min_w(14).h(Math.round(fz * 1.55)).flex_none().items_center()
+          .text_size(Math.max(12.5, fz - 1)).text_color(t.muted).child(block.marker || '1.'))
+        .child(flow.flex_1());
+    }
+    if (block.prefixKind === 'blockquote') {
+      return div().w_full().pl(10).border_l(1).border_color(t.border).child(flow);
+    }
+    if (isHeading) {
+      return div().w_full().pt(4).pb(2).child(flow);
+    }
+    return flow;
+  }
+
+  renderMarkdownWithAgents(idPrefix, md, t, cx, source = null, { fontSize = 14, textColor = null, panel = false } = {}) {
+    const raw = String(md ?? '');
+    if (!hasHcRef(raw)) {
+      return this.bindSelectableText(
+        TextView.markdown(idPrefix, raw).on_link_click((url, clickCx) => this.followLink(url, clickCx)),
+        source,
+      );
+    }
+    const index = this.currentAgentRefIndex(cx);
+    let parsed;
+    if (index) {
+      if (this._agentMarkdown?.index !== index) this._agentMarkdown = { index, blocks: new Map() };
+      const cache = this._agentMarkdown.blocks;
+      parsed = cache.get(raw);
+      if (!parsed) {
+        parsed = splitInlineAgentBlocks(raw, index, { isMarkdown: true });
+        if (cache.size >= 256) cache.delete(cache.keys().next().value);
+        cache.set(raw, parsed);
+      }
+    }
+    if (!parsed?.hasChips && !parsed?.hasTableLinks) {
+      return this.bindSelectableText(
+        TextView.markdown(idPrefix, raw).on_link_click((url, clickCx) => this.followLink(url, clickCx)),
+        source,
+      );
+    }
+    if (!parsed.hasChips && parsed.hasTableLinks) {
+      const joined = parsed.blocks.map(b => b.text).join('\n');
+      return this.bindSelectableText(
+        TextView.markdown(idPrefix, joined).on_link_click((url, clickCx) => this.followLink(url, clickCx)),
+        source,
+      );
+    }
+    return v_flex().w_full().gap(4).children(parsed.blocks.map((blk, bi) => {
+      if (blk.type === 'raw') {
+        return this.bindSelectableText(
+          TextView.markdown(`${idPrefix}-r${bi}`, blk.text).on_link_click((url, clickCx) => this.followLink(url, clickCx)),
+          source,
+        );
+      }
+      return this.renderInlineTokenFlow(`${idPrefix}-l${bi}`, blk, t, cx, source, { fontSize, textColor, panel });
+    }));
+  }
+
+  renderMentionText(idPrefix, text, t, cx, source = null, opts = {}) {
+    const raw = String(text ?? '');
+    const panel = Boolean(opts.panel || idPrefix.startsWith('session-'));
+    if (hasHcRef(raw)) {
+      const index = this.currentAgentRefIndex(cx);
+      const agParsed = index ? splitInlineAgentBlocks(raw, index, { isMarkdown: false, allowMentions: true }) : {};
+      if (agParsed.hasChips) {
+        return v_flex().w_full().gap(2).children(agParsed.blocks.map((blk, bi) => {
+          if (blk.type === 'raw') {
+            return this.renderMentionTextPlain(`${idPrefix}-r${bi}`, blk.text, t, cx, source, { ...opts, panel, exactPlainId: false });
+          }
+          return this.renderInlineTokenFlow(`${idPrefix}-l${bi}`, blk, t, cx, source, {
+            fontSize: opts.fontSize || 14,
+            textColor: opts.textColor || null,
+            panel,
+          });
+        }));
+      }
+    }
+    return this.renderMentionTextPlain(idPrefix, raw, t, cx, source, { ...opts, panel });
+  }
+
+  renderMentionTextPlain(idPrefix, text, t, cx, source = null, { panel = false, exactPlainId = false } = {}) {
     const parsed = splitMentionSegments(text);
-    if (!parsed.hasMentions) return this.selectableText(`${idPrefix}-txt`, text, source);
+    if (!parsed.hasMentions) return this.selectableText(exactPlainId ? idPrefix : `${idPrefix}-txt`, text, source);
     const rows = [];
     let groupLines = [];
     let groupStart = 0;
@@ -7869,18 +9528,7 @@ export default class PmProject extends View {
         if (seg.type === 'text') {
           return this.selectableText(`${idPrefix}-t-${li}-${si}`, seg.text, source);
         }
-        const segNum = seg.kind === 'thread' ? formatTaskNumber(this.taskNumberFor(seg.target)) : '';
-        const showSegNum = Boolean(segNum) && !new RegExp(`^@?${segNum}(?![0-9])`).test(seg.label || '');
-        const tip = word(this.lang, 'mentionOpenRef', seg.target);
-        return this.withTip(`${idPrefix}-m-${li}-${si}`, h_flex().id(`${idPrefix}-m-${li}-${si}`).h(21).max_w_full().px(6).gap(4).rounded(6).items_center().cursor_pointer()
-          .bg(withAlpha(t.accent, .14)).border_1().border_color(withAlpha(t.accent, .32))
-          .hover(s => s.bg(withAlpha(t.accent, .24)))
-          .accessibility_label(`@${seg.label}`)
-          .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.openMentionRef(seg, cx); })
-          .child(this.icon(this.mentionRefIcon(seg.kind, seg.target), 11.5).text_color(t.accent))
-          .when(showSegNum, el => el.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.muted).child(segNum)))
-          .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(`@${seg.label}`)),
-          tip, t, { panel: idPrefix.startsWith('session-'), placement: 'above-left' });
+        return this.renderMentionChip(`${idPrefix}-m-${li}-${si}`, seg, t, { panel });
       })));
     });
     flushGroup();
@@ -7894,6 +9542,8 @@ export default class PmProject extends View {
     const failed = this.attachError && this.attachError.key === this.keyOf(which) ? this.attachError.text : '';
     const mentionOpen = enabled && this.mentionOpenFor(which);
     const menu = mentionOpen ? this.mentionMenuFor(which) : null;
+    const slashOpen = enabled && which === 'main' && !menu && this.slashOpenFor('main');
+    const slashMenu = slashOpen ? this.slashMenuFor() : null;
     // The project's box answering a question card: a small mark of that card's thread above the words,
     // whose close icon (or Esc) stops it; the placeholder asks for the answer.
     const answering = which === 'main' ? this.answering : null;
@@ -7912,28 +9562,56 @@ export default class PmProject extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); this.answering = null; this.input.focus(); this.notifyPanes(cx, { shell: false, conv: true, side: true }); })
         .child(this.icon('close', 10)), word(this.lang, 'stopAnswering'), t, { panel: inPanel, placement: 'above-right' })),
       word(this.lang, 'answeringTo', answering.title), t, { panel: inPanel, placement: 'above-left' })) : null;
-    const quoteBar = quotes.length ? v_flex().id(`${id}-quotes`).w_full().pt(8).pr(10).gap(4)
+    const surf = tonalSurfaces(t);
+    const dark = isDarkTheme(t);
+    const composerAnchor = (which === 'main' && this.inlineRemark?.anchorKind === 'composer')
+      ? this.inlineRemarkAnchor(this.inlineRemark.anchorKey, t, cx, { align: 'left' })
+      : null;
+    const quoteListEl = quotes.length ? v_flex().id(`${id}-quotes`).w_full().gap(4)
       .when(quotes.length > 3, el => el.max_h(116).overflow_y_scrollbar())
       .children(quotes.map((q, qi) => {
         const from = word(this.lang, 'quoteFrom', q.author || word(this.lang, 'quoteAuthorPm'), q.time);
         const scopeTip = quoteScopeTip(this.lang, q);
-        const st = this.quoteScopeStyle(q, t);
-        const tip = [`${from} · ${scopeTip}`, q.text].filter(Boolean).join('\n');
+        const hasReply = Boolean(q.reply);
+        const isEditingChip = which === 'main' && this.inlineRemark?.anchorKind === 'composer' && this.inlineRemark?.editingId === q.id;
+        const tip = [
+          `${from} · ${scopeTip}`,
+          `"${quotePreviewLine(q.text, 140)}"`,
+          ...(hasReply ? [`${word(this.lang, 'quoteWithReply')}: ${quotePreviewLine(q.reply, 120)}`] : []),
+          word(this.lang, hasReply ? 'quoteEditReply' : 'quoteAddReply'),
+        ].filter(Boolean).join('\n');
         return this.withTip(`${id}-quote-${qi}`, h_flex().id(`${id}-quote-${qi}`).w_full().h(28).pl(9).pr(4).gap(6).rounded(8).items_center()
-          .bg(t.raised).border_1().border_color(t.border)
+          .bg(isEditingChip ? surf.chipOpen : surf.well)
+          .border_1().border_color(isEditingChip ? surf.chipOpenBorder : surf.hairline)
           .accessibility_label(tip)
-          .cursor_pointer().hover(s => s.bg(t.hover))
-          .on_click((_e, cx) => this.jumpToMessage(q.targetKey, cx, q.range))
-          .child(this.icon(st.icon, 12).flex_none().text_color(t.muted))
+          .cursor_pointer().hover(s => s.bg(isEditingChip ? surf.chipOpen : surf.chipHover))
+          .on_mouse_down('left', (e, mCx) => { e?.stop_propagation?.(); mCx?.stop_propagation?.(); })
+          .on_click((e, clickCx) => {
+            e?.stop_propagation?.(); clickCx?.stop_propagation?.();
+            this.hoverKey = '';
+            this.editQuoteRemark(q, clickCx);
+          })
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child('↩'))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`"${quotePreviewLine(q.text)}"`))
           .child(this.quoteScopeBadge(q, t, `${id}-quote-scope-${qi}`))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(quotePreviewLine(q.text)))
-          .child(this.withTip(`${id}-quote-x-${qi}`, h_flex().id(`${id}-quote-x-${qi}`).size(18).flex_none().rounded(6).items_center().justify_center()
+          .when(hasReply, el => el.child(h_flex().id(`${id}-quote-reply-${qi}`).h(18).px(6).rounded(5).flex_none().items_center()
+            .bg(isEditingChip ? withAlpha(t.accent, dark ? .24 : .16) : surf.softChip)
+            .text_color(isEditingChip ? t.accent : t.muted)
+            .text_size(10.5).font_medium()
+            .child(word(this.lang, 'quoteWithReply'))))
+          .child(this.withTip(`${id}-quote-x-${qi}`, h_flex().id(`${id}-quote-x-${qi}`).size(18).flex_none().rounded(5).items_center().justify_center()
             .cursor_pointer().text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
             .accessibility_label(word(this.lang, 'quoteRemove'))
-            .on_click((e, cx) => { e?.stop_propagation?.(); cx?.stop_propagation?.(); this.removeQuote(q.id, cx); })
+            .on_mouse_down('left', (e, mCx) => { e?.stop_propagation?.(); mCx?.stop_propagation?.(); })
+            .on_click((e, clickCx) => { e?.stop_propagation?.(); clickCx?.stop_propagation?.(); this.removeQuote(q.id, clickCx); })
             .child(this.icon('close', 10)), word(this.lang, 'quoteRemove'), t, { panel: inPanel, placement: 'above-right' })),
           tip, t, { panel: inPanel, placement: 'above-left' });
       })) : null;
+    const quoteBar = quoteListEl
+      ? div().relative().w_full().pt(8).pr(10)
+          .when(Boolean(composerAnchor), el => el.child(composerAnchor))
+          .child(quoteListEl)
+      : null;
     // The placeholder sits under the textarea while it is empty (its words change with the project and language).
     const hint = div().absolute().left(0).top(11).right(0).truncate().text_size(14).text_color(t.dim).child(placeholder);
     const field = enabled
@@ -7957,9 +9635,15 @@ export default class PmProject extends View {
         .on_click((_e, cx) => this.pickFiles(which, cx)))
       .child(this.icon('clip', 16)), clipTip, t, { panel: inPanel, placement: 'above-right' });
     // The box keeps its presses without the page's keyboard: its textarea takes the keyboard itself.
+    const focused = enabled && this.typing === which;
     const boxRaw = keepPress(v_flex().id(id)).w_full().pl(16).pr(6).py(4).rounded(radius)
-      .bg(t.surface).border_1().border_color(enabled ? t.input || t.border : t.border)
+      .bg(t.surface).border_1().border_color(enabled ? (focused ? withAlpha(t.accent, .48) : (t.input || t.border)) : t.border)
       .when(!enabled, el => el.opacity(.6).cursor_not_allowed())
+      .when(Boolean(slashMenu), el => el.key_context('PmSlashOpen')
+        .on_action('pm-slash-up', (e, cx) => { if (isImeComposingEvent(e)) return; cx.stop_propagation?.(); this.consumeSlashKey(cx); this.moveSlash(-1, cx); })
+        .on_action('pm-slash-down', (e, cx) => { if (isImeComposingEvent(e)) return; cx.stop_propagation?.(); this.consumeSlashKey(cx); this.moveSlash(1, cx); })
+        .on_action('pm-slash-accept', (e, cx) => { if (isImeComposingEvent(e)) return; cx.stop_propagation?.(); this.consumeSlashKey(cx); this.acceptSlash(cx, { fromEnter: true }); })
+        .on_action('pm-slash-escape', (e, cx) => { if (isImeComposingEvent(e)) return; cx.stop_propagation?.(); this.consumeSlashKey(cx); this.escapeSlash(cx); }))
       .when(Boolean(menu), el => el.key_context('PmMentionOpen')
         .on_action('pm-mention-up', (_e, cx) => { cx.stop_propagation?.(); this.consumeMentionKey(cx); this.moveMention(which, -1, cx); })
         .on_action('pm-mention-down', (_e, cx) => { cx.stop_propagation?.(); this.consumeMentionKey(cx); this.moveMention(which, 1, cx); })
@@ -7967,13 +9651,29 @@ export default class PmProject extends View {
         .on_action('pm-mention-escape', (_e, cx) => { cx.stop_propagation?.(); this.consumeMentionKey(cx); this.escapeMention(which, cx); }))
       .on_key_down((e, cx) => {
         if (!enabled) return;
+        if (which === 'main' && (this.inlineRemark || this._inlineRemarkConsumedKey)) return;
+        if (isImeComposingEvent(e)) return;
+        if (which === 'main' && this.slashOpenFor('main') && !this.slashConsumedKey) {
+          if (e.keystroke === 'up') { cx.stop_propagation?.(); this.consumeSlashKey(cx); this.moveSlash(-1, cx); return; }
+          if (e.keystroke === 'down') { cx.stop_propagation?.(); this.consumeSlashKey(cx); this.moveSlash(1, cx); return; }
+          if (e.keystroke === 'tab' || e.keystroke === 'enter') { cx.stop_propagation?.(); this.consumeSlashKey(cx); this.acceptSlash(cx, { fromEnter: e.keystroke === 'enter' }); return; }
+          if (e.keystroke === 'escape') { cx.stop_propagation?.(); this.consumeSlashKey(cx); this.escapeSlash(cx); return; }
+        }
         if (this.mentionOpenFor(which) && !this.mentionConsumedKey) {
           if (e.keystroke === 'up') { cx.stop_propagation?.(); this.consumeMentionKey(cx); this.moveMention(which, -1, cx); return; }
           if (e.keystroke === 'down') { cx.stop_propagation?.(); this.consumeMentionKey(cx); this.moveMention(which, 1, cx); return; }
           if (e.keystroke === 'tab' || e.keystroke === 'enter') { cx.stop_propagation?.(); this.consumeMentionKey(cx); this.acceptMention(which, cx); return; }
           if (e.keystroke === 'escape') { cx.stop_propagation?.(); this.consumeMentionKey(cx); this.escapeMention(which, cx); return; }
         }
-        if (e.keystroke === 'enter' && !this.mentionConsumedKey) { cx.stop_propagation?.(); onSend(cx); }
+        const action = composerEnterAction(e, {
+          enabled,
+          text: state?.value?.() ?? draft,
+          filesCount: files.length,
+          quotesCount: quotes.length,
+          inlineRemarkOpen: which === 'main' && Boolean(this.inlineRemark),
+          consumedKey: Boolean(this.mentionConsumedKey || this.slashConsumedKey || (which === 'main' && this._inlineRemarkConsumedKey)),
+        });
+        if (action === 'send') { cx.stop_propagation?.(); onSend(cx); }
       })
       // Files dragged from Finder (or anywhere) onto the box.
       .when(enabled, el => el.on_drop((e, cx) => this.attach(this.keyOf(which), e?.paths || [], cx)))
@@ -7982,6 +9682,13 @@ export default class PmProject extends View {
       .when(Boolean(cards), el => el.child(cards))
       .child(h_flex().w_full().items_end().gap(2)
       .child(field)
+      .when(which === 'main' && enabled && Boolean(this.pm()?.operation_claims), el =>
+        el.child(this.iconButton('pm-switch-agent', 'reattach', this.lang === 'zh' ? '切换 PM 引擎' : 'Switch PM engine',
+          clickCx => {
+            const key = this.keyOf('main');
+            this.operationPicker = this.operationPicker === key ? '' : key;
+            this.notifyPanes(clickCx, { shell: false, conv: true });
+          }, t, 16, { placement: 'above-right' })))
       .child(clip)
       .child(this.withTip(`${id}-send`, h_flex().id(`${id}-send`).size(44).flex_none().items_center().justify_center()
         .when(ready, el => el.cursor_pointer().on_click((_e, cx) => onSend(cx)))
@@ -7992,7 +9699,8 @@ export default class PmProject extends View {
     const box = !enabled ? this.withTip(`${id}-offline`, boxRaw, offlineTip, t, { panel: inPanel, placement: 'above-left' }) : boxRaw;
     const surface = raised ? this.lift(box, t, radius) : box;
     return Popup.new(`${id}-mention-popup`, surface).anchor('bottom_left')
-      .when(Boolean(menu), el => el.content(this.mentionPopup(id, which, menu, t)));
+      .when(Boolean(menu), el => el.content(this.mentionPopup(id, which, menu, t)))
+      .when(Boolean(slashMenu), el => el.content(this.slashPopup(id, slashMenu, t)));
   }
 
   // Three small dots that breathe: this thread is being worked on.
@@ -8059,7 +9767,8 @@ export default class PmProject extends View {
     const picked = item.chosen >= 0, asking = item.open && !picked && !item.answered;
     const rows = picked ? [this.optionRow(item, item.chosen, t, true)] : asking ? this.answerRows(item, t) : [];
     const qSource = item.text ? this.messageSource('question', item.key, item.text, item.at, today) : null;
-    const hovered = Boolean(qSource && this.hoveredMsg === item.key);
+    const qRemarkOpen = this.isInlineRemarkAnchor(item.key);
+    const hovered = Boolean(qSource && (this.hoveredMsg === item.key || qRemarkOpen));
     const qParsed = qSource ? this.cachedParagraphs(item.text) : null;
     const qBlocks = qParsed?.blocks || [];
     const qMulti = Boolean(qParsed?.multi);
@@ -8072,27 +9781,33 @@ export default class PmProject extends View {
       .on_click((_e, cx) => this.openThread(item.task, cx))
       .when(Boolean(numText), el => el.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.dim).child(numText)))
       .child(div().min_w(0).truncate().child(item.title)).child(this.icon('chevron', 12)), word(this.lang, 'openThread'), t, { placement: 'above-left' });
+    const qColor = asking ? t.foreground : t.muted;
     const qBody = qMulti
       ? v_flex().w_full().children(qBlocks.map((seg, bi) => {
           const mt = this.paraGapTop(bi > 0 ? qBlocks[bi - 1].kind : '', seg.kind);
           if (!seg.quotable) {
-            return div().w_full().when(mt > 0, el => el.mt(mt)).child(this.selectableText(`q-txt-${item.key}-b${bi}`, seg.markdown, qSource).w_full().text_color(asking ? t.foreground : t.muted));
+            return div().w_full().when(mt > 0, el => el.mt(mt)).child(this.renderMentionText(`q-txt-${item.key}-b${bi}`, seg.markdown, t, cx, qSource, { textColor: qColor, exactPlainId: true }).w_full().text_color(qColor));
           }
           const paraKey = `${item.key}#p${seg.index}`;
-          const paraActive = this.hoveredPara === paraKey;
+          const paraRemark = this.isInlineRemarkAnchor(paraKey);
+          const paraActive = this.hoveredPara === paraKey || paraRemark;
           const paraFlashed = this.flashPara === paraKey;
-          return h_flex().id(`para-${item.key}-${seg.index}`).w_full().when(mt > 0, el => el.mt(mt)).items_start().gap(4)
+          const paraAnchor = paraRemark ? this.inlineRemarkAnchor(paraKey, t, cx) : null;
+          return h_flex().id(`para-${item.key}-${seg.index}`).relative().w_full().when(mt > 0, el => el.mt(mt)).items_start().gap(4)
             .pl(6).pr(2).py(2).rounded(6)
             .when(paraFlashed, el => el.bg(withAlpha(t.accent, qDark ? .14 : .10)))
-            .when(!paraFlashed && paraActive, el => el.bg(withAlpha(t.foreground, qDark ? .04 : .035)))
+            .when(!paraFlashed && paraRemark, el => el.bg(withAlpha(t.accent, qDark ? .11 : .08)))
+            .when(!paraFlashed && !paraRemark && paraActive, el => el.bg(withAlpha(t.foreground, qDark ? .04 : .035)))
             .on_hover((over, cx) => this.setHoveredPara(paraKey, over, cx))
-            .child(this.selectableText(`q-txt-${item.key}-p${seg.index}`, seg.markdown, qSource).flex_1().min_w(0).text_color(asking ? t.foreground : t.muted))
+            .child(this.renderMentionText(`q-txt-${item.key}-p${seg.index}`, seg.markdown, t, cx, qSource, { textColor: qColor, exactPlainId: true }).flex_1().min_w(0).text_color(qColor))
             .child(h_flex().id(`para-quote-slot-${item.key}-${seg.index}`).w(22).h(22).flex_none().justify_end()
-              .when(paraActive, el => el.child(this.paragraphQuoteButton(qSource, seg, t))));
+              .when(paraActive, el => el.child(this.paragraphQuoteButton(qSource, seg, t))))
+            .when(Boolean(paraAnchor), el => el.child(paraAnchor));
         }))
-      : this.selectableText(`q-txt-${item.key}`, item.text, qSource).w_full().text_color(asking ? t.foreground : t.muted);
+      : this.renderMentionText(`q-txt-${item.key}`, item.text, t, cx, qSource, { textColor: qColor, exactPlainId: true }).w_full().text_color(qColor);
     const qImages = this.renderInlineImagePreviews(`q-${item.key}`, item.text, t, cx, { maxWidth: 480, maxHeight: 240 });
-    const card = v_flex().id(`question-msg-${item.key}`).w_full().p(6).gap(2).rounded(14).border_1()
+    const qAnchor = qRemarkOpen ? this.inlineRemarkAnchor(item.key, t, cx) : null;
+    const card = v_flex().id(`question-msg-${item.key}`).relative().w_full().p(6).gap(2).rounded(14).border_1()
       .when(Boolean(qSource), el => el.on_hover((h, cx) => this.setHoveredMsg(item.key, h, cx)))
       .child(v_flex().px(10).pt(6).pb(rows.length ? 6 : 4).gap(3)
         .child(h_flex().w_full().min_h(24).items_center().justify_between().gap(6)
@@ -8100,7 +9815,8 @@ export default class PmProject extends View {
           .when(hovered, el => el.child(this.quoteButton(qSource, t, { whole: qMulti }))))
         .child(qBody)
         .when(Boolean(qImages), el => el.child(qImages)))
-      .children(rows);
+      .children(rows)
+      .when(Boolean(qAnchor), el => el.child(qAnchor));
     // A question that waits is a lifted surface with the message box's border; one that is settled
     // is an outline on the canvas, so the two differ in a light theme too.
     // The one the bell just went to has the bell's color around it for a moment; search jumps use accent.
@@ -8156,7 +9872,8 @@ export default class PmProject extends View {
   turnPart(item, t, cx, today = '') {
     if (item.kind === 'pm') {
       const pmSource = this.messageSource('pm', item.key, item.text, item.at, today);
-      const hovered = this.hoveredMsg === item.key;
+      const pmRemarkOpen = this.isInlineRemarkAnchor(item.key);
+      const hovered = this.hoveredMsg === item.key || pmRemarkOpen;
       const flashed = this.flash === item.key;
       const dark = isDarkTheme(t);
       const open = !item.long || (this.unfolded.has(item.key) ? this.unfolded.get(item.key) : item.key === this.newest);
@@ -8165,7 +9882,7 @@ export default class PmProject extends View {
       if (!open) {
         // Selectable folded opening beside a separate expand icon control so drag-selecting does not toggle unfold.
         bodyNode = h_flex().w_full().pt(3).gap(6).items_end()
-          .child(this.selectableText(`lead-${item.key}`, item.lead, pmSource).flex_1().min_w(0).text_size(14).text_color(t.foreground))
+          .child(this.renderMentionText(`lead-${item.key}`, item.lead, t, cx, pmSource, { fontSize: 14, textColor: t.foreground, exactPlainId: true }).flex_1().min_w(0).text_size(14).text_color(t.foreground))
           .child(this.withTip(`unfold-${item.key}`, keepPress(h_flex().id(`unfold-${item.key}`)).px(4).flex_none().cursor_pointer()
             .text_color(t.dim).hover(s => s.text_color(t.foreground))
             .accessibility_label(word(this.lang, 'unfold'))
@@ -8179,40 +9896,47 @@ export default class PmProject extends View {
         const parsed = this.cachedParagraphs(rawText);
         const paraBlocks = parsed?.blocks || [];
         multiPara = Boolean(parsed?.multi);
+        const win = this.partWindow('paragraphs-' + item.key, paraBlocks.length, PARAGRAPHS_PER_PAGE);
         let wholeNode;
         if (!multiPara) {
           const md = this.formattedPmMarkdown(rawText, tasks);
           wholeNode = div().w_full().pt(3).cursor_text().text_size(14).text_color(t.foreground)
-            .child(this.bindSelectableText(
-              TextView.markdown(`md-${item.key}`, md).on_link_click((url, cx) => this.followLink(url, cx)),
-              pmSource,
-            ));
+            .child(this.renderMarkdownWithAgents(`md-${item.key}`, md, t, cx, pmSource));
         } else {
-          wholeNode = v_flex().w_full().pt(3).children(paraBlocks.map((seg, bi) => {
+          wholeNode = v_flex().w_full().pt(3).children(paraBlocks.slice(win.start, win.end).map((seg, n) => {
+            const bi = win.start + n;
             const mt = this.paraGapTop(bi > 0 ? paraBlocks[bi - 1].kind : '', seg.kind);
-            const displayMd = this.formattedPmMarkdown(seg.markdown, tasks);
+            const displayMd = this.formattedPmMarkdown(seg.displayMarkdown || seg.markdown, tasks);
             if (!seg.quotable) {
               return div().w_full().when(mt > 0, el => el.mt(mt))
                 .child(TextView.markdown(`md-${item.key}-b${bi}`, displayMd));
             }
             const paraKey = `${item.key}#p${seg.index}`;
-            const paraActive = this.hoveredPara === paraKey;
+            const paraRemark = this.isInlineRemarkAnchor(paraKey);
+            const paraActive = this.hoveredPara === paraKey || paraRemark;
             const paraFlashed = this.flashPara === paraKey;
-            return h_flex().id(`para-${item.key}-${seg.index}`).w_full().when(mt > 0, el => el.mt(mt)).items_start().gap(4)
+            const paraAnchor = paraRemark ? this.inlineRemarkAnchor(paraKey, t, cx) : null;
+            return h_flex().id(`para-${item.key}-${seg.index}`).relative().w_full().when(mt > 0, el => el.mt(mt)).items_start().gap(4)
               .pl(6).pr(2).py(2).rounded(6)
               .when(paraFlashed, el => el.bg(withAlpha(t.accent, dark ? .14 : .10)))
-              .when(!paraFlashed && paraActive, el => el.bg(withAlpha(t.foreground, dark ? .04 : .035)))
+              .when(!paraFlashed && paraRemark, el => el.bg(withAlpha(t.accent, dark ? .11 : .08)))
+              .when(!paraFlashed && !paraRemark && paraActive, el => el.bg(withAlpha(t.foreground, dark ? .04 : .035)))
               .on_hover((over, cx) => this.setHoveredPara(paraKey, over, cx))
               .child(div().flex_1().min_w(0).cursor_text().text_size(14).text_color(t.foreground)
-                .child(this.bindSelectableText(
-                  TextView.markdown(`md-${item.key}-p${seg.index}`, displayMd).on_link_click((url, cx) => this.followLink(url, cx)),
-                  pmSource,
-                )))
+                .child(seg.kind === 'code'
+                  ? this.bindSelectableText(
+                      TextView.markdown(`md-${item.key}-p${seg.index}`, displayMd).on_link_click((url, cx) => this.followLink(url, cx)),
+                      pmSource,
+                    )
+                  : this.renderMarkdownWithAgents(`md-${item.key}-p${seg.index}`, displayMd, t, cx, pmSource)))
               .child(h_flex().id(`para-quote-slot-${item.key}-${seg.index}`).w(22).h(22).flex_none().justify_end()
-                .when(paraActive, el => el.child(this.paragraphQuoteButton(pmSource, seg, t))));
+                .when(paraActive, el => el.child(this.paragraphQuoteButton(pmSource, seg, t))))
+              .when(Boolean(paraAnchor), el => el.child(paraAnchor));
           }));
         }
-        const pmImages = this.renderInlineImagePreviews(`pm-${item.key}`, rawText, t, cx, { maxWidth: 520, maxHeight: 280 });
+        if (multiPara && win.last) wholeNode = wholeNode.child(this.partNavigation(win, t));
+        const visibleText = multiPara && win.last ? paraBlocks.slice(win.start, win.end).map(seg => seg.markdown).join('\n\n') : rawText;
+        const pmImages = this.renderInlineImagePreviews(`pm-${item.key}`, visibleText, t, cx, { maxWidth: 520, maxHeight: 280 });
         const contentNode = pmImages ? v_flex().w_full().child(wholeNode).child(pmImages) : wholeNode;
         // A long reply shows its opening paragraph until it is opened. The newest one is open, and so
         // stays every reply that arrived while this project was on screen: history folds, the live
@@ -8226,14 +9950,16 @@ export default class PmProject extends View {
               .on_click((_e, cx) => { this.unfolded.set(item.key, false); cx.notify(); })
               .child(h_flex().h(21).flex_none().items_center().child(this.icon('collapse', 15))), word(this.lang, 'fold'), t, { placement: 'above-left' })));
       }
-      return h_flex().id(`pm-msg-${item.key}`).w_full().items_start().gap(6)
+      const pmAnchor = pmRemarkOpen ? this.inlineRemarkAnchor(item.key, t, cx) : null;
+      return h_flex().id(`pm-msg-${item.key}`).relative().w_full().items_start().gap(6)
         .when(flashed && !this.flashPara, el => el.px(10).py(6).rounded(10)
           .bg(withAlpha(t.accent, dark ? .14 : .10))
           .border_1().border_color(withAlpha(t.accent, .55)))
         .on_hover((h, cx) => this.setHoveredMsg(item.key, h, cx))
         .child(div().flex_1().min_w(0).child(bodyNode))
         .child(h_flex().id(`pm-quote-slot-${item.key}`).w(24).h(26).flex_none().pt(2).justify_end()
-          .when(hovered, el => el.child(this.quoteButton(pmSource, t, { whole: open && multiPara }))));
+          .when(hovered, el => el.child(this.quoteButton(pmSource, t, { whole: open && multiPara }))))
+        .when(Boolean(pmAnchor), el => el.child(pmAnchor));
     }
     if (item.kind === 'decision') {
       const flashed = this.flash === item.key;
@@ -8246,7 +9972,11 @@ export default class PmProject extends View {
         .child(this.selectableText(`dec-txt-${item.key}`, item.text).flex_1().min_w(0));
       return item.quote ? this.withTip(`decision-${item.key}`, decEl, `“${item.quote}”`, t, { placement: 'above-left' }) : decEl;
     }
-    if (item.kind === 'threads') return v_flex().w_full().children(item.rows.map(row => this.threadLine(row, t, this.atWork)));
+    if (item.kind === 'threads') {
+      const win = this.partWindow('thread-rows-' + item.key, item.rows.length, THREAD_ROWS_PER_PAGE, true);
+      return v_flex().w_full().children(item.rows.slice(win.start, win.end).map(row => this.threadLine(row, t, this.atWork)))
+        .when(win.last > 0, el => el.child(this.partNavigation(win, t)));
+    }
     if (item.kind === 'about') return this.aboutLine(item, t);
     if (item.kind === 'question') return this.question(item, t, cx, today);
     // typing: the coordinator is at work (quiet live activity + always-on interrupt + §3.9 mapping).
@@ -8321,14 +10051,32 @@ export default class PmProject extends View {
   }
 
   // Quiet icon at the top of the conversation column when earlier events stand before the current window.
+  showHistoryPage(end, cx, targetKey = '') {
+    const all = this._timelineCache?.blocks || [];
+    const stop = Math.max(1, Math.min(end, all.length));
+    this.historyPageKey = stop < all.length ? all[stop - 1]?.key : '';
+    this.away = stop < all.length;
+    this.settle = 0;
+    const first = historyBoundary(all, stop, -1);
+    const key = targetKey || all[first]?.key;
+    this.jumpTarget = key ? { key, left: SETTLE } : null;
+    this.notifyPanes(cx, { shell: false, conv: true });
+  }
+
+  earlierConversationPage(blocks, cx) {
+    if (this.historyPageStart > 0) {
+      this.showHistoryPage(this.historyPageStart, cx);
+    } else this.loadEarlierEvents(blocks, cx);
+  }
+
   earlierControl(blocks, t) {
-    const lang = this.lang, busy = this.earlierLoading, err = this.earlierError;
+    const lang = this.lang, busy = this.earlierLoading || this._timelineCache?.preparing, err = this.earlierError;
     const tip = busy ? word(lang, 'loadingEarlier') : err ? word(lang, 'earlierFailed', err) : word(lang, 'earlierMessages');
     return h_flex().w_full().pb(6).justify_center().items_center()
       .child(this.withTip('conversation-earlier', h_flex().id('conversation-earlier').size(28).rounded(9).items_center().justify_center()
         .text_color(err ? t.blocked : t.dim).accessibility_label(tip)
         .when(!busy, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(err ? t.blocked : t.foreground))
-          .on_click((_e, cx) => this.loadEarlierEvents(blocks, cx)))
+          .on_click((_e, cx) => this.earlierConversationPage(blocks, cx)))
         .child(busy ? svg(SPINNER).size(14).flex_none().text_color(t.muted).spin(900) : this.icon('earlier', 15)), tip, t, { placement: 'below-left' }));
   }
 
@@ -8370,7 +10118,8 @@ export default class PmProject extends View {
       const files = b.files || [];
       const { quotes: msgQuotes, text: bodyText } = splitQuotedMessage(b.text || '');
       const userSource = (bodyText || b.text) ? this.messageSource('user', b.key, bodyText || b.text, b.at, today) : null;
-      const hovered = Boolean(userSource && this.hoveredMsg === b.key);
+      const userRemarkOpen = this.isInlineRemarkAnchor(b.key);
+      const hovered = Boolean(userSource && (this.hoveredMsg === b.key || userRemarkOpen));
       const flashed = this.flash === b.key;
       const dark = isDarkTheme(t);
       const knownBlocks = this.lastBlocks || [];
@@ -8385,16 +10134,20 @@ export default class PmProject extends View {
                 .child(this.renderMentionText(`bubble-${b.key}-b${bi}`, seg.markdown, t, cx, userSource));
             }
             const paraKey = `${b.key}#p${seg.index}`;
-            const paraActive = this.hoveredPara === paraKey;
+            const paraRemark = this.isInlineRemarkAnchor(paraKey);
+            const paraActive = this.hoveredPara === paraKey || paraRemark;
             const paraFlashed = this.flashPara === paraKey;
-            return h_flex().id(`para-${b.key}-${seg.index}`).max_w_full().when(mt > 0, el => el.mt(mt)).items_start().justify_between().gap(4)
+            const paraAnchor = paraRemark ? this.inlineRemarkAnchor(paraKey, t, cx) : null;
+            return h_flex().id(`para-${b.key}-${seg.index}`).relative().max_w_full().when(mt > 0, el => el.mt(mt)).items_start().justify_between().gap(4)
               .pl(5).pr(2).py(2).rounded(6)
               .when(paraFlashed, el => el.bg(withAlpha(t.accent, dark ? .16 : .11)))
-              .when(!paraFlashed && paraActive, el => el.bg(withAlpha(t.foreground, dark ? .05 : .04)))
+              .when(!paraFlashed && paraRemark, el => el.bg(withAlpha(t.accent, dark ? .12 : .09)))
+              .when(!paraFlashed && !paraRemark && paraActive, el => el.bg(withAlpha(t.foreground, dark ? .05 : .04)))
               .on_hover((over, cx) => this.setHoveredPara(paraKey, over, cx))
               .child(this.renderMentionText(`bubble-${b.key}-p${seg.index}`, seg.markdown, t, cx, userSource))
               .child(h_flex().id(`para-quote-slot-${b.key}-${seg.index}`).w(22).h(22).flex_none().justify_end()
-                .when(paraActive, el => el.child(this.paragraphQuoteButton(userSource, seg, t))));
+                .when(paraActive, el => el.child(this.paragraphQuoteButton(userSource, seg, t))))
+              .when(Boolean(paraAnchor), el => el.child(paraAnchor));
           }))
         : this.renderMentionText(`bubble-${b.key}`, bodyText, t, cx, userSource);
       const splitLay = this._lastLayout || this.currentSplitLayout();
@@ -8404,9 +10157,11 @@ export default class PmProject extends View {
           ? Math.min(COLUMN, Math.max(260, this.viewWidth - openInlineW - 64))
           : COLUMN) * 0.72) - 52))
         : 0;
+      const hasQuoteReplies = msgQuotes.some(q => Boolean(q.reply));
+      const bubbleSurf = tonalSurfaces(t);
       const el = v_flex().max_w('72%').px(14).py(10).gap(8).rounded_tl(18).rounded_tr(18).rounded_bl(18).rounded_br(6)
         .bg(flashed && !this.flashPara ? withAlpha(t.accent, dark ? .20 : .13) : t.raised).text_color(t.foreground)
-        .when(msgQuotes.length > 0, el => el.child(v_flex().id(`bubble-quotes-${b.key}`).w_full().gap(5)
+        .when(msgQuotes.length > 0, el => el.child(v_flex().id(`bubble-quotes-${b.key}`).w_full().gap(hasQuoteReplies ? 8 : 5)
           .children(msgQuotes.map((q, qi) => {
             const from = word(this.lang, 'quoteFrom', q.author || word(this.lang, 'quoteAuthorPm'), q.time);
             const scopeTip = quoteScopeTip(this.lang, q);
@@ -8414,7 +10169,7 @@ export default class PmProject extends View {
             const canJump = Boolean(q.targetKey && (this._blockKeySet ? this._blockKeySet.has(q.targetKey) : blockIndexForKey(knownBlocks, q.targetKey) >= 0));
             const tip = `${canJump ? word(this.lang, 'quoteJump') : word(this.lang, 'quoteJumpMissing')}\n${from} · ${scopeTip}: ${q.text}`;
             const preview = quoteCardPreview(q.text, { maxLines: 3, maxWidthPx: quotePreviewW, fontSize: 12.5 });
-            return this.withTip(`bubble-quote-${b.key}-${qi}`, v_flex().id(`bubble-quote-${b.key}-${qi}`).w_full().px(9).py(6).gap(2).rounded(9)
+            const quoteCard = this.withTip(`bubble-quote-${b.key}-${qi}`, v_flex().id(`bubble-quote-${b.key}-${qi}`).w_full().px(9).py(6).gap(2).rounded(9)
               .bg(t.surface).border_1().border_color(t.border)
               .accessibility_label(tip)
               .when(canJump, qel => qel.cursor_pointer().hover(s => s.bg(t.hover))
@@ -8426,7 +10181,13 @@ export default class PmProject extends View {
               .child(v_flex().w_full().children(preview.lines.map(line =>
                 div().w_full().truncate().text_size(12.5).line_height('18px').text_color(t.muted).child(line)))),
             tip, t, { placement: 'above-right' });
+            if (!q.reply) return quoteCard;
+            return v_flex().id(`bubble-quote-entry-${b.key}-${qi}`).w_full().gap(4)
+              .child(quoteCard)
+              .child(div().id(`bubble-quote-reply-${b.key}-${qi}`).w_full().pl(2)
+                .child(this.renderMentionText(`bubble-${b.key}-qr${qi}`, q.reply, t, cx, userSource)));
           }))))
+        .when(Boolean(userBody) && hasQuoteReplies, el => el.child(div().w_full().h(1).bg(bubbleSurf.hairline)))
         .when(Boolean(userBody), el => el.child(userBody))
         .when(files.length > 0, el => el.child(h_flex().flex_wrap().gap(6)
           .children(files.map((path, i) => this.fileCard(`sent-${b.key}-${i}`, path, t).bg(t.surface)))));
@@ -8446,7 +10207,8 @@ export default class PmProject extends View {
         ? queuedReason
         : (queuedReason ? `${word(this.lang, 'queued')} · ${queuedReason}` : word(this.lang, 'queued'));
       const queuedTip = queuedReason ? `${queuedReason} · ${word(this.lang, 'queuedTip')}` : word(this.lang, 'queuedTip');
-      const row = h_flex().id(`user-msg-${b.key}`).w_full().justify_end().gap(6).items_center()
+      const userAnchor = userRemarkOpen ? this.inlineRemarkAnchor(b.key, t, cx) : null;
+      const row = h_flex().id(`user-msg-${b.key}`).relative().w_full().justify_end().gap(6).items_center()
         .on_hover((h, cx) => this.setHoveredMsg(b.key, h, cx))
         .when(Boolean(b.failed), row => row.child(this.withTip(`retry-${b.key}`, h_flex().id(`retry-${b.key}`).size(24).rounded(12).items_center()
           .justify_center().text_color(t.blocked).cursor_pointer().hover(s => s.bg(t.hover))
@@ -8458,7 +10220,8 @@ export default class PmProject extends View {
           ? this.withTip(`bubble-${b.key}`, bubbleEl, word(this.lang, b.checking ? 'checkingSent' : 'sending'), t, { placement: 'above-right' })
           : b.queued
             ? this.withTip(`bubble-${b.key}`, bubbleEl.opacity(.82), queuedTip, t, { placement: 'above-right' })
-            : bubbleEl);
+            : bubbleEl)
+        .when(Boolean(userAnchor), row => row.child(userAnchor));
       if (b.queued) {
         return v_flex().w_full().items_end().gap(4).child(row)
           .child(this.withTip(`queued-${b.key}`, h_flex().id(`queued-${b.key}`).gap(5).items_center().text_size(11.5).text_color(t.muted)
@@ -8552,6 +10315,24 @@ export default class PmProject extends View {
       this.keyFocus?.focus();
     } else if (act.kind === 'toggle-folders') {
       this.toggleFoldersPopover(cx);
+    } else if (act.kind === 'toggle-advisor') {
+      this.toggleAdvisorPopover(cx);
+    } else if (act.kind === 'quick-promote') {
+      this.openQuickPromote(cx);
+    } else if (act.kind === 'quick-toggle-files') {
+      this.toggleQuickFiles(cx);
+    } else if (act.kind === 'quick-terminal') {
+      this.toggleQuickTerminal(cx);
+    } else if (act.kind === 'quick-stop') {
+      this.stopQuickSession(cx);
+    } else if (act.kind === 'quick-archive') {
+      this.archiveQuickSession(true, cx);
+    } else if (act.kind === 'quick-restore') {
+      this.archiveQuickSession(false, cx);
+    } else if (act.kind === 'quick-delete-ask') {
+      this.askDeleteQuickSession(cx);
+    } else if (act.kind === 'quick-rename-start') {
+      this.openQuickRename(cx);
     }
   }
 
@@ -8571,6 +10352,8 @@ export default class PmProject extends View {
     const bgShellsCount = Number(this.activePmTurn2()?.bg_shells?.count ?? this.activePmTurn()?.bg_shells ?? 0) || 0;
     const pmTerminalTip = bgShellsCount > 0 ? word(lang, 'openPmBgShells', bgShellsCount) : word(lang, 'openPm');
     const foldersView = headerFoldersView(pm, { machine: this.machine, homeDir: home(), lang });
+    const advisorState = this.currentAdvisorState(pm);
+    const advisorView = advisorHeaderView(advisorState, lang);
     return {
       session: this.winSession,
       pmName: this.pmName,
@@ -8582,6 +10365,8 @@ export default class PmProject extends View {
       pathText: this.machine ? `${this.machine} · ${pm?.repo || ''}` : shortPath(pm?.repo, home()),
       foldersView,
       foldersOpen: Boolean(this.foldersOpen),
+      advisorView,
+      advisorOpen: Boolean(this.advisorOpen),
       pmCtx,
       pmCtxLevel: pmContextLevel(pmCtx, compactTokens),
       pmCtxText: contextLabel(lang, pmCtx),
@@ -8720,6 +10505,27 @@ export default class PmProject extends View {
         .child(this.icon('expand', 9.5).text_color(data.foldersOpen ? t.muted : t.dim)));
     const foldersTrigger = div().flex_1().min_w(0).flex().items_center()
       .child(keepPress(tipWrap('pm-header-folders', foldersPillEl, fv.tooltip || '', { placement: 'below-left', flexNone: false }), this.keyFocus));
+    const av = data.advisorView || { active: false, profile: '', maxCalls: DEFAULT_ADVISOR_MAX_CALLS, source: 'none', tooltip: word(lang, 'advisorHeaderTipOff') };
+    const advisorBtnEl = av.active
+      ? h_flex().id('pm-header-advisor').h(28).px(7).gap(5).rounded(8).flex_none().items_center()
+        .when(Boolean(actions.onToggleAdvisor), el => el.cursor_pointer()
+          .when(Boolean(data.advisorOpen), s => s.bg(surf.softChip))
+          .hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); actions.onToggleAdvisor(cx); }))
+        .accessibility_label(av.tooltip)
+        .child(this.icon('advisor', 12.5).text_color(t.accent))
+        .child(div().max_w(108).truncate().font_family('monospace').text_size(11.5)
+          .text_color(data.advisorOpen ? t.foreground : t.muted).child(av.profile))
+        .when(av.source === 'project', el => el.child(div().id('pm-header-advisor-dot').size(4.5).flex_none().rounded_full().bg(t.accent)))
+      : h_flex().id('pm-header-advisor').size(32).flex_none().rounded(9).items_center().justify_center()
+        .text_color(data.advisorOpen ? t.foreground : t.dim)
+        .when(Boolean(data.advisorOpen), el => el.bg(surf.softChip))
+        .when(Boolean(actions.onToggleAdvisor), el => el.cursor_pointer()
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); actions.onToggleAdvisor(cx); }))
+        .accessibility_label(av.tooltip)
+        .child(this.icon('advisor', 14.5));
+    const advisorBtn = tipWrap('pm-header-advisor', advisorBtnEl, av.tooltip, { placement: 'below-right' });
     return bar
       .child(div().flex_none().text_size(15).font_semibold().child(data.title))
       .when(Boolean(renameBtn), el => el.child(renameBtn))
@@ -8728,6 +10534,7 @@ export default class PmProject extends View {
       .when(Boolean(data.errorTip), el => el.child(tipWrap('read-error', div().id('read-error').text_color(t.blocked)
         .child('!'), data.errorTip, { wrap: true, flexNone: true })))
       .child(keepPress(h_flex().id('pm-header-controls').gap(4).items_center(), this.keyFocus)
+        .child(advisorBtn)
         .child(boardBtn)
         .child(searchBtn)
         .child(bell)
@@ -8750,6 +10557,26 @@ export default class PmProject extends View {
         cx.stop_propagation?.();
       }
     };
+    if (s?.mode === 'quick' && isQuickRef(activeRef)) {
+      this.lang = s.lang || this.lang || 'en';
+      return renderQuickHeaderBar(s, {
+        onOpenPromote: () => this.emitHeaderAction('quick-promote', s.session),
+        onToggleFiles: () => this.emitHeaderAction('quick-toggle-files', s.session),
+        onToggleTerminal: () => this.emitHeaderAction('quick-terminal', s.session),
+        onStop: () => this.emitHeaderAction('quick-stop', s.session),
+        onArchive: () => this.emitHeaderAction('quick-archive', s.session),
+        onRestore: () => this.emitHeaderAction('quick-restore', s.session),
+        onAskDelete: () => this.emitHeaderAction('quick-delete-ask', s.session),
+        onStartRename: () => this.emitHeaderAction('quick-rename-start', s.session),
+      }, t, {
+        div, svg, h_flex,
+        icon: (name, size) => this.icon(name, size),
+        windowControls: this.renderWindowControls(t, this.lang, { divider: true }),
+        SPINNER,
+      }, { standalone: false })
+        .track_focus(this.keyFocus)
+        .on_key_down(onKeyDown);
+    }
     if (!s || !s.hasPm || (activeRef?.pm && s.pmName && s.pmName !== activeRef.pm)) {
       const winControls = this.renderWindowControls(t, this.lang || 'en', { divider: false });
       return h_flex().id('pm-project-header-bar').size_full().bg(t.canvas)
@@ -8760,6 +10587,7 @@ export default class PmProject extends View {
     return this.renderHeaderBar(s, {
       onRename: s.isRemote ? null : () => openOverlay({ mod: 'pm-dash', props: { dialog: 'rename', pm: s.pmName }, kind: 'dialog', width: 420, height: 224 }),
       onToggleFolders: () => this.emitHeaderAction('toggle-folders', s.session),
+      onToggleAdvisor: () => this.emitHeaderAction('toggle-advisor', s.session),
       onToggleSearch: () => this.emitHeaderAction('toggle-search', s.session),
       onBell: s.hasRing ? () => this.emitHeaderAction('bell', s.session) : null,
       onOpenPm: () => this.emitHeaderAction('focus-pm', s.session),
@@ -8778,6 +10606,7 @@ export default class PmProject extends View {
     return this.renderHeaderBar(data, {
       onRename: this.machine ? null : () => openOverlay({ mod: 'pm-dash', props: { dialog: 'rename', pm: this.pmName }, kind: 'dialog', width: 420, height: 224 }),
       onToggleFolders: cx => this.toggleFoldersPopover(cx),
+      onToggleAdvisor: cx => this.toggleAdvisorPopover(cx),
       onToggleSearch: cx => this.toggleProjectSearch(cx),
       onBell: ring ? cx => {
         const row = ring(cx);
@@ -8812,6 +10641,8 @@ export default class PmProject extends View {
       this.closeFoldersPopover(cx);
       return;
     }
+    if (this.advisorOpen) this.advisorOpen = false;
+    this.closeInlineRemark(null);
     this.foldersOpen = true;
     this.foldersError = '';
     this.foldersEditingAlias = null;
@@ -9333,6 +11164,400 @@ export default class PmProject extends View {
             .child(addLabel))));
   }
 
+  // ---- Advisor configuration popover (project override & global default, local + remote) ----
+
+  resetAdvisorPopoverState() {
+    this.advisorOpen = false;
+    this.advisorScope = 'project';
+    this.advisorDraftProfile = ADVISOR_PROFILE_INHERIT;
+    this.advisorDraftMaxCalls = DEFAULT_ADVISOR_MAX_CALLS;
+    this.advisorLoading = false;
+    this.advisorSaving = false;
+    this.advisorError = '';
+    this.advisorUnsupported = '';
+    this.advisorLive = null;
+    this.advisorLiveSlug = '';
+  }
+
+  currentAdvisorState(pm = this.pm()) {
+    const slug = projectSlug(pm);
+    if (slug && this.advisorLiveSlug === slug && this.advisorLive) {
+      return this.advisorLive;
+    }
+    return parseStateAdvisor(this.state, pm);
+  }
+
+  openAdvisorPopover(cx, { scope = '' } = {}) {
+    if (this.foldersOpen) this.closeFoldersPopover(null);
+    this.closeInlineRemark(null);
+    const pm = this.pm();
+    const adv = this.currentAdvisorState(pm);
+    const targetScope = (scope === 'global' || scope === 'project')
+      ? scope
+      : (projectSlug(pm) ? 'project' : 'global');
+    const draft = advisorDraftForScope(adv, targetScope);
+    this.advisorOpen = true;
+    this.advisorScope = draft.scope;
+    this.advisorDraftProfile = draft.profile;
+    this.advisorDraftMaxCalls = draft.maxCalls;
+    this.advisorError = '';
+    this.advisorUnsupported = '';
+    this.keyFocus?.focus?.();
+    this.refreshLiveAdvisorConfig(cx);
+    this.notifyPanes(cx, { shell: true, conv: true });
+  }
+
+  toggleAdvisorPopover(cx) {
+    if (this.advisorOpen) {
+      this.closeAdvisorPopover(cx);
+      return;
+    }
+    this.openAdvisorPopover(cx);
+  }
+
+  closeAdvisorPopover(cx) {
+    if (!this.advisorOpen) return;
+    this.advisorOpen = false;
+    this.advisorError = '';
+    this.keyFocus?.focus?.();
+    this.notifyPanes(cx, { shell: true, conv: true });
+  }
+
+  setAdvisorScope(scope, cx) {
+    const next = scope === 'global' ? 'global' : 'project';
+    if (this.advisorScope === next) return;
+    const draft = advisorDraftForScope(this.currentAdvisorState(), next);
+    this.advisorScope = draft.scope;
+    this.advisorDraftProfile = draft.profile;
+    this.advisorDraftMaxCalls = draft.maxCalls;
+    this.advisorError = '';
+    this.notifyPanes(cx, { shell: true, conv: true });
+  }
+
+  refreshLiveAdvisorConfig(cx) {
+    const pm = this.pm(), slug = projectSlug(pm), machine = this.machine;
+    if (!pm) return;
+    this.advisorLoading = true;
+    cx?.notify?.();
+    cx?.spawn?.(async spawnCx => {
+      try {
+        const r = await this.runProject(adviseConfigShowArgv(slug), { timeout: 15000 });
+        if (r.code !== 0) {
+          if (machine && isOldPmCommand(r)) {
+            if (projectSlug(this.pm()) === slug && machine === this.machine) {
+              this.advisorUnsupported = word(this.lang, 'advisorOldRemote', machine);
+            }
+            return;
+          }
+          return;
+        }
+        const parsed = parseAdviseConfigPayload(r.stdout);
+        if (parsed && projectSlug(this.pm()) === slug && machine === this.machine) {
+          const prevDirty = isAdvisorDraftDirty(this.currentAdvisorState(), {
+            scope: this.advisorScope,
+            profile: this.advisorDraftProfile,
+            maxCalls: this.advisorDraftMaxCalls,
+          });
+          this.advisorLive = { ...parsed, hasExplicitState: true };
+          this.advisorLiveSlug = slug;
+          this.advisorUnsupported = '';
+          this.state = applyAdvisorConfigToState(this.state, pm.name, parsed, { scope: 'project' });
+          if (!prevDirty) {
+            const draft = advisorDraftForScope(this.advisorLive, this.advisorScope);
+            this.advisorDraftProfile = draft.profile;
+            this.advisorDraftMaxCalls = draft.maxCalls;
+          }
+        }
+      } catch (_) {
+        // Keep state snapshot from `pm.py state` if live probe fails transiently.
+      } finally {
+        this.advisorLoading = false;
+        this.notifyPanes(spawnCx, { shell: true, conv: true });
+      }
+    });
+  }
+
+  saveAdvisorConfig(cx, { clear = false } = {}) {
+    const pm = this.pm(), slug = projectSlug(pm), pmKey = this.pmName, machine = this.machine;
+    if (!pm || this.advisorSaving) return;
+    const scope = this.advisorScope === 'global' ? 'global' : 'project';
+    if (scope === 'project' && !slug) return;
+    const profile = clear
+      ? (scope === 'project' ? ADVISOR_PROFILE_INHERIT : ADVISOR_PROFILE_OFF)
+      : this.advisorDraftProfile;
+    const maxCalls = this.advisorDraftMaxCalls;
+    let argv;
+    try {
+      const previousMaxCalls = advisorDraftForScope(this.currentAdvisorState(), scope).maxCalls;
+      argv = buildAdviseConfigArgv({ scope, slug, profile, maxCalls, previousMaxCalls, clear });
+    } catch (e) {
+      this.advisorError = String(e?.message || e);
+      this.notifyPanes(cx, { shell: true, conv: true });
+      return;
+    }
+    this.advisorSaving = true;
+    this.advisorError = '';
+    this.notifyPanes(cx, { shell: true, conv: true });
+    cx?.spawn?.(async spawnCx => {
+      try {
+        const r = await this.runProjectWrite(argv, { timeout: 15000 });
+        if (r.code !== 0) {
+          if (machine && isOldPmCommand(r)) {
+            if (projectSlug(this.pm()) === slug && machine === this.machine) {
+              this.advisorUnsupported = word(this.lang, 'advisorOldRemote', machine);
+            }
+            return;
+          }
+          const rawErr = (r.stderr || r.stdout || `pm.py: ${r.code}`).trim().split('\n').pop();
+          throw new Error(rawErr || `pm.py: ${r.code}`);
+        }
+        const parsed = parseAdviseConfigPayload(r.stdout);
+        if (projectSlug(this.pm()) === slug && machine === this.machine) {
+          if (parsed) {
+            this.advisorLive = { ...parsed, hasExplicitState: true };
+            this.advisorLiveSlug = slug;
+            this.state = applyAdvisorConfigToState(this.state, pm.name, parsed, { scope });
+          } else {
+            this.advisorLive = null;
+            this.advisorLiveSlug = '';
+          }
+          this.advisorUnsupported = '';
+          this.advisorOpen = false;
+          this.keyFocus?.focus?.();
+          const toastText = formatAdvisorSavedFeedback(this.lang, {
+            scope,
+            profile,
+            maxCalls,
+            clear,
+            effective: parsed?.effective || null,
+          });
+          this.showCustomPmFeedback(pmKey, 'advisor', toastText, 'info', spawnCx);
+        }
+        this.refresh(spawnCx);
+      } catch (e) {
+        if (projectSlug(this.pm()) === slug && machine === this.machine) {
+          this.advisorError = word(this.lang, 'advisorSaveFailed', String(e?.message || e).trim());
+        }
+      } finally {
+        this.advisorSaving = false;
+        this.notifyPanes(spawnCx, { shell: true, conv: true });
+      }
+    });
+  }
+
+  renderAdvisorPopover(pm, t, cx) {
+    const lang = this.lang;
+    const surf = tonalSurfaces(t);
+    const dark = surf.dark;
+    const popoverBg = [t.popover, t.surface, t.raised].find(Boolean) || t.surface;
+    const stop = (_e, clickCx) => clickCx?.stop_propagation?.();
+    const adv = this.currentAdvisorState(pm);
+    const eff = adv.effective;
+    const glob = adv.global;
+    const scope = this.advisorScope === 'global' ? 'global' : 'project';
+    const isProject = scope === 'project';
+    const hasSlug = Boolean(projectSlug(pm));
+    const draft = { scope, profile: this.advisorDraftProfile, maxCalls: this.advisorDraftMaxCalls };
+    const dirty = isAdvisorDraftDirty(adv, draft);
+    const sourceText = advisorSourceLabel(lang, eff.source);
+    const effActive = Boolean(eff.profile);
+
+    // Build selectable profile list: inherit (project only) + off + state.profiles (+ any custom active profile).
+    const known = new Set();
+    const profileOptions = [];
+    if (isProject) {
+      profileOptions.push({
+        id: 'advisor-opt-inherit',
+        value: ADVISOR_PROFILE_INHERIT,
+        label: word(lang, 'advisorInheritGlobal', glob.profile),
+        meta: '',
+        special: true,
+      });
+    }
+    profileOptions.push({
+      id: 'advisor-opt-off',
+      value: ADVISOR_PROFILE_OFF,
+      label: word(lang, 'advisorOffOption'),
+      meta: '',
+      special: true,
+    });
+    for (const p of adv.profiles || []) {
+      known.add(p.name);
+      profileOptions.push({
+        id: `advisor-opt-${p.name}`,
+        value: p.name,
+        label: p.name,
+        meta: advisorProfileMeta(p),
+        special: false,
+      });
+    }
+    const extraNames = [this.advisorDraftProfile, eff.profile, glob.profile, adv.override?.profile]
+      .filter(n => n && n !== ADVISOR_PROFILE_INHERIT && n !== ADVISOR_PROFILE_OFF && !known.has(n));
+    for (const name of extraNames) {
+      known.add(name);
+      profileOptions.push({ id: `advisor-opt-${name}`, value: name, label: name, meta: '', special: false });
+    }
+
+    const inheritMaxCalls = isProject && this.advisorDraftProfile === ADVISOR_PROFILE_INHERIT;
+    const offInProject = isProject && this.advisorDraftProfile === ADVISOR_PROFILE_OFF;
+    const maxCallsDisabled = this.advisorSaving || inheritMaxCalls || offInProject;
+    const curMc = Number(this.advisorDraftMaxCalls) || DEFAULT_ADVISOR_MAX_CALLS;
+    const errMsg = this.advisorUnsupported || this.advisorError;
+    const popW = Math.min(392, Math.max(300, (this.viewWidth || 640) - 48));
+    const profileCount = profileOptions.filter(o => !o.special).length;
+    const listLayout = advisorProfileListLayout(this.viewHeight || this.high || 720, profileOptions.length);
+    const canSave = !this.advisorSaving && !this.advisorUnsupported && dirty && (!isProject || hasSlug);
+
+    const scopeBtn = (key, label, hasDot = false) => {
+      const active = scope === key;
+      const disabled = key === 'project' && !hasSlug;
+      return h_flex().id(`advisor-scope-${key}`).flex_1().h(24).px(8).gap(5).rounded(6).items_center().justify_center()
+        .text_size(12)
+        .when(active, el => el.bg(popoverBg).text_color(t.foreground).font_medium())
+        .when(!active && !disabled, el => el.cursor_pointer().text_color(t.muted).hover(s => s.text_color(t.foreground))
+          .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.setAdvisorScope(key, clickCx); }))
+        .when(disabled, el => el.opacity(.45).text_color(t.dim))
+        .child(label)
+        .when(hasDot, el => el.child(div().size(4.5).flex_none().rounded_full().bg(t.accent)));
+    };
+
+    const optionRows = profileOptions.map(opt => {
+      const selected = this.advisorDraftProfile === opt.value;
+      return h_flex().id(opt.id).w_full().min_h(listLayout.rowHeight).px(9).py(3).gap(8).rounded(7).items_center()
+        .cursor_pointer()
+        .when(selected, el => el.bg(surf.softChip).text_color(t.foreground))
+        .when(!selected, el => el.hover(s => s.bg(t.hover)))
+        .on_click((_e, clickCx) => {
+          clickCx.stop_propagation();
+          if (this.advisorSaving) return;
+          this.advisorDraftProfile = opt.value;
+          this.advisorError = '';
+          this.notifyPanes(clickCx, { shell: true, conv: true });
+        })
+        .child(div().flex_1().min_w(0).truncate()
+          .when(!opt.special, el => el.font_family('monospace'))
+          .text_size(12).when(selected, el => el.font_medium())
+          .text_color(selected ? t.foreground : (opt.value === ADVISOR_PROFILE_OFF ? t.muted : t.foreground))
+          .child(opt.label))
+        .when(Boolean(opt.meta), el => el.child(div().flex_none().font_family('monospace').text_size(10.5).text_color(t.dim).child(opt.meta)))
+        .when(selected, el => el.child(this.icon('check', 12).text_color(t.accent)));
+    });
+
+    const projectDisabledGlobal = Boolean(adv.override && adv.override.profile === '' && glob.profile);
+
+    return div().id('pm-advisor-overlay').absolute().inset(0)
+      .child(div().id('pm-advisor-backdrop').absolute().inset(0)
+        .on_mouse_down('left', (_e, clickCx) => { clickCx.stop_propagation(); this.closeAdvisorPopover(clickCx); }))
+      .child(v_flex().id('pm-advisor-popover').absolute().top(this.bodyOnly ? 6 : 52).right(24)
+        .w(popW).rounded(12).p(12).gap(10).bg(popoverBg).border_1().border_color(surf.hairline).shadow_lg()
+        .on_mouse_down('left', stop)
+        // Header
+        .child(h_flex().w_full().min_w(0).gap(6).items_center().justify_between()
+          .child(h_flex().gap(6).items_center().min_w(0)
+            .child(this.icon('advisor', 14).text_color(effActive ? t.accent : t.muted))
+            .child(div().text_size(13).font_semibold().text_color(t.foreground).child(word(lang, 'advisorTitle')))
+            .when(Boolean(this.machine), el => el.child(h_flex().h(18).px(6).rounded(5).flex_none().items_center()
+              .bg(surf.pillMuted).font_family('monospace').text_size(10.5).text_color(t.muted)
+              .child(word(lang, 'advisorOnMachine', this.machine))))
+            .when(this.advisorLoading, el => el.child(svg(SPINNER).size(11).flex_none().spin(900))))
+          .child(h_flex().gap(6).items_center().flex_none()
+            .child(h_flex().id('advisor-source-badge').h(20).px(7).rounded(6).items_center()
+              .bg(eff.source === 'project'
+                ? withAlpha(t.accent, dark ? .18 : .12)
+                : surf.pillMuted)
+              .text_size(11).font_medium()
+              .text_color(eff.source === 'project' ? t.accent : t.muted)
+              .child(sourceText))
+            .child(this.iconButton('advisor-close', 'close', word(lang, 'close'),
+              clickCx => this.closeAdvisorPopover(clickCx), t, 12))))
+        // Effective status strip
+        .child(v_flex().id('advisor-effective-summary').w_full().px(10).py(7).gap(2).rounded(8).bg(surf.well)
+          .child(h_flex().w_full().gap(8).items_center().justify_between()
+            .child(h_flex().gap(6).items_center().min_w(0)
+              .child(div().flex_none().text_size(11).text_color(t.dim).child(word(lang, 'advisorEffective')))
+              .child(div().min_w(0).truncate()
+                .when(effActive, el => el.font_family('monospace'))
+                .text_size(12.5).font_semibold()
+                .text_color(effActive ? t.foreground : t.muted)
+                .child(effActive ? eff.profile : word(lang, 'advisorOff'))))
+            .when(effActive, el => el.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.muted)
+              .child(word(lang, 'advisorMaxCallsHint', eff.max_calls)))))
+          .when(projectDisabledGlobal, el => el.child(div().text_size(11).text_color(t.dim)
+            .child(word(lang, 'advisorOffProjectHint', glob.profile)))))
+        // Scope toggle: This project vs Global default
+        .child(h_flex().id('advisor-scope-toggle').w_full().h(28).p(2).gap(2).rounded(8).bg(surf.well).items_center()
+          .child(scopeBtn('project', word(lang, 'advisorScopeProject'), Boolean(adv.override)))
+          .child(scopeBtn('global', word(lang, 'advisorScopeGlobal'), false)))
+        // Profile list
+        .child(v_flex().w_full().gap(4)
+          .child(div().id('advisor-profile-header').text_size(11.5).font_medium().text_color(t.muted)
+            .child(profileCount > 0 ? `${word(lang, 'advisorProfileLabel')} · ${profileCount}` : word(lang, 'advisorProfileLabel')))
+          .child(v_flex().id('advisor-profile-list').w_full().max_h(listLayout.maxHeight).gap(listLayout.rowGap).overflow_y_scrollbar().children(optionRows))
+          .when(listLayout.overflows, el => el.child(h_flex().id('advisor-profile-scroll-hint')
+            .w_full().pt(2).px(4).items_center().justify_center()
+            .text_size(10.5).text_color(t.dim)
+            .child(word(lang, 'advisorScrollMore', profileCount || profileOptions.length))))
+          .when(!(adv.profiles || []).length, el => el.child(div().px(4).text_size(11).text_color(t.dim)
+            .child(word(lang, 'advisorNoProfiles')))))
+        // Max calls stepper
+        .child(h_flex().id('advisor-max-calls-row').w_full().h(34).px(10).gap(8).rounded(8).bg(surf.well).items_center().justify_between()
+          .child(div().text_size(12).text_color(maxCallsDisabled ? t.dim : t.foreground).child(word(lang, 'advisorMaxCallsLabel')))
+          .when(inheritMaxCalls, el => el.child(div().font_family('monospace').text_size(11.5).text_color(t.dim)
+            .child(word(lang, 'advisorMaxCallsInherited', glob.max_calls))))
+          .when(!inheritMaxCalls, el => el.child(h_flex().gap(6).items_center()
+            .child(h_flex().id('advisor-max-dec').size(22).rounded(6).items_center().justify_center()
+              .bg(surf.softChip).text_color(maxCallsDisabled || curMc <= ADVISOR_MAX_CALLS_MIN ? t.dim : t.foreground)
+              .when(!maxCallsDisabled && curMc > ADVISOR_MAX_CALLS_MIN, s => s.cursor_pointer().hover(h => h.bg(t.hover))
+                .on_click((_e, clickCx) => {
+                  clickCx.stop_propagation();
+                  this.advisorDraftMaxCalls = Math.max(ADVISOR_MAX_CALLS_MIN, Math.min(ADVISOR_MAX_CALLS_MAX, curMc - 1));
+                  this.notifyPanes(clickCx, { shell: true, conv: true });
+                }))
+              .when(maxCallsDisabled || curMc <= ADVISOR_MAX_CALLS_MIN, s => s.opacity(.45))
+              .child(this.icon('minus', 11)))
+            .child(div().id('advisor-max-val').min_w(22).flex().justify_center().font_family('monospace').text_size(12.5).font_semibold()
+              .text_color(maxCallsDisabled ? t.dim : t.foreground).child(String(curMc)))
+            .child(h_flex().id('advisor-max-inc').size(22).rounded(6).items_center().justify_center()
+              .bg(surf.softChip).text_color(maxCallsDisabled || curMc >= ADVISOR_MAX_CALLS_MAX ? t.dim : t.foreground)
+              .when(!maxCallsDisabled && curMc < ADVISOR_MAX_CALLS_MAX, s => s.cursor_pointer().hover(h => h.bg(t.hover))
+                .on_click((_e, clickCx) => {
+                  clickCx.stop_propagation();
+                  this.advisorDraftMaxCalls = Math.min(ADVISOR_MAX_CALLS_MAX, curMc + 1);
+                  this.notifyPanes(clickCx, { shell: true, conv: true });
+                }))
+              .when(maxCallsDisabled || curMc >= ADVISOR_MAX_CALLS_MAX, s => s.opacity(.45))
+              .child(this.icon('plus', 11))))))
+        // Error banner
+        .when(Boolean(errMsg), el => el.child(h_flex().id('advisor-error').px(8).py(5).gap(6).rounded(7).items_center()
+          .bg(withAlpha(t.blocked, dark ? .14 : .09))
+          .child(div().flex_1().min_w(0).whitespace_normal().text_size(11.5).text_color(t.blocked).child(errMsg))
+          .child(this.iconButton('advisor-err-close', 'close', word(lang, 'dismissNotice'),
+            clickCx => { this.advisorError = ''; this.notifyPanes(clickCx, { shell: true, conv: true }); }, t, 11))))
+        // Footer actions
+        .child(h_flex().w_full().pt(2).gap(8).items_center().justify_between()
+          .child((isProject && Boolean(adv.override) && !this.advisorUnsupported)
+            ? h_flex().id('advisor-clear-btn').h(26).px(8).rounded(7).items_center()
+              .text_size(11.5).text_color(t.muted)
+              .when(!this.advisorSaving, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.saveAdvisorConfig(clickCx, { clear: true }); }))
+              .when(this.advisorSaving, el => el.opacity(.45))
+              .child(word(lang, 'advisorClearOverride'))
+            : div())
+          .child(h_flex().gap(6).items_center()
+            .child(h_flex().id('advisor-cancel-btn').h(26).px(10).rounded(7).items_center()
+              .cursor_pointer().bg(surf.softChip).hover(s => s.bg(t.hover))
+              .text_size(12).text_color(t.muted)
+              .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.closeAdvisorPopover(clickCx); })
+              .child(word(lang, 'advisorCancel')))
+            .child(h_flex().id('advisor-save-btn').h(26).px(12).gap(5).rounded(7).items_center()
+              .when(canSave, el => el.cursor_pointer().bg(t.solid).text_color(t.solid_foreground).hover(s => s.opacity(.9))
+                .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.saveAdvisorConfig(clickCx); }))
+              .when(!canSave, el => el.bg(surf.softChip).text_color(t.dim).opacity(.55))
+              .text_size(12).font_medium()
+              .when(this.advisorSaving, el => el.child(svg(SPINNER).size(11).flex_none().spin(900)))
+              .child(word(lang, this.advisorSaving ? 'advisorSaving' : 'advisorSave'))))));
+  }
+
   lostNotice(pm, t) {
     const lang = this.lang, lost = pm?.lost;
     const summary = lostSummary(lang, lost);
@@ -9799,7 +12024,12 @@ export default class PmProject extends View {
 
   overlayWindowSpec(entry, slot) {
     const isTerm = entry.mode === 'terminal' && Boolean(entry.address);
-    const appAddr = onMachine(entry.address, this.machine);
+    const targetMachine = entry.remoteMachine || this.machine;
+    const rawAddr = String(entry.address || '');
+    const appAddr = rawAddr.includes('/') ? rawAddr : onMachine(rawAddr, targetMachine);
+    const winAddr = (entry.remoteMachine && rawAddr.startsWith(`${entry.remoteMachine}/`))
+      ? rawAddr.slice(entry.remoteMachine.length + 1)
+      : rawAddr;
     const size = normalizeAgentWindowSize(entry.size || this.rememberedAgentWindowSize());
     const dims = agentWindowDimensions(isTerm ? 'terminal' : 'chat', size, {
       maxWidth: this.viewWidth ? Math.round(this.viewWidth * 0.92) : 0,
@@ -9818,7 +12048,7 @@ export default class PmProject extends View {
       targetId: entry.targetId,
       name: entry.name,
       threadTitle: entry.threadTitle,
-      address: entry.address,
+      address: winAddr,
       appAddress: appAddr,
       model: entry.modelBadge || entry.model || '',
       up: Boolean(entry.up),
@@ -9832,7 +12062,7 @@ export default class PmProject extends View {
       prompt: entry.prompt || '',
       forcedMode: Boolean(entry.forcedMode),
       lang: this.lang,
-      machine: this.machine,
+      machine: targetMachine,
       ledgerHome: this.ledgerHome,
       remoteHome: this.remoteHome,
       slug: projectSlug(this.pm()),
@@ -9968,6 +12198,11 @@ export default class PmProject extends View {
     // close their floating overlays so dead terminal windows do not stay stranded on screen.
     if (this.agentWindows.length) {
       const liveSet = new Set(this.terms().filter(x => x.state === 'live').map(x => x.address));
+      if (this.agentWindows.some(w => w?.remoteMachine) && typeof terminals === 'function') {
+        for (const t of terminals() || []) {
+          if (t?.state === 'live' && t.address) liveSet.add(t.address);
+        }
+      }
       const rec = reconcileAgentWindows(this.agentWindows, liveSet);
       if (rec.closed.length) {
         this.agentWindows = rec.windows;
@@ -10421,6 +12656,7 @@ export default class PmProject extends View {
   }
 
   close() {
+    this._timelineJob = this._agentJob = null;
     if (!this.agentWindow) this.closeAllAgentWindows();
     if (this.panelHideTimer) { this.panelHideTimer.cancel?.(); this.panelHideTimer = null; }
     if (this.panelTransitionTimer) { this.panelTransitionTimer.cancel?.(); this.panelTransitionTimer = null; }
@@ -10494,7 +12730,9 @@ export default class PmProject extends View {
     const alreadyFolded = Boolean(this.tasks);
     const allTasks = this.tasks || this.state.tasks;
     const termsNow = this.terms(), liveNow = this.live();
-    const tabsNow = this._renderSpacesTabs || (this._renderSpacesTabs = spaces().flatMap(s => s.tabs || []));
+    const snap = this._renderSnapshot;
+    const tabsNow = snap?.tabs || spaces().flatMap(s => s.tabs || []);
+    if (snap) snap.tabs = tabsNow;
     const tree = this.resolveTaskTree(pm, allTasks, termsNow, liveNow, tabsNow, lang, alreadyFolded);
     const byId = new Map(allTasks.map(x => [x.id, x]));
     let logs = null;
@@ -10782,7 +13020,7 @@ export default class PmProject extends View {
     };
 
     const renderFinishedSubRow = (row, { inEpic = false } = {}) => {
-      const at = eventTime(row.updated);
+      const at = eventTime(row.archived_at || row.updated);
       const ageText = at > 0 ? age(Math.max(0, now - at), lang) : '';
       const hoverKey = `task:${row.task}`;
       const task = byId.get(row.task);
@@ -10804,14 +13042,16 @@ export default class PmProject extends View {
           else this.leaveHover(hoverKey, cx);
         })
         .on_click((_e, cx) => { this.clearHoverNow(cx); this.openThread(row.task, cx); })
-        .child(lead(this.icon('check', 13.5).flex_none().text_color(doneColor)))
+        .child(lead(this.icon(row.archived_at ? 'archive' : 'check', 13.5).flex_none().text_color(row.archived_at ? t.dim : doneColor)))
         .when(Boolean(numText), x => x.child(div().flex_none().font_family('monospace').text_size(11.5).text_color(t.dim).child(numText)))
         .when(Boolean(folderAlias), x => x.child(folderPill(`list-folder-${row.task}`, folderAlias)))
         .child(div().flex_1().min_w(0).truncate().child(row.title))
         .when(isOpened, x => x.child(openBadge()))
         .when(Boolean(commitHash), x => x.child(div().flex_none().font_family('monospace').text_size(11)
           .text_color(withAlpha(doneColor, surf.dark ? .82 : .92)).child(commitHash)))
-        .when(!commitHash && Boolean(ageText), x => x.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.dim).child(ageText)));
+        .when(!commitHash && Boolean(ageText), x => x.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.dim).child(ageText)))
+        .child(this.splitIconBtn(`archive-action-${row.task}`, row.archived_at ? 'restore' : 'archive',
+          word(lang, row.archived_at ? 'restoreTask' : 'archiveTask'), cx => this.changeTaskArchive(row, cx), t, 13));
       return this.wrapHoverCard(hoverKey, el, () => buildRowHoverCard(task, row, ctxLabel), t);
     };
 
@@ -10928,7 +13168,7 @@ export default class PmProject extends View {
         [row.label, state, word(lang, 'openSession')].join('\n'), t, { panel: true, placement: 'above-left' });
     });
 
-    const mergedFinished = this.finishedExtra?.length ? mergeFinishedRows(tree.finished, this.finishedExtra) : tree.finished;
+    const mergedFinished = this.finishedExtra?.length ? mergeFinishedRows(tree.finished, this.finishedExtra.filter(r => !tree.archivedIds.has(r.task))) : tree.finished;
     const finished = mergedFinished.map(row => renderFinishedSubRow(row));
     const canLoadMoreFinished = this.tasksQuerySupported() && this.finishedMore &&
       (this.finishedTotal != null ? mergedFinished.length < this.finishedTotal : tree.finished.length >= FINISHED_LIMIT);
@@ -10955,6 +13195,21 @@ export default class PmProject extends View {
     const sections = [...openGroupEls];
     if (sessions.length) sections.push(groupEl('groupSessions', word(lang, 'groupSessions'), sessions.length, sessions));
     if (finished.length) sections.push(groupEl('groupFinished', word(lang, 'groupFinished'), finishedCount, finished));
+
+    if (tree.archived.length) {
+      const count = pm.archived_count ?? tree.archived.length;
+      const label = `${word(lang, 'groupArchived')} ${count}`;
+      sections.push(v_flex().gap(2)
+        .child(h_flex().id('archived-fold').h(24).px(8).gap(6).rounded(6).items_center().cursor_pointer()
+          .text_size(11.5).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .accessibility_label(label)
+          .on_click((_e, cx) => { this.archivedOpen = !this.archivedOpen; cx.notify(); })
+          .child(this.icon(this.archivedOpen ? 'expand' : 'chevron', 12)).child(label))
+        .when(this.archivedOpen, el => el.children(tree.archived.map(row => renderFinishedSubRow(row))))
+        .when(this.archivedOpen && count > tree.archived.length, el => el.child(div().px(8).text_size(11.5)
+          .text_color(t.dim).child(word(lang, 'archiveLimit', tree.archived.length)))));
+    }
+    if (this.taskArchiveError) sections.push(div().px(8).text_size(12).text_color(t.blocked).child(this.taskArchiveError));
 
     if (this.pendingScrollThread && this.threadListScroll) {
       const hasTask = n => n && (n.task === this.pendingScrollThread ||
@@ -12095,7 +14350,15 @@ export default class PmProject extends View {
     const parts = subThreads(allTasks, this.thread, this.terms(), this.live(), lang, this.state.retired_parts);
     const parent = parentThread(this.state.tasks, { ...task, id: this.thread });
     // Two-layer plan & sub-agents (`worker`, `review`, `helpers`).
-    const planTask = stateTask ? { ...task, ...stateTask, id: this.thread } : { ...task, id: this.thread };
+    const resolvedDeps = (Array.isArray(stateTask?.deps) && stateTask.deps.length) ? stateTask.deps
+      : (Array.isArray(this.threadLog?.deps) && this.threadLog.deps.length) ? this.threadLog.deps
+        : (Array.isArray(this.threadTask?.deps) && this.threadTask.deps.length) ? this.threadTask.deps
+          : null;
+    const planTask = {
+      ...(stateTask ? { ...task, ...stateTask } : task),
+      id: this.thread,
+      ...(resolvedDeps ? { deps: resolvedDeps } : {}),
+    };
     const steps = taskSteps(planTask, { lang });
     const agentsInfo = threadAgents(planTask, {
       terms: this.terms(), live: this.live(), pmPane: this.pm()?.pane || '', lang, container: parts.length > 0,
@@ -12176,8 +14439,8 @@ export default class PmProject extends View {
       .child(this.icon(glyph, 12)).child(label)
       .when(Boolean(dot), el => el.child(div().size(5).rounded_full().bg(t.blocked)));
     const tabBar = hasSessionTab ? h_flex().id('thread-tabs').flex_none().h(24).gap(2).items_center()
-      .child(tabItem('log', 'list', word(lang, 'threadLogTab'), activeTab === 'session' && Boolean(asks)))
-      .child(tabItem('session', 'chat', word(lang, 'threadSessionTab'))) : null;
+      .child(tabItem('session', 'chat', word(lang, 'threadSessionTab')))
+      .child(tabItem('log', 'list', word(lang, 'threadLogTab'), activeTab === 'session' && Boolean(asks))) : null;
 
     const parentNum = formatTaskNumber(parent);
     const statusBadge = reviewOpen
@@ -12273,7 +14536,14 @@ export default class PmProject extends View {
     }
 
     // Prerequisite dependencies card ("Waiting" / "等待"), clickable to jump to prerequisite threads.
-    const deps = taskDependencies(planTask, allTasks, { terms: this.terms(), live: this.live() });
+    const depLookupTasks = [
+      ...(Array.isArray(allTasks) ? allTasks : []),
+      ...(Array.isArray(this.state?.tasks) && this.state.tasks !== allTasks ? this.state.tasks : []),
+      ...(Array.isArray(this.state?.retired_parts) ? this.state.retired_parts : []),
+      ...(Array.isArray(this.finishedExtra) ? this.finishedExtra : []),
+      ...(Array.isArray(this.threadsSearchRows) ? this.threadsSearchRows : []),
+    ];
+    const deps = taskDependencies(planTask, depLookupTasks, { terms: this.terms(), live: this.live() });
     const detailUi = {
       div, svg, h_flex, v_flex,
       withTip: (key, el, tipText, opts) => this.withTip(key, el, tipText, t, { panel: true, ...(opts || {}) }),
@@ -12424,7 +14694,7 @@ export default class PmProject extends View {
     const tabPrefix = activeTab ? `tab:${activeTab.id}:` : (this.hasSideTabs() ? 'tab:index:' : '');
     if (this.detail) {
       if (this.isThreadChangeOpen()) return `${tabPrefix}change:${this.thread}:${this.change?.level || 'commits'}:${this.change?.filePath || ''}`;
-      return `${tabPrefix}detail:${this.thread}:${this.threadTab || 'log'}`;
+      return `${tabPrefix}detail:${this.thread}:${this.threadTab || 'session'}`;
     }
     const onLib = this.sideTab === 'library' && (this.librarySupported() || this.activeDoc?.root === 'repo');
     const onMem = this.sideTab === 'memory' && this.memorySupported();
@@ -12493,19 +14763,7 @@ export default class PmProject extends View {
     if (!pm) return v_flex().flex_1().min_w(0).h_full();
     const lang = this.lang || this.state?.lang || 'en';
     const now = new Date(), today = iso(now), yesterday = iso(new Date(now.getTime() - 86400000));
-    const alreadyInRender = Boolean(this._inRender);
-    if (!alreadyInRender) {
-      this._inRender = true;
-      this._renderTerms = machineView(terminals(), this.machine);
-      this._renderTermsMachine = this.machine;
-      this._renderLive = machineView(agents(), this.machine);
-      this._renderLiveMachine = this.machine;
-      this._renderProjTasks = null;
-      this._renderSpacesTabs = null;
-      this._renderTaskNumIdx = null;
-      this._renderMdLinkMap = null;
-    }
-    try {
+    return this.withRenderSnapshot(() => {
       const pmTerm = this.pmTerminal();
       const pmStatus = pmLiveStatus(pmTerm, this.live());
       const activeTurn = this.activePmTurn();
@@ -12538,31 +14796,43 @@ export default class PmProject extends View {
         })
         : null;
       const typingNow = Boolean(convActView?.active) || Boolean(working) || pendingSending;
-      const tl = this.resolveTimelineData(pm, today, typingNow);
-      const { items, stops, blocks, newest, keys, foldedTasks, waiting } = tl;
+      const tl = this.resolveTimelineData(pm, today, typingNow, cx);
+      const { items, stops, newest, keys, foldedTasks, waiting } = tl;
+      const allBlocks = tl.blocks;
+      if (this.earlierAnchor && !tl.preparing && allBlocks.length > CONVERSATION_PAGE_ROWS) {
+        const boundary = findAnchorBlock(allBlocks, this.earlierAnchor.anchor);
+        if (boundary >= 0) this.historyPageKey = allBlocks[boundary].key;
+      }
+      const anchorRow = this.historyPageKey ? blockIndexForKey(allBlocks, this.historyPageKey) : -1;
+      const end = anchorRow >= 0 ? anchorRow + 1 : allBlocks.length;
+      const start = historyBoundary(allBlocks, end, -1);
+      const blocks = allBlocks.slice(start, end);
+      this.historyPageStart = start;
       this.items = items;
       this._blockKeySet = tl.blockKeySet;
-      if (this.answering && !stops.some(s => (s.thread ? askKey(s.thread) : s.key) === this.answering.key)) this.answering = null;
-      this.atWork = workingTasks(this.terms(), this.live());
+      if (!tl.preparing && this.answering && !stops.some(s => (s.thread ? askKey(s.thread) : s.key) === this.answering.key)) this.answering = null;
+      if (this.thread || blocks.some(b => b.parts?.some(p => p.kind === 'threads'))) {
+        this.atWork = workingTasks(this.terms(), this.live());
+      }
       if (this.newest && newest !== this.newest && !this.unfolded.has(this.newest)) this.unfolded.set(this.newest, true);
       this.newest = newest;
       this.keys = keys;
       if (!this.seen && this.events.length) this.seen = new Set(this.keys);
-      const showEarlier = Boolean(this.logState?.earlier || this.earlierLoading || this.earlierError);
+      const showEarlier = Boolean(tl.preparing || start > 0 || this.logState?.earlier || this.earlierLoading || this.earlierError);
       const topOffset = showEarlier ? 1 : 0;
       this.lastBlocks = blocks;
       this.lastTopOffset = topOffset;
       if (blocks.length !== this.count) {
-        if (blocks.length > this.count && blocks.length && !this.away) this.follow();
+        if (blocks.length > this.count && blocks.length && !this.away && !this.jumpTarget && !this.earlierAnchor && !this.historyPageKey) this.follow();
         this.count = blocks.length;
       }
-      if (this.jumpTarget && blocks.length) {
+      if (this.jumpTarget && !tl.preparing && blocks.length) {
         const jumpRow = rowOfKey(blocks, this.jumpTarget.key);
         this.jumpTarget.left--;
         if (jumpRow >= 0) this.scroll.scroll_to_item(topOffset + jumpRow);
         if (this.jumpTarget.left <= 0 || jumpRow < 0) this.jumpTarget = null;
         else if (!this.ticking) { this.ticking = true; cx.timer.after(16, liveCx => { this.ticking = false; liveCx.notify(); }); }
-      } else if (this.earlierAnchor && blocks.length) {
+      } else if (this.earlierAnchor && !tl.preparing && blocks.length) {
         const anchorRow = findAnchorBlock(blocks, this.earlierAnchor.anchor);
         this.earlierAnchor.left--;
         if (anchorRow >= 0) this.scroll.scroll_to_item(topOffset + anchorRow);
@@ -12574,6 +14844,13 @@ export default class PmProject extends View {
         if (!this.ticking) { this.ticking = true; cx.timer.after(16, liveCx => { this.ticking = false; liveCx.notify(); }); }
       }
       const heights = blocks.map(b => this.heights.get(b.key) || 0), tall = this.tall || this.high;
+      if (this.inlineRemark) {
+        if (this.inlineRemark.anchorKind === 'composer') {
+          if (!this.quotes.some(q => q.id === this.inlineRemark.editingId)) this.resetInlineRemarkState();
+        } else if (!tl.preparing && this.inlineRemark.quote?.targetKey && blocks.length > 0 && this._blockKeySet && !this._blockKeySet.has(this.inlineRemark.quote.targetKey)) {
+          this.resetInlineRemarkState();
+        }
+      }
       this.lastBlocks = blocks;
       this.lastTopOffset = topOffset;
       this.lastHeights = heights;
@@ -12595,6 +14872,10 @@ export default class PmProject extends View {
         ringCx.timer.after(1500, tCx => { if (this.flashSeq === seq && this.flash === key) { this.flash = ''; tCx.notify(); } });
         ringCx.notify();
         const row = rowOf(blocks, items[next.at]);
+        if (row < 0) {
+          const target = rowOf(allBlocks, items[next.at]);
+          if (target >= 0) { this.showHistoryPage(target + CONVERSATION_PAGE_ROWS, ringCx, key); }
+        }
         if (row >= 0) this.rest(riseAfterJump(this.rise, heights, row, tall, TAIL));
         return row >= 0 ? topOffset + row : -1;
       } : null;
@@ -12612,12 +14893,22 @@ export default class PmProject extends View {
             this.resized(sizeCx);
           }
         })
-        .on_scroll_wheel(e => {
+        .on_scroll_wheel((e, wheelCx) => {
           if (e.delta.y) {
             this.jumpTarget = null;
             this.earlierAnchor = null;
+            const hadSelectionBar = Boolean(this.selectionBar);
             this.selectionBar = null;
+            if (this.inlineRemark && this.inlineRemark.anchorKind !== 'composer') {
+              const sc = shouldCloseInlineRemarkOnScroll(this.inlineRemarkScrollAccum, e.delta.y);
+              this.inlineRemarkScrollAccum = sc.accum;
+              if (sc.close) this.closeInlineRemark(wheelCx);
+            }
             this.rest(riseAfterWheel(this.rise, e.delta.y, room, tall));
+            if (end === allBlocks.length && start > 0) {
+              this.historyPageKey = this.away ? blocks[blocks.length - 1].key : '';
+            }
+            if (hadSelectionBar) this.notifyPanes(wheelCx, { shell: false, conv: true });
           }
         })
         .when(showEarlier, el => el.child(center(this.earlierControl(blocks, t))))
@@ -12629,6 +14920,10 @@ export default class PmProject extends View {
             this.resized(sizeCx);
           }))
           : [center(div().text_color(t.dim).child(word(lang, 'empty')))])
+        .when(end < allBlocks.length, el => el.child(center(h_flex().id('conversation-newer').min_h(28).items_center()
+          .cursor_pointer().text_color(t.dim).accessibility_label(word(lang, 'newerMessages'))
+          .on_click((_e, clickCx) => this.showHistoryPage(historyBoundary(allBlocks, end, 1), clickCx))
+          .child(word(lang, 'newerMessages')))))
         .child(div().flex_none().h(TAIL));
       const pmStart = pmStartState(pm, pmTerm, this.startingPm === this.pmName
         || Boolean(this.bringingBack && this.bringBackProgress?.pmKey === this.pmName
@@ -12670,9 +14965,12 @@ export default class PmProject extends View {
           queuedCount,
         })
         : null;
-      const selectionBar = this.selectionPopover(t);
+      const floatingSelectionBar = this.floatingSelectionOverlay(t);
+      const fallbackSelectionBar = !floatingSelectionBar ? this.selectionPopover(t) : null;
+      const floatingInlineRemark = this.floatingInlineRemarkOverlay(t, cx);
       const footer = v_flex().w_full().gap(6)
-        .when(Boolean(selectionBar), el => el.child(h_flex().w_full().justify_end().child(selectionBar)))
+        .when(Boolean(fallbackSelectionBar), el => el.child(h_flex().w_full().justify_end().child(fallbackSelectionBar)))
+        .when(Boolean(pm.operation_claims || pm.operations?.length), el => el.child(this.operationStatus(pm, t, cx)))
         .when(showOfflinePmBar, el => el.child(this.offlinePmBar(pmStart, t)))
         .when(Boolean(actionFeedback), el => el.child(this.pmActionFeedbackBar(actionFeedback, t, cx)))
         .when(Boolean(pmUndeliveredText), el => el.child(this.pmUndeliveredBar(pmUndeliveredText, t)))
@@ -12682,24 +14980,19 @@ export default class PmProject extends View {
           offlineTip, sendCx => this.sendMain(sendCx), t, 16, true, cx));
       this.ringAction = ring;
       if (this.bodyOnly) this.publishHeaderState(this.buildHeaderData(pm, waiting, Boolean(ring)));
-      return v_flex().flex_1().min_w(0).h_full()
+      return v_flex().id('pm-conv-pane').relative().flex_1().min_w(0).h_full()
+        .on_size_change(size => { this._convPaneSize = { width: size.width, height: size.height }; })
+        .on_mouse_down('left', (e, mCx) => this.recordConvPointerEvent(e, mCx))
+        .on_mouse_move((e, mCx) => this.recordConvPointerEvent(e, mCx))
+        .on_mouse_up('left', (e, mCx) => this.recordConvPointerEvent(e, mCx, { isUp: true }))
+        .on_window_mouse_up('left', (e, mCx) => this.recordConvPointerEvent(e, mCx, { isUp: true }))
         .when(!this.bodyOnly, el => el.child(this.header(pm, waiting, ring, t)))
         .when(Boolean(lostEl), el => el.child(center(lostEl).flex_none().pt(12)))
         .child(body)
-        .child(keepPress(center(footer).flex_none().pb(20).pt(4), this.keyFocus));
-    } finally {
-      if (!alreadyInRender) {
-        this._inRender = false;
-        this._renderTerms = null;
-        this._renderTermsMachine = null;
-        this._renderLive = null;
-        this._renderLiveMachine = null;
-        this._renderProjTasks = null;
-        this._renderSpacesTabs = null;
-        this._renderTaskNumIdx = null;
-        this._renderMdLinkMap = null;
-      }
-    }
+        .child(keepPress(center(footer).flex_none().pb(20).pt(4), this.keyFocus))
+        .when(Boolean(floatingSelectionBar), el => el.child(floatingSelectionBar))
+        .when(Boolean(floatingInlineRemark), el => el.child(floatingInlineRemark));
+    });
   }
 
   renderSideSplitPane(cx) {
@@ -12711,19 +15004,7 @@ export default class PmProject extends View {
     if (!open && !this.panelMounted) return v_flex().w_full().h_full();
     const layout = this._lastLayout || this.currentSplitLayout();
     const width = layout.cardWidth;
-    const alreadyInRender = Boolean(this._inRender);
-    if (!alreadyInRender) {
-      this._inRender = true;
-      this._renderTerms = machineView(terminals(), this.machine);
-      this._renderTermsMachine = this.machine;
-      this._renderLive = machineView(agents(), this.machine);
-      this._renderLiveMachine = this.machine;
-      this._renderProjTasks = null;
-      this._renderSpacesTabs = null;
-      this._renderTaskNumIdx = null;
-      this._renderMdLinkMap = null;
-    }
-    try {
+    return this.withRenderSnapshot(() => {
       const hasTabs = this.hasSideTabs();
       const activeTab = this.activeSideTab();
       const showLibrary = this.sideTab === 'library' && (this.librarySupported() || this.activeDoc?.root === 'repo');
@@ -12782,24 +15063,1195 @@ export default class PmProject extends View {
         .child(styledBody);
 
       return keepPress(card, this.keyFocus);
-    } finally {
-      if (!alreadyInRender) {
-        this._inRender = false;
-        this._renderTerms = null;
-        this._renderTermsMachine = null;
-        this._renderLive = null;
-        this._renderLiveMachine = null;
-        this._renderProjTasks = null;
-        this._renderSpacesTabs = null;
-        this._renderTaskNumIdx = null;
-        this._renderMdLinkMap = null;
+    });
+  }
+
+  // ---- No Workspace / QuickSession mode ----
+
+  quickCollection() {
+    const terms = typeof terminals === 'function' ? terminals() : [];
+    const live = typeof agents === 'function' ? agents() : [];
+    return allQuickSessions(this.state, this.quickRemoteStates, terms, live);
+  }
+
+  activeQuickSession(col = this.quickCollection()) {
+    if (!this.quickId) return null;
+    return col.all.find(s => s.key === this.quickId) || null;
+  }
+
+  shouldPollQuickSession() {
+    if (!this.onStage || !this.quickMode || !this.quickId || this.quickNewMode) return false;
+    const cur = this.activeQuickSession();
+    if (!cur || cur.archived) return false;
+    const recent = Boolean(this.lastQuickSendAt && Date.now() - this.lastQuickSendAt < 20000);
+    return recent || cur.status === 'working' || cur.status === 'blocked';
+  }
+
+  async runQuickPm(args, sourceMachine = '', { timeout = 30000 } = {}) {
+    if (sourceMachine) {
+      return exec(...remotePmArgv(args), { on: sourceMachine, timeout });
+    }
+    return execPython(exec, [appHome() + PM_SCRIPT, ...args], { timeout });
+  }
+
+  async readQuickRemoteCache(cx = null) {
+    const base = String(this.ledgerHome || (home() + '/.dudu')).trim().replace(/[\\/]+$/, '');
+    if (!base || typeof readTextFile !== 'function') return;
+    const raw = await readTextFile(`${base}/cache/remote-states.json`).catch(() => null);
+    const parsed = parseQuickRemoteStates(raw);
+    if (parsed !== null) {
+      this.quickRemoteStates = parsed;
+      cx?.notify?.();
+    }
+  }
+
+  refreshQuickMeta(cx) {
+    const base = String(this.ledgerHome || (home() + '/.dudu')).trim().replace(/[\\/]+$/, '');
+    this.readQuickRemoteCache(cx);
+    if (base && typeof readTextFile === 'function') {
+      readTextFile(`${base}/config.json`).then(raw => {
+        if (!raw) return;
+        try {
+          const cfg = JSON.parse(raw);
+          if (cfg && typeof cfg === 'object') {
+            this.quickConfig = cfg;
+            cx?.notify?.();
+          }
+        } catch (_) { /* Ignore invalid config.json. */ }
+      }).catch(() => {});
+    }
+    exec('hc', ['machine', 'ls', '--json'], { timeout: 5000 }).then(r => {
+      if (r.code !== 0) return;
+      try {
+        const parsed = JSON.parse(r.stdout || '{}');
+        const list = Array.isArray(parsed) ? parsed : (parsed?.machines || []);
+        if (Array.isArray(list)) {
+          this.quickMachines = list;
+          cx?.notify?.();
+        }
+      } catch (_) { /* Ignore machine probe errors. */ }
+    }).catch(() => {});
+  }
+
+  syncQuickEntry(rawRef, cx) {
+    const entering = !this.quickMode;
+    this.quickMode = true;
+    const sig = typeof shared === 'function' ? shared('pm-remote-cache') : undefined;
+    if (sig !== undefined && sig !== this.quickRemoteSig) {
+      this.quickRemoteSig = sig;
+      cx?.timer?.after?.(0, liveCx => this.readQuickRemoteCache(liveCx));
+    }
+    const seq = Number(rawRef?.seq) || 0;
+    const seqChanged = Boolean(seq && seq !== this.quickNavSeq);
+    if (entering || seqChanged) {
+      if (seq) this.quickNavSeq = seq;
+      cx?.timer?.after?.(0, liveCx => {
+        this.refresh(liveCx);
+        this.refreshQuickMeta(liveCx);
+      });
+      if (rawRef?.newSession) {
+        this.quickNewMode = true;
+        this.quickId = '';
+        this.quickFilesOpen = false;
+        this.quickActionError = '';
+        this.quickMachineMenuOpen = false;
+        this.quickModelMenuOpen = false;
+        cx?.timer?.after?.(0, () => this.quickInput?.focus?.());
+      } else if (rawRef?.quickId) {
+        this.quickNewMode = false;
+        if (rawRef.quickId !== this.quickId) {
+          this.quickId = rawRef.quickId;
+          this.quickSessionData = null;
+          this.quickSessionKey = '';
+          this.quickFilesData = null;
+          this.quickFilesKey = '';
+          this.quickSelectedFile = '';
+          this.quickFilePreview = null;
+        }
+        cx?.timer?.after?.(0, liveCx => {
+          this.readQuickSession(liveCx);
+          if (this.quickFilesOpen) this.readQuickFiles(liveCx);
+        });
+      }
+    }
+    const col = this.quickCollection();
+    if (!this.quickNewMode && (!this.quickId || !col.all.some(s => s.key === this.quickId))) {
+      const first = col.active[0] || col.all[0] || null;
+      if (first) {
+        this.quickId = first.key;
+        if (this.quickSessionKey !== first.key) {
+          cx?.timer?.after?.(0, liveCx => {
+            this.readQuickSession(liveCx);
+            if (this.quickFilesOpen) this.readQuickFiles(liveCx);
+          });
+        }
+      } else {
+        this.quickNewMode = true;
+        this.quickId = '';
       }
     }
   }
 
+  selectQuickSession(key, cx) {
+    if (!key) return;
+    this.quickNewMode = false;
+    this.quickId = key;
+    this.quickActionError = '';
+    this.quickMachineMenuOpen = false;
+    this.quickModelMenuOpen = false;
+    this.quickDeleteConfirmId = '';
+    this.quickRenameOpen = false;
+    this.resetInlineRemarkState();
+    this.clearParaHoverNow(null);
+    if (this.quickSessionKey !== key) {
+      this.quickSessionData = null;
+      this.quickSessionKey = '';
+      this.quickSessionError = '';
+    }
+    if (this.quickFilesKey !== key) {
+      this.quickFilesData = null;
+      this.quickFilesKey = '';
+      this.quickSelectedFile = '';
+      this.quickFilePreview = null;
+      this.quickFilesError = '';
+    }
+    setShared(SHARED, { mode: 'quick', quickId: key });
+    this.readQuickSession(cx);
+    if (this.quickFilesOpen) this.readQuickFiles(cx);
+    cx?.notify?.();
+  }
+
+  startNewQuickSession(cx) {
+    this.quickNewMode = true;
+    this.quickId = '';
+    this.quickFilesOpen = false;
+    this.quickActionError = '';
+    this.quickMachineMenuOpen = false;
+    this.quickModelMenuOpen = false;
+    this.quickDeleteConfirmId = '';
+    this.quickRenameOpen = false;
+    this.resetInlineRemarkState();
+    this.clearParaHoverNow(null);
+    setShared(SHARED, { mode: 'quick', quickId: '', newSession: true });
+    cx?.timer?.after?.(0, () => this.quickInput?.focus?.());
+    cx?.notify?.();
+  }
+
+  readQuickSession(cx, { before = null } = {}) {
+    const col = this.quickCollection();
+    const cur = this.activeQuickSession(col);
+    if (!cur) return;
+    const key = cur.key;
+    if (before != null) {
+      if (this.quickEarlierLoading) return;
+      this.quickEarlierLoading = true;
+      this.quickEarlierError = '';
+    } else {
+      if (this.quickSessionLoading && this.quickSessionLoadingKey === key) return;
+      this.quickSessionLoading = true;
+      this.quickSessionLoadingKey = key;
+    }
+    cx?.notify?.();
+    this.runQuickPm(quickSessionArgv(cur.id, { before, limit: QUICK_SESSION_LIMIT }), cur.sourceMachine, { timeout: 25000 })
+      .then(r => {
+        if (this.quickId !== key) return;
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick session: ${r.code}`).trim());
+        const parsed = JSON.parse(r.stdout || '{}');
+        if (before != null && this.quickSessionData && this.quickSessionKey === key) {
+          const prevItems = Array.isArray(this.quickSessionData.items) ? this.quickSessionData.items : [];
+          const nextItems = [...(Array.isArray(parsed.items) ? parsed.items : []), ...prevItems];
+          this.quickSessionData = {
+            ...parsed,
+            items: nextItems,
+            offset: this.quickSessionData.offset,
+          };
+        } else {
+          this.quickSessionData = parsed;
+          this.quickSessionKey = key;
+        }
+        this.quickSessionError = '';
+        this.quickEarlierError = '';
+        // Reconcile optimistic pending messages once they appear in transcript/prompts.
+        const pending = this.quickPendingByKey.get(key);
+        if (pending?.length) {
+          const seen = new Set((this.quickSessionData.items || [])
+            .filter(it => it && (it.type === 'user' || it.role === 'user'))
+            .map(it => String(it.text || '').trim()));
+          for (const p of this.quickSessionData.prompts_pending || []) {
+            if (p?.text) seen.add(String(p.text).trim());
+          }
+          const left = pending.filter(p => !seen.has(String(p.text || '').trim()));
+          if (left.length) this.quickPendingByKey.set(key, left);
+          else this.quickPendingByKey.delete(key);
+        }
+      })
+      .catch(e => {
+        if (this.quickId !== key) return;
+        const msg = String(e?.message || e).trim();
+        if (before != null) this.quickEarlierError = msg;
+        else this.quickSessionError = msg;
+      })
+      .finally(() => {
+        if (before != null) this.quickEarlierLoading = false;
+        else this.quickSessionLoading = false;
+        cx?.notify?.();
+      });
+  }
+
+  readQuickFiles(cx) {
+    const col = this.quickCollection();
+    const cur = this.activeQuickSession(col);
+    if (!cur) return;
+    const key = cur.key;
+    if (this.quickFilesLoading && this.quickFilesLoadingKey === key) return;
+    this.quickFilesLoading = true;
+    this.quickFilesLoadingKey = key;
+    cx?.notify?.();
+    this.runQuickPm(quickFilesArgv(cur.id), cur.sourceMachine, { timeout: 25000 })
+      .then(r => {
+        if (this.quickId !== key) return;
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick files: ${r.code}`).trim());
+        const data = JSON.parse(r.stdout || '{}');
+        this.quickFilesData = data;
+        this.quickFilesKey = key;
+        this.quickFilesError = '';
+        const list = Array.isArray(data.files) ? data.files : [];
+        if (list.length > 0) {
+          const stillThere = this.quickSelectedFile && list.some(f => f.path === this.quickSelectedFile);
+          const pick = stillThere ? this.quickSelectedFile : list[0].path;
+          if (pick && (pick !== this.quickSelectedFile || !this.quickFilePreview)) {
+            this.selectQuickFile(pick, cx);
+          }
+        } else {
+          this.quickSelectedFile = '';
+          this.quickFilePreview = null;
+        }
+      })
+      .catch(e => {
+        if (this.quickId !== key) return;
+        this.quickFilesError = String(e?.message || e).trim();
+      })
+      .finally(() => {
+        this.quickFilesLoading = false;
+        cx?.notify?.();
+      });
+  }
+
+  selectQuickFile(relPath, cx) {
+    const cur = this.activeQuickSession();
+    if (!cur || !relPath) return;
+    this.quickSelectedFile = relPath;
+    if (isPreviewableImage(relPath) && !cur.displayMachine) {
+      this.quickFilePreview = null;
+      this.quickFilePreviewLoading = false;
+      cx?.notify?.();
+      return;
+    }
+    const key = cur.key;
+    this.quickFilePreviewLoading = true;
+    this.quickFilePreview = null;
+    cx?.notify?.();
+    this.runQuickPm(quickFilesArgv(cur.id, { path: relPath }), cur.sourceMachine, { timeout: 25000 })
+      .then(r => {
+        if (this.quickId !== key || this.quickSelectedFile !== relPath) return;
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick files: ${r.code}`).trim());
+        this.quickFilePreview = JSON.parse(r.stdout || '{}');
+      })
+      .catch(e => {
+        if (this.quickId !== key || this.quickSelectedFile !== relPath) return;
+        this.quickFilePreview = { error: String(e?.message || e).trim() };
+      })
+      .finally(() => {
+        if (this.quickId === key && this.quickSelectedFile === relPath) this.quickFilePreviewLoading = false;
+        cx?.notify?.();
+      });
+  }
+
+  toggleQuickFiles(cx) {
+    this.quickFilesOpen = !this.quickFilesOpen;
+    if (this.quickFilesOpen) this.readQuickFiles(cx);
+    cx?.notify?.();
+  }
+
+  attachQuickFiles(paths, cx) {
+    const clean = (Array.isArray(paths) ? paths : []).map(p => String(p || '').trim()).filter(Boolean);
+    const rejected = notFiles(clean);
+    if (rejected.length) {
+      this.quickAttachError = word(this.lang, 'notAFile', rejected.map(p => fileName(p)).join(', '));
+    } else {
+      this.quickAttachError = '';
+    }
+    this.quickAttachFiles = withFiles(this.quickAttachFiles || [], clean);
+    cx?.notify?.();
+  }
+
+  pickQuickFiles(cx) {
+    cx.spawn(async spawnCx => {
+      try {
+        const r = await exec('osascript', ['-e', CHOOSE_FILES], { timeout: 600000 });
+        if (r.code !== 0) {
+          if (/-128/.test(r.stderr)) return;
+          throw new Error((r.stderr || r.stdout).trim() || `osascript: ${r.code}`);
+        }
+        this.attachQuickFiles(pickedPaths(r.stdout), spawnCx);
+        this.quickInput?.focus?.();
+      } catch (e) {
+        this.quickAttachError = String(e?.message || e).trim();
+        spawnCx?.notify?.();
+      }
+    });
+  }
+
+  pasteQuickImage(cx) {
+    const cur = this.activeQuickSession();
+    const base = String(this.ledgerHome || (home() + '/.dudu')).trim().replace(/[\\/]+$/, '');
+    const dir = (cur && !this.quickNewMode && !cur.displayMachine && cur.cwd)
+      ? `${cur.cwd.replace(/\/work\/?$/, '')}/attachments`
+      : `${base}/quick/.paste-tmp`;
+    const now = new Date();
+    const stamp = pasteName(now);
+    this.pasted = { stamp, n: this.pasted.stamp === stamp ? this.pasted.n + 1 : 1 };
+    const path = `${dir}/${pasteName(now, this.pasted.n)}`;
+    cx.spawn(async spawnCx => {
+      try {
+        const r = await exec('osascript', ['-e', SAVE_CLIPBOARD_IMAGE, path, dir], { timeout: 20000 });
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `osascript: ${r.code}`);
+        if (r.stdout.trim() === 'saved') this.attachQuickFiles([path], spawnCx);
+      } catch (e) {
+        this.quickAttachError = String(e?.message || e).trim();
+        spawnCx?.notify?.();
+      }
+    });
+  }
+
+  async sendQuickMessage(textOverride, cx, { question = '', quotes = null } = {}) {
+    if (this.quickSending) return;
+    const rawInputText = textOverride != null
+      ? String(textOverride)
+      : String(this.quickInput?.value?.() ?? this.quickDraft ?? '');
+    const usedQuotes = quotes != null ? quotes : (textOverride != null ? [] : (this.quickQuotes || []));
+    const files = textOverride != null ? [] : (this.quickAttachFiles || []);
+    const wiredText = formatQuotedMessage(usedQuotes, rawInputText.trim());
+    if (!wiredText.trim() && !files.length) return;
+
+    const col = this.quickCollection();
+    const cur = this.quickNewMode ? null : this.activeQuickSession(col);
+    const targetMachine = cur ? cur.sourceMachine : String(this.quickPrefs?.machine || '');
+    const modelOpts = quickModelOptions(this.quickConfig, this.lang);
+    const chosenModel = modelOpts.find(m => m.key === this.quickPrefs?.modelKey) || modelOpts[0];
+    const msgId = makeClientMsgId();
+
+    this.quickSending = true;
+    this.quickActionError = '';
+    this.quickMachineMenuOpen = false;
+    this.quickModelMenuOpen = false;
+    if (textOverride == null) {
+      this.quickDraft = '';
+      this.quickInput?.set_value?.('');
+      this.quickAttachFiles = [];
+      this.quickAttachError = '';
+      this.quickQuotes = [];
+    }
+    this.lastQuickSendAt = Date.now();
+
+    if (cur) {
+      const list = this.quickPendingByKey.get(cur.key) || [];
+      list.push({ msgId, text: wiredText, files, at: '' });
+      this.quickPendingByKey.set(cur.key, list);
+    }
+    cx?.notify?.();
+
+    try {
+      const args = cur
+        ? quickSendArgv(cur.id, { text: wiredText, question, attachments: files, msgId, asyncSend: true })
+        : quickStartArgv({
+            text: wiredText,
+            profile: chosenModel?.profile || '',
+            kind: chosenModel?.kind || '',
+            model: chosenModel?.model || '',
+            effort: chosenModel?.effort || '',
+            attachments: files,
+            msgId,
+            asyncSend: true,
+          });
+      const r = await this.runQuickPm(args, targetMachine, { timeout: 60000 });
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `pm.py quick: ${r.code}`).trim());
+      const out = JSON.parse(r.stdout || '{}');
+      const nextId = String(out.id || out.session?.id || cur?.id || '');
+      if (nextId) {
+        const nextKey = quickSessionKey(nextId, targetMachine);
+        this.quickNewMode = false;
+        this.quickId = nextKey;
+        if (!cur) {
+          this.quickPendingByKey.set(nextKey, [{ msgId, text: wiredText, files, at: '' }]);
+        }
+        setShared(SHARED, { mode: 'quick', quickId: nextKey });
+        this.refresh(cx);
+        this.readQuickSession(cx);
+        if (this.quickFilesOpen) this.readQuickFiles(cx);
+      }
+    } catch (e) {
+      this.quickActionError = String(e?.message || e).trim();
+    } finally {
+      this.quickSending = false;
+      cx?.notify?.();
+    }
+  }
+
+  toggleQuickTerminal(cx) {
+    const cur = this.activeQuickSession();
+    if (!cur || !cur.terminalAddress) return;
+    this.toggleAgentSmallWindow({
+      key: `quick:${cur.key}`,
+      label: cur.title,
+      role: 'quick',
+      address: cur.terminalAddress,
+      mode: 'terminal',
+      machine: cur.displayMachine,
+    }, cx);
+  }
+
+  async stopQuickSession(cx) {
+    const cur = this.activeQuickSession();
+    if (!cur || this.quickActionBusy) return;
+    this.quickActionBusy = 'stop';
+    this.quickActionError = '';
+    cx?.notify?.();
+    try {
+      const r = await this.runQuickPm(quickStopArgv(cur.id), cur.sourceMachine, { timeout: 25000 });
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick stop: ${r.code}`).trim());
+      this.refresh(cx);
+      this.readQuickSession(cx);
+    } catch (e) {
+      this.quickActionError = String(e?.message || e).trim();
+    } finally {
+      this.quickActionBusy = '';
+      cx?.notify?.();
+    }
+  }
+
+  async archiveQuickSession(archive, cx) {
+    const cur = this.activeQuickSession();
+    if (!cur || this.quickActionBusy) return;
+    this.quickActionBusy = archive ? 'archive' : 'restore';
+    this.quickActionError = '';
+    cx?.notify?.();
+    try {
+      const args = archive ? quickArchiveArgv(cur.id) : quickRestoreArgv(cur.id);
+      const r = await this.runQuickPm(args, cur.sourceMachine, { timeout: 25000 });
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick archive: ${r.code}`).trim());
+      this.refresh(cx);
+    } catch (e) {
+      this.quickActionError = String(e?.message || e).trim();
+    } finally {
+      this.quickActionBusy = '';
+      cx?.notify?.();
+    }
+  }
+
+  askDeleteQuickSession(cx) {
+    const cur = this.activeQuickSession();
+    if (!cur) return;
+    this.quickDeleteConfirmId = cur.key;
+    this.quickActionError = '';
+    cx?.notify?.();
+  }
+
+  async confirmDeleteQuickSession(cx) {
+    const col = this.quickCollection();
+    const cur = col.all.find(s => s.key === this.quickDeleteConfirmId) || this.activeQuickSession(col);
+    if (!cur || this.quickActionBusy) return;
+    this.quickActionBusy = 'delete';
+    this.quickActionError = '';
+    cx?.notify?.();
+    try {
+      const r = await this.runQuickPm(quickDeleteArgv(cur.id), cur.sourceMachine, { timeout: 25000 });
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick delete: ${r.code}`).trim());
+      this.quickDeleteConfirmId = '';
+      this.quickFilesOpen = false;
+      this.quickSessionData = null;
+      this.quickSessionKey = '';
+      this.quickFilesData = null;
+      this.quickFilesKey = '';
+      if (this.quickId === cur.key) {
+        const next = col.active.find(s => s.key !== cur.key) || col.all.find(s => s.key !== cur.key) || null;
+        if (next) {
+          this.quickId = next.key;
+          setShared(SHARED, { mode: 'quick', quickId: next.key });
+          this.readQuickSession(cx);
+        } else {
+          this.quickId = '';
+          this.quickNewMode = true;
+          setShared(SHARED, { mode: 'quick', quickId: '', newSession: true });
+        }
+      }
+      this.refresh(cx);
+    } catch (e) {
+      this.quickActionError = String(e?.message || e).trim();
+    } finally {
+      this.quickActionBusy = '';
+      cx?.notify?.();
+    }
+  }
+
+  openQuickRename(cx) {
+    const cur = this.activeQuickSession();
+    if (!cur) return;
+    this.quickRenameOpen = true;
+    this.quickRenameValue = cur.title;
+    this.quickActionError = '';
+    cx?.timer?.after?.(0, () => {
+      this.quickRenameInput?.set_value?.(cur.title);
+      this.quickRenameInput?.focus?.();
+    });
+    cx?.notify?.();
+  }
+
+  async submitQuickRename(cx) {
+    const cur = this.activeQuickSession();
+    const typed = String(this.quickRenameInput?.value?.() || '').trim();
+    const nextTitle = typed || String(this.quickRenameValue || '').trim();
+    if (!cur || !nextTitle || this.quickActionBusy) return;
+    this.quickActionBusy = 'rename';
+    this.quickActionError = '';
+    cx?.notify?.();
+    try {
+      const r = await this.runQuickPm(quickRenameArgv(cur.id, nextTitle), cur.sourceMachine, { timeout: 20000 });
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick rename: ${r.code}`).trim());
+      this.quickRenameOpen = false;
+      this.refresh(cx);
+    } catch (e) {
+      this.quickActionError = String(e?.message || e).trim();
+    } finally {
+      this.quickActionBusy = '';
+      cx?.notify?.();
+    }
+  }
+
+  openQuickPromote(cx) {
+    const cur = this.activeQuickSession();
+    if (!cur || !cur.canPromote) return;
+    this.quickPromoteOpen = true;
+    this.quickPromoteName = cur.title;
+    this.quickPromoteFolders = [];
+    this.quickPromoteFolderInputValue = '';
+    this.quickPromoteGitInit = false;
+    this.quickPromoteError = '';
+    cx?.timer?.after?.(0, () => {
+      this.quickPromoteNameInput?.set_value?.(cur.title);
+      this.quickPromoteFolderInput?.set_value?.('');
+      this.quickPromoteNameInput?.focus?.();
+    });
+    cx?.notify?.();
+  }
+
+  addQuickPromoteFolderFromInput(cx) {
+    const raw = String(this.quickPromoteFolderInput?.value?.() ?? this.quickPromoteFolderInputValue ?? '').trim();
+    if (!raw) return;
+    const list = this.quickPromoteFolders || [];
+    if (!list.includes(raw)) this.quickPromoteFolders = [...list, raw];
+    this.quickPromoteFolderInputValue = '';
+    this.quickPromoteFolderInput?.set_value?.('');
+    cx?.notify?.();
+  }
+
+  pickQuickPromoteFolder(cx) {
+    if (typeof pickFolder !== 'function') return;
+    cx.spawn(async spawnCx => {
+      try {
+        const picked = await pickFolder();
+        const path = typeof picked === 'string' ? picked.trim() : '';
+        if (path && !(this.quickPromoteFolders || []).includes(path)) {
+          this.quickPromoteFolders = [...(this.quickPromoteFolders || []), path];
+          spawnCx?.notify?.();
+        }
+      } catch (_) { /* Cancelled. */ }
+    });
+  }
+
+  async submitQuickPromote(cur, cx) {
+    if (!cur || this.quickPromoteBusy) return;
+    const typedName = String(this.quickPromoteNameInput?.value?.() || '').trim();
+    const name = typedName || String(this.quickPromoteName || cur.title || '').trim();
+    if (!name) return;
+    const pendingPath = String(this.quickPromoteFolderInput?.value?.() ?? this.quickPromoteFolderInputValue ?? '').trim();
+    const folders = pendingPath && !(this.quickPromoteFolders || []).includes(pendingPath)
+      ? [...(this.quickPromoteFolders || []), pendingPath]
+      : (this.quickPromoteFolders || []);
+    this.quickPromoteBusy = true;
+    this.quickPromoteError = '';
+    cx?.notify?.();
+    try {
+      const r = await this.runQuickPm(
+        quickPromoteArgv(cur.id, { name, folders, gitInit: Boolean(this.quickPromoteGitInit) }),
+        cur.sourceMachine,
+        { timeout: 60000 },
+      );
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `quick promote: ${r.code}`).trim());
+      const res = JSON.parse(r.stdout || '{}');
+      this.quickPromoteOpen = false;
+      this.quickFilesOpen = false;
+      this.quickMode = false;
+      const pmKey = cur.sourceMachine ? `${cur.sourceMachine}/${res.name}` : String(res.name || '');
+      if (pmKey) {
+        setShared(SHARED, cur.sourceMachine ? { pm: pmKey, machine: cur.sourceMachine } : { pm: pmKey });
+      }
+      this.refresh(cx);
+    } catch (e) {
+      this.quickPromoteError = String(e?.message || e).trim();
+    } finally {
+      this.quickPromoteBusy = false;
+      cx?.notify?.();
+    }
+  }
+
+  handleQuickEscape(e, cx) {
+    if (this.imageLightbox) { cx.stop_propagation?.(); this.closeImageLightbox(cx); return true; }
+    if (this.quickPromoteOpen) {
+      if (!this.quickPromoteBusy) { this.quickPromoteOpen = false; this.keyFocus?.focus?.(); cx?.notify?.(); }
+      cx.stop_propagation?.(); return true;
+    }
+    if (this.quickDeleteConfirmId) {
+      if (!this.quickActionBusy) { this.quickDeleteConfirmId = ''; this.keyFocus?.focus?.(); cx?.notify?.(); }
+      cx.stop_propagation?.(); return true;
+    }
+    if (this.quickRenameOpen) {
+      if (!this.quickActionBusy) { this.quickRenameOpen = false; this.keyFocus?.focus?.(); cx?.notify?.(); }
+      cx.stop_propagation?.(); return true;
+    }
+    if (this.quickMachineMenuOpen || this.quickModelMenuOpen) {
+      this.quickMachineMenuOpen = false; this.quickModelMenuOpen = false;
+      cx.stop_propagation?.(); cx?.notify?.(); return true;
+    }
+    if (this.inlineRemark) { cx.stop_propagation?.(); this.closeInlineRemark(cx, { restoreFocus: true }); return true; }
+    if (this.selectionBar) { cx.stop_propagation?.(); this.selectionBar = null; cx?.notify?.(); return true; }
+    if (this.agentWindows?.length) { cx.stop_propagation?.(); this.closeTopAgentWindow(cx); return true; }
+    if (this.typing === 'quick') { cx.stop_propagation?.(); this.keyFocus?.focus?.(); return true; }
+    if (this.quickFilesOpen) { cx.stop_propagation?.(); this.quickFilesOpen = false; cx?.notify?.(); return true; }
+    return false;
+  }
+
+  renderQuickView(root, t, cx) {
+    const lang = this.lang || 'en';
+    const surf = tonalSurfaces(t);
+    const today = iso(new Date());
+    const col = this.quickCollection();
+    const cur = this.quickNewMode ? null : this.activeQuickSession(col);
+    const localHost = this.state?.host || '';
+    const platform = this.hostPlatform();
+    const sharedShortcut = typeof shared === 'function' ? shared('pm-quick-shortcut') : '';
+    const shortcutLabel = typeof sharedShortcut === 'string' && sharedShortcut
+      ? sharedShortcut
+      : (platform === 'macos' ? '⇧⌘N' : 'Ctrl+Shift+N');
+    const terminalOpen = Boolean(cur && agentWindowOpen(this.agentWindows, `quick:${cur.key}`));
+
+    if (this.bodyOnly) {
+      this.publishHeaderState({
+        mode: 'quick',
+        session: this.winSession,
+        lang,
+        localHost,
+        newMode: Boolean(this.quickNewMode || !cur),
+        activeSession: cur,
+        filesOpen: Boolean(this.quickFilesOpen),
+        terminalOpen,
+        actionBusy: Boolean(this.quickActionBusy),
+        errorTip: this.quickActionError || '',
+      });
+    }
+
+    const headerUi = {
+      div, svg, h_flex,
+      icon: (name, size) => this.icon(name, size),
+      withTip: (key, el, tip, themeObj, opts) => this.withTip(key, el, tip, themeObj, opts),
+      keepPress: (el, kf) => keepPress(el, kf),
+      windowControls: this.bodyOnly ? null : this.renderWindowControls(t, lang, { divider: true }),
+      SPINNER,
+    };
+
+    const standaloneHeader = !this.bodyOnly
+      ? renderQuickHeaderBar({
+          lang, localHost, newMode: Boolean(this.quickNewMode || !cur), activeSession: cur,
+          filesOpen: Boolean(this.quickFilesOpen), terminalOpen, actionBusy: Boolean(this.quickActionBusy),
+          errorTip: this.quickActionError || '',
+        }, {
+          onOpenPromote: clickCx => this.openQuickPromote(clickCx),
+          onToggleFiles: clickCx => this.toggleQuickFiles(clickCx),
+          onToggleTerminal: clickCx => this.toggleQuickTerminal(clickCx),
+          onStop: clickCx => this.stopQuickSession(clickCx),
+          onArchive: clickCx => this.archiveQuickSession(true, clickCx),
+          onRestore: clickCx => this.archiveQuickSession(false, clickCx),
+          onAskDelete: clickCx => this.askDeleteQuickSession(clickCx),
+          onStartRename: clickCx => this.openQuickRename(clickCx),
+        }, t, headerUi, { standalone: true, keyFocus: this.keyFocus })
+      : null;
+
+    const tabStrip = renderQuickTabStrip({
+      ui: { div, svg, h_flex, icon: (name, size) => this.icon(name, size), withTip: (k, el, tip, th, opts) => this.withTip(k, el, tip, th, opts), SPINNER },
+      theme: t,
+      lang,
+      activeSessions: col.active,
+      archivedSessions: col.archived,
+      activeKey: cur?.key || '',
+      newMode: Boolean(this.quickNewMode || !cur),
+      showArchived: Boolean(this.quickShowArchived),
+      shortcut: shortcutLabel,
+      localHost,
+      actions: {
+        onSelect: (key, clickCx) => this.selectQuickSession(key, clickCx),
+        onNew: clickCx => this.startNewQuickSession(clickCx),
+        onToggleArchived: clickCx => { this.quickShowArchived = !this.quickShowArchived; clickCx?.notify?.(); },
+      },
+    });
+
+    const machineOpts = quickMachineOptions(this.quickMachines, this.quickRemoteStates, localHost, lang);
+    const modelOpts = quickModelOptions(this.quickConfig, lang);
+    const selectedMachineOpt = machineOpts.find(m => m.id === (this.quickPrefs?.machine || '')) || machineOpts[0];
+    const selectedModelOpt = modelOpts.find(m => m.key === (this.quickPrefs?.modelKey || 'auto')) || modelOpts[0];
+
+    const composerEl = renderQuickComposer({
+      ui: { div, svg, v_flex, h_flex, Textarea, icon: (n, s) => this.icon(n, s), Popup, withTip: (k, el, tip, th, opts) => this.withTip(k, el, tip, th, opts), SPINNER },
+      theme: t,
+      lang,
+      draft: this.quickDraft || '',
+      files: this.quickAttachFiles || [],
+      quotes: this.quickQuotes || [],
+      attachError: this.quickAttachError || '',
+      enabled: Boolean(this.quickNewMode || (cur && !cur.archived)),
+      newMode: Boolean(this.quickNewMode || !cur),
+      placeholder: this.quickNewMode || !cur
+        ? word(lang, 'quickComposerPlaceholder')
+        : word(lang, 'quickFollowupPlaceholder', shortPath(cur.cwd, home())),
+      disabledTip: cur?.archived ? word(lang, 'quickArchivedBanner') : '',
+      inputState: this.quickInput,
+      machineLabel: selectedMachineOpt?.label || word(lang, 'quickMachineLabel'),
+      modelLabel: selectedModelOpt?.label || word(lang, 'quickAutoModel'),
+      machineMenuOpen: Boolean(this.quickMachineMenuOpen),
+      modelMenuOpen: Boolean(this.quickModelMenuOpen),
+      machineOptions: machineOpts,
+      modelOptions: modelOpts,
+      selectedMachine: selectedMachineOpt?.id || '',
+      selectedModelKey: selectedModelOpt?.key || 'auto',
+      metaBadge: cur ? `${quickMachineLabel(cur.displayMachine, localHost, lang)} · ${quickEngineBadge(cur, lang)}${cur.hibernatedAt && !cur.terminalLive ? ` · ${word(lang, 'quickHibernated')}` : ''}` : '',
+      busy: Boolean(this.quickSending),
+      actions: {
+        onSend: sendCx => this.sendQuickMessage(null, sendCx),
+        onPickFiles: pickCx => this.pickQuickFiles(pickCx),
+        onDrop: (paths, dropCx) => this.attachQuickFiles(paths, dropCx),
+        onDetach: (path, detCx) => {
+          this.quickAttachFiles = withoutFile(this.quickAttachFiles || [], path);
+          detCx?.notify?.();
+        },
+        onRemoveQuote: (qid, remCx) => {
+          this.quickQuotes = (this.quickQuotes || []).filter(q => q.id !== qid);
+          remCx?.notify?.();
+        },
+        onToggleMachineMenu: mCx => {
+          this.quickMachineMenuOpen = !this.quickMachineMenuOpen;
+          this.quickModelMenuOpen = false;
+          mCx?.notify?.();
+        },
+        onSelectMachine: (id, mCx) => {
+          this.quickPrefs = saveQuickPrefs({ ...(this.quickPrefs || {}), machine: id });
+          this.quickMachineMenuOpen = false;
+          mCx?.notify?.();
+        },
+        onToggleModelMenu: mCx => {
+          this.quickModelMenuOpen = !this.quickModelMenuOpen;
+          this.quickMachineMenuOpen = false;
+          mCx?.notify?.();
+        },
+        onSelectModel: (key, mCx) => {
+          this.quickPrefs = saveQuickPrefs({ ...(this.quickPrefs || {}), modelKey: key });
+          this.quickModelMenuOpen = false;
+          mCx?.notify?.();
+        },
+      },
+    });
+
+    const center = el => h_flex().w_full().justify_center().px(28).child(div().w_full().min_w(0).max_w(COLUMN).child(el));
+    let mainArea;
+
+    if (this.quickNewMode || !cur) {
+      const recentList = col.active.slice(0, 8);
+      mainArea = v_flex().id('quick-new-stage').flex_1().min_w(0).min_h(0).overflow_y_scrollbar()
+        .child(center(v_flex().w_full().pt(44).pb(32).gap(18)
+          .child(v_flex().w_full().gap(6).items_center()
+            .child(svg('mods/pm-project/quick.svg').size(28).text_color(t.muted))
+            .child(div().text_size(18).font_semibold().text_color(t.foreground).child(word(lang, 'quickNewTitle')))
+            .child(div().max_w(520).text_size(13).text_color(t.muted).whitespace_normal()
+              .child(col.all.length ? word(lang, 'quickIsolatedHint') : word(lang, 'quickEmptyHint'))))
+          .child(keepPress(composerEl, this.keyFocus))
+          .when(recentList.length > 0, el => el.child(v_flex().w_full().pt(8).gap(4)
+            .children(recentList.map(sess => h_flex().id(`quick-recent-${sess.key}`).h(34).px(10).gap(8).rounded(8).items_center()
+              .cursor_pointer().hover(s => s.bg(t.hover))
+              .on_click((_e, clickCx) => { clickCx?.stop_propagation?.(); this.selectQuickSession(sess.key, clickCx); })
+              .child(sess.status === 'working'
+                ? svg(SPINNER).size(12).flex_none().text_color(t.working ?? t.accent).spin(900)
+                : div().size(7).flex_none().rounded_full()
+                    .when(sess.status === 'blocked', d => d.bg(t.blocked))
+                    .when(sess.status !== 'blocked', d => d.border(1.5).border_color(t.dim)))
+              .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(sess.title))
+              .when(Boolean(sess.displayMachine), d => d.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.dim).child(sess.displayMachine)))
+              .child(div().flex_none().text_size(11.5).text_color(t.dim).child(quickEngineBadge(sess, lang)))
+              .when(sess.scratchFilesCount > 0, d => d.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.dim).child(`${sess.scratchFilesCount}f`)))))))));
+    } else {
+      const held = this.quickSessionKey === cur.key ? this.quickSessionData : null;
+      const turns = quickSessionTurns(held, {
+        lang,
+        pending: this.quickPendingByKey.get(cur.key) || [],
+        sessionQuestion: cur.question,
+        sessionTurnsFn: sessionTurns,
+      });
+      const dark = isDarkTheme(t);
+      const showEarlier = Boolean(held?.earlier);
+      const turnEls = [];
+      if (showEarlier) {
+        const busyEarlier = this.quickEarlierLoading;
+        const errEarlier = this.quickEarlierError;
+        turnEls.push(center(h_flex().w_full().pb(4).justify_center().items_center()
+          .child(h_flex().id('quick-session-earlier').size(28).rounded(8).items_center().justify_center()
+            .text_color(errEarlier ? t.blocked : t.dim)
+            .when(!busyEarlier, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, clickCx) => this.readQuickSession(clickCx, { before: held.from })))
+            .child(busyEarlier ? svg(SPINNER).size(13).spin(900) : this.icon('earlier', 14)))));
+      }
+      if (this.quickSessionError && !held) {
+        turnEls.push(center(div().py(10).text_size(13).text_color(t.blocked).whitespace_normal().child(this.quickSessionError)));
+      } else if (this.quickSessionLoading && !held && !turns.length) {
+        turnEls.push(center(h_flex().py(16).gap(8).items_center().text_size(13).text_color(t.dim)
+          .child(svg(SPINNER).size(14).spin(900)).child(word(lang, 'sessionLoading'))));
+      } else if (!turns.length) {
+        turnEls.push(center(div().py(16).text_size(13).text_color(t.dim).child(word(lang, 'sessionEmpty'))));
+      } else {
+        turns.forEach((turn, idx) => {
+          if (turn.role === 'user') {
+            const { quotes: msgQuotes, text: bodyText } = splitQuotedMessage(turn.text || '');
+            const files = turn.files || [];
+            const open = this.quickBriefsOpen.has(turn.key);
+            const { long, preview } = msgQuotes.length ? briefPreview(bodyText) : turn;
+            const shownText = long && !open ? preview : bodyText;
+            const userSource = (bodyText || turn.text) ? this.messageSource('user', turn.key, bodyText || turn.text, turn.at, today) : null;
+            const remarkOpen = this.isInlineRemarkAnchor(turn.key);
+            const hovered = Boolean(userSource && (this.hoveredMsg === turn.key || remarkOpen));
+            const userAnchor = remarkOpen ? this.inlineRemarkAnchor(turn.key, t, cx) : null;
+            const bubble = v_flex().id(`quick-user-${turn.key}`).max_w('78%').px(14).py(10).gap(7)
+              .rounded_tl(16).rounded_tr(16).rounded_bl(16).rounded_br(5)
+              .bg(t.raised).text_color(t.foreground)
+              .when(!dark, el => el.border_1().border_color(t.border))
+              .when(Boolean(turn.pending), el => el.opacity(.7))
+              .when(msgQuotes.length > 0, el => el.child(v_flex().w_full().gap(4)
+                .children(msgQuotes.map((q, qi) => {
+                  const preview = quoteCardPreview(q.text, { maxLines: 2, maxWidthPx: 360, fontSize: 12 });
+                  const card = v_flex().id(`quick-bubble-q-${turn.key}-${qi}`).w_full().px(8).py(5).gap(2).rounded(8)
+                    .bg(t.surface).border_1().border_color(t.border)
+                    .child(div().text_size(11).text_color(t.dim).child(word(lang, 'quoteFrom', q.author || 'Agent', q.time)))
+                    .child(v_flex().children(preview.lines.map(line =>
+                      div().truncate().text_size(12).text_color(t.muted).child(line))));
+                  if (!q.reply) return card;
+                  return v_flex().w_full().gap(4).child(card)
+                    .child(this.renderMentionText(`quick-u-reply-${turn.key}-${qi}`, q.reply, t, cx, userSource));
+                }))))
+              .when(Boolean(shownText), el => el.child(this.renderMentionText(`quick-u-txt-${turn.key}`, shownText, t, cx, userSource)))
+              .when(long, el => el.child(h_flex().gap(4).items_center().cursor_pointer()
+                .text_size(11.5).text_color(t.dim).hover(s => s.text_color(t.foreground))
+                .on_click((_e, clickCx) => {
+                  if (this.quickBriefsOpen.has(turn.key)) this.quickBriefsOpen.delete(turn.key);
+                  else this.quickBriefsOpen.add(turn.key);
+                  clickCx?.notify?.();
+                })
+                .child(this.icon(open ? 'collapse' : 'expand', 12))
+                .child(word(lang, open ? 'fold' : 'unfoldMessage'))))
+              .when(files.length > 0, el => el.child(h_flex().flex_wrap().gap(6)
+                .children(files.map((p, fi) => this.fileCard(`quick-u-file-${turn.key}-${fi}`, p, t).bg(t.surface)))));
+            const metaWords = [turn.pending ? word(lang, 'sending') : '', clock(turn.at, today)].filter(Boolean).join(' · ');
+            turnEls.push(center(v_flex().id(`quick-turn-${turn.key}`).w_full().items_end().gap(3)
+              .child(h_flex().id(`quick-u-row-${turn.key}`).relative().w_full().justify_end().gap(6).items_center()
+                .on_hover((over, hoverCx) => this.setHoveredMsg(turn.key, over, hoverCx))
+                .when(hovered, el => el.child(this.quoteButton(userSource, t)))
+                .child(bubble)
+                .when(Boolean(userAnchor), el => el.child(userAnchor)))
+              .when(Boolean(metaWords), el => el.child(div().text_size(11).text_color(t.dim).child(metaWords)))));
+            return;
+          }
+
+          const isLast = idx === turns.length - 1;
+          const partEls = turn.parts.map(part => {
+            if (part.kind === 'text') {
+              const rawText = String(part.text || '');
+              const msgSource = this.messageSource('pm', part.key, rawText, turn.at, today);
+              const parsed = this.cachedParagraphs(rawText);
+              const paraBlocks = parsed?.blocks || [];
+              const multiPara = Boolean(parsed?.multi);
+              const win = this.partWindow(`quick-paragraphs-${this.quickId}-${part.key}`, paraBlocks.length, PARAGRAPHS_PER_PAGE);
+              let wholeNode = !multiPara
+                ? div().w_full().cursor_text().text_size(14).text_color(t.foreground)
+                    .child(this.renderMarkdownWithAgents(`quick-md-${part.key}`, viewMarkdown(rawText), t, cx, msgSource))
+                : v_flex().w_full().children(paraBlocks.slice(win.start, win.end).map((seg, n) => {
+                    const bi = win.start + n;
+                    const mt = this.paraGapTop(bi > 0 ? paraBlocks[bi - 1].kind : '', seg.kind);
+                    const displayMd = viewMarkdown(seg.markdown);
+                    if (!seg.quotable) {
+                      return div().w_full().when(mt > 0, el => el.mt(mt)).child(TextView.markdown(`quick-md-${part.key}-b${bi}`, displayMd));
+                    }
+                    const paraKey = `${part.key}#p${seg.index}`;
+                    const paraRemark = this.isInlineRemarkAnchor(paraKey);
+                    const paraActive = this.hoveredPara === paraKey || paraRemark;
+                    const paraAnchor = paraRemark ? this.inlineRemarkAnchor(paraKey, t, cx) : null;
+                    return h_flex().id(`quick-para-${part.key}-${seg.index}`).relative().w_full().when(mt > 0, el => el.mt(mt))
+                      .items_start().gap(4).pl(6).pr(2).py(2).rounded(6)
+                      .when(paraRemark, el => el.bg(withAlpha(t.accent, dark ? .11 : .08)))
+                      .when(!paraRemark && paraActive, el => el.bg(withAlpha(t.foreground, dark ? .04 : .035)))
+                      .on_hover((over, hoverCx) => this.setHoveredPara(paraKey, over, hoverCx))
+                      .child(div().flex_1().min_w(0).cursor_text().text_size(14).text_color(t.foreground)
+                        .child(this.renderMarkdownWithAgents(`quick-md-${part.key}-p${seg.index}`, displayMd, t, cx, msgSource)))
+                      .child(h_flex().w(22).h(22).flex_none().justify_end()
+                        .when(paraActive, el => el.child(this.paragraphQuoteButton(msgSource, seg, t))))
+                      .when(Boolean(paraAnchor), el => el.child(paraAnchor));
+                  }));
+              if (multiPara && win.last) wholeNode = wholeNode.child(this.partNavigation(win, t));
+              const visibleText = multiPara && win.last ? paraBlocks.slice(win.start, win.end).map(seg => seg.markdown).join('\n\n') : rawText;
+              const imgPreviews = this.renderInlineImagePreviews(`quick-${part.key}`, visibleText, t, cx, { maxWidth: 520, maxHeight: 280 });
+              const msgRemarkOpen = this.isInlineRemarkAnchor(part.key);
+              const msgHovered = this.hoveredMsg === part.key || msgRemarkOpen;
+              const msgAnchor = msgRemarkOpen ? this.inlineRemarkAnchor(part.key, t, cx) : null;
+              return h_flex().id(`quick-part-${part.key}`).relative().w_full().items_start().gap(6)
+                .on_hover((over, hoverCx) => this.setHoveredMsg(part.key, over, hoverCx))
+                .child(v_flex().flex_1().min_w(0).child(wholeNode).when(Boolean(imgPreviews), el => el.child(imgPreviews)))
+                .child(h_flex().w(24).h(26).flex_none().pt(2).justify_end()
+                  .when(msgHovered, el => el.child(this.quoteButton(msgSource, t, { whole: multiPara }))))
+                .when(Boolean(msgAnchor), el => el.child(msgAnchor));
+            }
+            if (part.kind === 'question') {
+              return renderQuickQuestionCard({
+                ui: { div, v_flex, h_flex },
+                theme: t,
+                lang,
+                part,
+                disabled: Boolean(cur.archived || this.quickSending),
+                onSelectOption: (reply, qid, clickCx) => this.sendQuickMessage(reply, clickCx, { question: qid }),
+                onOwnWords: clickCx => { this.quickInput?.focus?.(); clickCx?.notify?.(); },
+              });
+            }
+            const open = this.quickToolsOpen.has(part.key);
+            const head = h_flex().id(`quick-tools-${part.key}`).min_h(26).px(9).py(4).gap(6).rounded(7).items_center()
+              .cursor_pointer().bg(surf.pod).hover(s => s.bg(t.hover))
+              .on_click((_e, clickCx) => {
+                if (this.quickToolsOpen.has(part.key)) this.quickToolsOpen.delete(part.key);
+                else this.quickToolsOpen.add(part.key);
+                clickCx?.notify?.();
+              })
+              .child(this.icon(open ? 'expand' : 'chevron', 12).text_color(t.dim))
+              .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(part.label))
+              .when(part.errors > 0, el => el.child(div().flex_none().text_size(11).font_medium().text_color(t.blocked)
+                .child(word(lang, 'toolErrors', part.errors))));
+            if (!open) return head;
+            const body = v_flex().id(`quick-tools-body-${part.key}`).px(10).py(6).gap(5).rounded(7).bg(surf.podWell)
+              .children(part.calls.map((call, ci) => v_flex().id(`quick-call-${part.key}-${ci}`).gap(1)
+                .child(h_flex().gap(6).items_start()
+                  .child(div().flex_none().font_family('monospace').text_size(11.5).font_medium()
+                    .text_color(call.error ? t.blocked : t.muted).child(call.name))
+                  .when(Boolean(call.input), el => el.child(this.selectableText(`quick-call-in-${part.key}-${ci}`, call.input, null, true)
+                    .flex_1().min_w(0).text_size(11.5).text_color(t.foreground))))
+                .when(Boolean(call.output), el => el.child(this.selectableText(`quick-call-out-${part.key}-${ci}`, call.output, null, true)
+                  .w_full().text_size(11).text_color(call.error ? t.blocked : t.dim)))));
+            return v_flex().w_full().gap(4).child(head).child(body);
+          });
+          const footTime = clock(turn.at, today);
+          turnEls.push(center(v_flex().id(`quick-turn-${turn.key}`).w_full().gap(8)
+            .children(partEls)
+            .when(Boolean(footTime || (isLast && cur.status === 'working')), el => el.child(h_flex().gap(8).items_center()
+              .when(Boolean(footTime), s => s.child(div().font_family('monospace').text_size(11).text_color(t.dim).child(footTime)))
+              .when(Boolean(isLast && cur.status === 'working'), s => s.child(this.workingDots(t)))))));
+        });
+      }
+
+      const banner = cur.promotedTo
+        ? h_flex().px(12).py(7).gap(8).rounded(10).items_center().justify_between().bg(withAlpha(t.accent, surf.dark ? .14 : .09))
+            .child(div().text_size(12.5).text_color(t.foreground).child(word(lang, 'promotedBanner', cur.promotedTo)))
+            .child(h_flex().id('quick-open-promoted').h(24).px(9).rounded(6).items_center().cursor_pointer()
+              .bg(t.accent).text_size(11.5).font_medium().text_color(solidText(t.accent, t))
+              .on_click((_e, clickCx) => {
+                clickCx?.stop_propagation?.();
+                const pmKey = cur.sourceMachine ? `${cur.sourceMachine}/pm-${cur.promotedTo}` : `pm-${cur.promotedTo}`;
+                this.quickMode = false;
+                setShared(SHARED, cur.sourceMachine ? { pm: pmKey, machine: cur.sourceMachine } : { pm: pmKey });
+              })
+              .child(word(lang, 'openPromotedProject')))
+        : cur.archived
+          ? h_flex().px(12).py(7).gap(8).rounded(10).items_center().justify_between().bg(t.surface)
+              .child(div().text_size(12.5).text_color(t.muted).child(word(lang, 'quickArchivedBanner')))
+              .child(h_flex().id('quick-banner-restore').h(24).px(9).rounded(6).items_center().cursor_pointer()
+                .bg(surf.softChip).hover(s => s.bg(t.hover)).text_size(11.5).text_color(t.foreground)
+                .on_click((_e, clickCx) => { clickCx?.stop_propagation?.(); this.archiveQuickSession(false, clickCx); })
+                .child(word(lang, 'quickRestore')))
+          : null;
+
+      const floatingSelectionBar = this.floatingSelectionOverlay(t);
+      const fallbackSelectionBar = !floatingSelectionBar ? this.selectionPopover(t) : null;
+      const floatingInlineRemark = this.floatingInlineRemarkOverlay(t, cx);
+      mainArea = v_flex().id('quick-conversation-col').relative().flex_1().min_w(0).h_full()
+        .on_size_change(size => { this._convPaneSize = { width: size.width, height: size.height }; })
+        .on_mouse_down('left', (e, mCx) => this.recordConvPointerEvent(e, mCx))
+        .on_mouse_move((e, mCx) => this.recordConvPointerEvent(e, mCx))
+        .on_mouse_up('left', (e, mCx) => this.recordConvPointerEvent(e, mCx, { isUp: true }))
+        .on_window_mouse_up('left', (e, mCx) => this.recordConvPointerEvent(e, mCx, { isUp: true }))
+        .child(v_flex().id('quick-timeline').flex_1().min_h(0).pt(20).pb(20).gap(18).overflow_y_scrollbar()
+          .track_scroll(this.quickScroll)
+          .on_scroll_wheel((e, wheelCx) => {
+            if (e?.delta?.y) {
+              const hadSel = Boolean(this.selectionBar);
+              this.selectionBar = null;
+              if (this.inlineRemark && this.inlineRemark.anchorKind !== 'composer') {
+                const sc = shouldCloseInlineRemarkOnScroll(this.inlineRemarkScrollAccum, e.delta.y);
+                this.inlineRemarkScrollAccum = sc.accum;
+                if (sc.close) this.closeInlineRemark(wheelCx);
+              }
+              if (hadSel) wheelCx?.notify?.();
+            }
+          })
+          .children(turnEls))
+        .child(keepPress(center(v_flex().w_full().gap(6)
+          .when(Boolean(fallbackSelectionBar), el => el.child(h_flex().w_full().justify_end().child(fallbackSelectionBar)))
+          .when(Boolean(banner), el => el.child(banner))
+          .when(Boolean(this.quickActionError), el => el.child(div().px(10).py(6).rounded(8).bg(withAlpha(t.blocked, .14))
+            .text_size(12).text_color(t.blocked).whitespace_normal().child(this.quickActionError)))
+          .child(composerEl)), this.keyFocus).flex_none().pb(20).pt(4))
+        .when(Boolean(floatingSelectionBar), el => el.child(floatingSelectionBar))
+        .when(Boolean(floatingInlineRemark), el => el.child(floatingInlineRemark));
+    }
+
+    let sidePanel = null;
+    if (this.quickFilesOpen && cur) {
+      const previewImgTarget = this.quickSelectedFile && isPreviewableImage(this.quickSelectedFile) && cur.cwd && !cur.displayMachine
+        ? `${cur.cwd.replace(/\/+$/, '')}/${this.quickSelectedFile}`
+        : null;
+      const previewImgState = previewImgTarget ? this.imagePreviewState({ key: previewImgTarget, path: previewImgTarget, local: true }, cx) : null;
+      sidePanel = keepPress(renderScratchFilesPanel({
+        ui: {
+          div, svg, v_flex, h_flex, image, TextView,
+          icon: (n, s) => this.icon(n, s),
+          withTip: (k, el, tip, th, opts) => this.withTip(k, el, tip, th, opts),
+          selectableText: (id, txt, src, mono) => this.selectableText(id, txt, src, mono),
+          SPINNER,
+        },
+        theme: t,
+        lang,
+        session: cur,
+        filesData: this.quickFilesKey === cur.key ? this.quickFilesData : null,
+        loading: Boolean(this.quickFilesLoading),
+        error: this.quickFilesError || '',
+        selectedPath: this.quickSelectedFile || '',
+        preview: this.quickFilePreview,
+        previewLoading: Boolean(this.quickFilePreviewLoading),
+        copied: Boolean(this.quickCopiedAt && Date.now() - this.quickCopiedAt < 2500),
+        width: Math.min(440, Math.max(320, Math.floor((this.viewWidth || 1000) * 0.34))),
+        homeDir: home(),
+        filesScroll: this.quickFilesScroll,
+        previewScroll: this.quickPreviewScroll,
+        imageState: previewImgState,
+        actions: {
+          onSelectFile: (p, clickCx) => this.selectQuickFile(p, clickCx),
+          onCopyPath: clickCx => {
+            const p = this.quickFilesData?.cwd || cur.cwd || '';
+            if (p) {
+              clickCx?.write_to_clipboard?.(p);
+              this.quickCopiedAt = Date.now();
+              clickCx?.notify?.();
+              clickCx?.timer?.after?.(2000, tCx => { this.quickCopiedAt = 0; tCx?.notify?.(); });
+            }
+          },
+          onOpenFolder: () => {
+            const p = this.quickFilesData?.cwd || cur.cwd || '';
+            const argv = !cur.displayMachine ? quickOpenDirArgv(p, platform) : null;
+            if (argv) exec(argv[0], argv[1], { timeout: 10000 }).catch(() => {});
+          },
+          onOpenImageLightbox: clickCx => {
+            if (previewImgTarget && previewImgState?.entry) {
+              this.openImageLightbox({ key: previewImgTarget, path: previewImgTarget, local: true }, previewImgState.entry, clickCx);
+            }
+          },
+          onClose: clickCx => { this.quickFilesOpen = false; clickCx?.notify?.(); },
+        },
+      }), this.keyFocus);
+    }
+
+    const promoteModal = this.quickPromoteOpen && cur
+      ? renderQuickPromoteModal({
+          ui: { div, svg, v_flex, h_flex, Input, icon: (n, s) => this.icon(n, s), SPINNER },
+          theme: t,
+          lang,
+          session: cur,
+          nameValue: this.quickPromoteName || '',
+          folders: this.quickPromoteFolders || [],
+          folderInputValue: this.quickPromoteFolderInputValue || '',
+          gitInit: Boolean(this.quickPromoteGitInit),
+          busy: Boolean(this.quickPromoteBusy),
+          error: this.quickPromoteError || '',
+          nameInput: this.quickPromoteNameInput,
+          folderInput: this.quickPromoteFolderInput,
+          actions: {
+            onClose: clickCx => { this.quickPromoteOpen = false; clickCx?.notify?.(); },
+            onPickFolder: clickCx => this.pickQuickPromoteFolder(clickCx),
+            onAddFolderInput: clickCx => this.addQuickPromoteFolderFromInput(clickCx),
+            onRemoveFolder: (idx, clickCx) => {
+              this.quickPromoteFolders = (this.quickPromoteFolders || []).filter((_, i) => i !== idx);
+              clickCx?.notify?.();
+            },
+            onToggleGitInit: clickCx => { this.quickPromoteGitInit = !this.quickPromoteGitInit; clickCx?.notify?.(); },
+            onSubmit: clickCx => this.submitQuickPromote(cur, clickCx),
+          },
+        })
+      : null;
+
+    const deleteModal = this.quickDeleteConfirmId
+      ? renderQuickDeleteConfirmModal({
+          ui: { div, svg, v_flex, h_flex, icon: (n, s) => this.icon(n, s), SPINNER },
+          theme: t,
+          lang,
+          session: col.all.find(s => s.key === this.quickDeleteConfirmId) || cur,
+          busy: this.quickActionBusy === 'delete',
+          error: this.quickActionError || '',
+          actions: {
+            onCancel: clickCx => { this.quickDeleteConfirmId = ''; this.quickActionError = ''; clickCx?.notify?.(); },
+            onConfirm: clickCx => this.confirmDeleteQuickSession(clickCx),
+          },
+        })
+      : null;
+
+    const renameModal = this.quickRenameOpen
+      ? renderQuickRenameModal({
+          ui: { div, svg, v_flex, h_flex, Input, icon: (n, s) => this.icon(n, s), SPINNER },
+          theme: t,
+          lang,
+          value: this.quickRenameValue || '',
+          input: this.quickRenameInput,
+          busy: this.quickActionBusy === 'rename',
+          error: this.quickActionError || '',
+          actions: {
+            onCancel: clickCx => { this.quickRenameOpen = false; this.quickActionError = ''; clickCx?.notify?.(); },
+            onSubmit: clickCx => this.submitQuickRename(clickCx),
+          },
+        })
+      : null;
+
+    return root.child(
+      v_flex().id('pm-quick-root').size_full().min_w(0).min_h(0)
+        .when(Boolean(standaloneHeader), el => el.child(standaloneHeader))
+        .child(tabStrip)
+        .child(h_flex().flex_1().min_w(0).min_h(0)
+          .child(mainArea)
+          .when(Boolean(sidePanel), el => el.child(sidePanel)))
+        .when(Boolean(promoteModal), el => el.child(promoteModal))
+        .when(Boolean(deleteModal), el => el.child(deleteModal))
+        .when(Boolean(renameModal), el => el.child(renameModal))
+        .when(Boolean(this.imageLightbox), el => el.child(this.renderImageLightbox(cx, { inProject: true }))),
+    );
+  }
+
   render(cx) {
     if (this.lightboxOverlayMode) return this.renderImageLightbox(cx);
-    if (this.agentWindow === 'titlebar' || this.agentWindow === 'chat') return this.renderAgentWindow(cx);
+    if (this.agentWindow === 'titlebar' || this.agentWindow === 'chat') return this.withRenderSnapshot(() => this.renderAgentWindow(cx));
     if (this.headerOnly) return this.renderHeaderOnly(cx);
     const t = theme();
     this.lang = this.state.lang;
@@ -12808,6 +16260,59 @@ export default class PmProject extends View {
     const ref = projectRef(rawRef), wanted = ref.key;
     const shellOnly = this._shellOnlyRender === true;
     this._shellOnlyRender = false;
+    const onStage = findStage(layout())?.active === 'pm-project';
+    if (onStage && !this.onStage) cx.timer.after(0, () => this.keyFocus.focus());
+    if (!onStage && this.onStage) {
+      this.clearHoverNow(null); this.clearParaHoverNow(null); this.resetInlineRemarkState(); this.searchOpen = false;
+      cx.timer.after(0, () => { this.inlineRemarkInput?.set_value(''); });
+      this.resetFoldersPopoverState();
+      this.resetAdvisorPopoverState();
+      this.imageLightbox = null;
+      if (this.lightboxOverlayId) { this.closeOverlayIds([this.lightboxOverlayId], cx, { defer: true }); this.lightboxOverlayId = ''; }
+      this.closeAllAgentWindows(cx, { defer: true });
+    }
+    this.onStage = onStage;
+    this.syncWinEvents(cx);
+    this.syncHeaderAction(cx);
+    const root = h_flex().id('pm-project-root').relative().size_full().min_w(0).min_h(0).overflow_hidden()
+      .bg(t.canvas).text_size(14).text_color(t.foreground)
+      .track_focus(this.keyFocus).on_key_down((e, cx) => this.handleKeyDown(e, cx))
+      .on_mouse_move((e, cx) => this.gripMove(e, cx))
+      .on_mouse_up('left', (_e, cx) => this.gripUp(cx))
+      .on_hover((hovered, cx) => {
+        if (!hovered) {
+          this.gripUp(cx);
+          this.clearParaHoverNow(cx);
+          if (this.hoverKey) { this.hoverKey = ''; this.notifyPanes(cx, { shell: false, conv: true, side: true }); }
+        }
+      })
+      .on_size_change((size, cx) => {
+        const wide = size.width >= SPLIT_WIDE_MIN;
+        this.high = size.height;
+        let changed = false;
+        if (wide !== this.wide) { this.wide = wide; changed = true; }
+        if (size.width !== this.viewWidth) { this.viewWidth = size.width; changed = true; }
+        if (size.height !== this.viewHeight) {
+          this.viewHeight = size.height;
+          if (this.advisorOpen) changed = true;
+        }
+        if (changed && !this.quickMode) this.notifyPanes(cx, { shell: true, conv: true, side: true });
+        else if (changed) cx.notify();
+        // The first measure places the panel; only later changes slide.
+        if (!this.measuring) { this.measuring = true; cx.timer.after(60, tCx => { this.measured = true; if (!this.quickMode) this.notifyShell(tCx); else tCx.notify(); }); }
+      });
+    if (isQuickRef(rawRef)) {
+      this.syncQuickEntry(rawRef, cx);
+      return this.withRenderSnapshot(() => this.renderQuickView(root, t, cx));
+    }
+    if (this.quickMode) {
+      this.quickMode = false;
+      this.quickMachineMenuOpen = false;
+      this.quickModelMenuOpen = false;
+      this.quickPromoteOpen = false;
+      this.quickDeleteConfirmId = '';
+      this.quickRenameOpen = false;
+    }
     if (ref.machine !== this.machine) {
       // A project on another machine (or back here): that machine's ledger, read now.
       // The language stays until that ledger gives its own.
@@ -12828,20 +16333,24 @@ export default class PmProject extends View {
       this.memorySlug = ''; this.memoryData = null; this.memoryRead = false; this.memoryStale = false; this.memoryError = '';
       this.memoryBusy = ''; this.memoryNoticeError = ''; this.deletedBanner = null;
       this.mention = null; this.mentionDismissed = null;
+      this.slash = null; this.slashDismissed = false;
       this.searchOpen = false; this.searchQuery = ''; this.searchScope = 'all'; this.searchIndex = 0; this.searchKey = '';
       this.inlineFilterOpen = false;
       this.imageLightbox = null;
       if (this.lightboxOverlayId) { this.closeOverlayIds([this.lightboxOverlayId], cx, { defer: true }); this.lightboxOverlayId = ''; }
       this.jumpTarget = null; this.flash = ''; this.flashPara = ''; this.flashTone = 'blocked';
       this.quotes = []; this.hoveredMsg = ''; this.hoverClipboard = null; this.selectionBar = null; this.lastBlocks = [];
+      this.resetInlineRemarkState();
       this.clearParaHoverNow(null);
       this.repoFilesSlug = ''; this.repoFilesRepo = ''; this.repoFilesSig = ''; this.repoFiles = []; this.repoFilesRead = false; this.repoFilesLoading = false; this.repoFilesAgain = false; this.repoFilesError = ''; this.repoFilesTruncated = false; this.repoFilesAt = 0;
       this.resetFoldersPopoverState();
+      this.resetAdvisorPopoverState();
       this.resetLibraryDocState();
       this.resetRenderCaches();
       if (!this.bringingBack) { this.bringBackOpen = false; this.bringBackProgress = null; }
       cx.timer.after(0, cx => {
         this.searchInput?.set_value('');
+        this.inlineRemarkInput?.set_value('');
         if (findStage(layout())?.active === 'pm-project') this.keyFocus?.focus?.();
         this.refresh(cx);
       });
@@ -12873,15 +16382,18 @@ export default class PmProject extends View {
       this.memoryQuery = ''; this.memoryBusy = ''; this.memoryNoticeError = ''; this.deletedBanner = null;
       this.docFindOpen = false; this.docFindQuery = ''; this.docJumpQuery = ''; this.docMatchPos = 0;
       this.mention = null; this.mentionDismissed = null;
+      this.slash = null; this.slashDismissed = false;
       this.searchOpen = false; this.searchQuery = ''; this.searchScope = 'all'; this.searchIndex = 0; this.searchKey = '';
       this.inlineFilterOpen = false;
       this.imageLightbox = null;
       if (this.lightboxOverlayId) { this.closeOverlayIds([this.lightboxOverlayId], cx, { defer: true }); this.lightboxOverlayId = ''; }
       this.jumpTarget = null;
       this.quotes = []; this.hoveredMsg = ''; this.hoverClipboard = null; this.selectionBar = null; this.lastBlocks = [];
+      this.resetInlineRemarkState();
       this.clearParaHoverNow(null);
       this.repoFilesSlug = ''; this.repoFilesRepo = ''; this.repoFilesSig = ''; this.repoFiles = []; this.repoFilesRead = false; this.repoFilesLoading = false; this.repoFilesAgain = false; this.repoFilesError = ''; this.repoFilesTruncated = false; this.repoFilesAt = 0;
       this.resetFoldersPopoverState();
+      this.resetAdvisorPopoverState();
       this.resetLibraryDocState();
       this.resetRenderCaches();
       this.seen = null; this.count = 0; this.settle = 0; this.away = false; this.rise = 0; this.heights = new Map();
@@ -12900,6 +16412,7 @@ export default class PmProject extends View {
         this.docEditorInput?.set_value('');
         this.folderAliasInput?.set_value('');
         this.folderRemoteInput?.set_value('');
+        this.inlineRemarkInput?.set_value('');
         this.showMainDraft();
         this.hydrateSideTabs(wanted, cx);
         this.readLog(cx);
@@ -12909,44 +16422,10 @@ export default class PmProject extends View {
         this.notifyPanes(cx, { shell: true, conv: true, side: true });
       });
     }
-    const onStage = findStage(layout())?.active === 'pm-project';
-    if (onStage && !this.onStage) cx.timer.after(0, () => this.keyFocus.focus());
-    if (!onStage && this.onStage) {
-      this.clearHoverNow(null); this.clearParaHoverNow(null); this.searchOpen = false;
-      this.resetFoldersPopoverState();
-      this.imageLightbox = null;
-      if (this.lightboxOverlayId) { this.closeOverlayIds([this.lightboxOverlayId], cx, { defer: true }); this.lightboxOverlayId = ''; }
-      this.closeAllAgentWindows(cx, { defer: true });
-    }
-    this.onStage = onStage;
     if (rawRef?.thread && rawRef?.jumpSeq && rawRef.jumpSeq !== this.lastJumpSeq) {
       this.lastJumpSeq = rawRef.jumpSeq;
       this._pendingJumpThread = String(rawRef.thread);
     }
-    this.syncWinEvents(cx);
-    this.syncHeaderAction(cx);
-    const root = h_flex().id('pm-project-root').relative().size_full().min_w(0).min_h(0).overflow_hidden()
-      .bg(t.canvas).text_size(14).text_color(t.foreground)
-      .track_focus(this.keyFocus).on_key_down((e, cx) => this.handleKeyDown(e, cx))
-      .on_mouse_move((e, cx) => this.gripMove(e, cx))
-      .on_mouse_up('left', (_e, cx) => this.gripUp(cx))
-      .on_hover((hovered, cx) => {
-        if (!hovered) {
-          this.gripUp(cx);
-          this.clearParaHoverNow(cx);
-          if (this.hoverKey) { this.hoverKey = ''; this.notifyPanes(cx, { shell: false, conv: true, side: true }); }
-        }
-      })
-      .on_size_change((size, cx) => {
-        const wide = size.width >= SPLIT_WIDE_MIN;
-        this.high = size.height;
-        let changed = false;
-        if (wide !== this.wide) { this.wide = wide; changed = true; }
-        if (size.width !== this.viewWidth) { this.viewWidth = size.width; changed = true; }
-        if (changed) this.notifyPanes(cx, { shell: true, conv: true, side: true });
-        // The first measure places the panel; only later changes slide.
-        if (!this.measuring) { this.measuring = true; cx.timer.after(60, tCx => { this.measured = true; this.notifyShell(tCx); }); }
-      });
     const pm = this.pm();
     if (!pm) {
       this.ringAction = null;
@@ -13019,7 +16498,7 @@ export default class PmProject extends View {
 
     // Fast path for shell-only updates (drag move, grip hover, transition timers) when retained child Entities are active:
     // zero JS rebuild of the conversation timeline or side split content tree.
-    if (shellOnly && this._convEntity && this._sideEntity && !this.searchOpen && !this.imageLightbox && !this.foldersOpen) {
+    if (shellOnly && this._convEntity && this._sideEntity && !this.searchOpen && !this.imageLightbox && !this.foldersOpen && !this.advisorOpen) {
       const mainSlot = v_flex().id('pm-main-slot').flex_1().min_w(0).h_full().child(this._convEntity);
       const panelEl = this.buildPanelShell(pm, t, today, cx, { open, layout: splitLayout, dragging });
       return root.child(mainSlot).child(panelEl);
@@ -13029,16 +16508,7 @@ export default class PmProject extends View {
       this.hydratedQueues.add(this.pmName);
       this.pending = this.hydrateQueue(this.pmName);
     }
-    this._inRender = true;
-    this._renderTerms = machineView(terminals(), this.machine);
-    this._renderTermsMachine = this.machine;
-    this._renderLive = machineView(agents(), this.machine);
-    this._renderLiveMachine = this.machine;
-    this._renderProjTasks = null;
-    this._renderSpacesTabs = null;
-    this._renderTaskNumIdx = null;
-    this._renderMdLinkMap = null;
-    try {
+    return this.withRenderSnapshot(() => {
       const pmTerm = this.pmTerminal();
       const pmStatus = pmLiveStatus(pmTerm, this.live());
       const activeTurn = this.activePmTurn();
@@ -13115,6 +16585,7 @@ export default class PmProject extends View {
         }
         return root.child(mainSlot).child(panelEl)
           .when(Boolean(this.foldersOpen), el => el.child(this.renderFoldersPopover(pm, t, cx)))
+          .when(Boolean(this.advisorOpen), el => el.child(this.renderAdvisorPopover(pm, t, cx)))
           .when(Boolean(this.searchOpen), el => el.child(this.projectSearchOverlay(pm, this.items || [], t, today, cx)))
           .when(Boolean(this.imageLightbox), el => el.child(this.renderImageLightbox(cx, { inProject: true })));
       }
@@ -13129,18 +16600,9 @@ export default class PmProject extends View {
       }
       return root.child(mainEl).child(panelEl)
         .when(Boolean(this.foldersOpen), el => el.child(this.renderFoldersPopover(pm, t, cx)))
+        .when(Boolean(this.advisorOpen), el => el.child(this.renderAdvisorPopover(pm, t, cx)))
         .when(Boolean(this.searchOpen), el => el.child(this.projectSearchOverlay(pm, this.items || [], t, today, cx)))
         .when(Boolean(this.imageLightbox), el => el.child(this.renderImageLightbox(cx, { inProject: true })));
-    } finally {
-      this._inRender = false;
-      this._renderTerms = null;
-      this._renderTermsMachine = null;
-      this._renderLive = null;
-      this._renderLiveMachine = null;
-      this._renderProjTasks = null;
-      this._renderSpacesTabs = null;
-      this._renderTaskNumIdx = null;
-      this._renderMdLinkMap = null;
-    }
+    });
   }
 }

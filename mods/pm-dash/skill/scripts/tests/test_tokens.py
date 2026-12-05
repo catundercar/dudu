@@ -24,7 +24,7 @@ if str(TESTS_DIR) not in sys.path:
 
 from fakes import FakeClock, make_ctx, run_main  # noqa: E402
 from pmlib.agents.sessions import claude_folder  # noqa: E402
-from pmlib.views.tokens import token_analytics  # noqa: E402
+from pmlib.views.tokens import estimate_cost_and_savings, token_analytics  # noqa: E402
 from pmlib.views.tokens_cache import (  # noqa: E402
     parse_agy_line,
     parse_claude_line,
@@ -244,6 +244,30 @@ class ParserUnitTests(unittest.TestCase):
         vals = next(v for k, v in deltas.items() if k[1] == "deepseek/deepseek-flash")
         self.assertEqual(vals[:7], [1, 1, 7500, 200, 9000, 0, 0])
         self.assertAlmostEqual(vals[7], 0.0125, places=6)
+
+    def test_net_cache_savings_deducts_write_surcharge(self):
+        # claude-opus: input=$5.0, cache_read=$0.50 (saves $4.50/M), cw_5m=$6.25 (+$1.25/M surcharge), cw_1h=$10.0 (+$5.0/M surcharge)
+        _, net_save = estimate_cost_and_savings(
+            "claude-opus-4-6",
+            input_tok=0,
+            output_tok=0,
+            cache_read_tok=1_000_000,
+            cache_write_5m_tok=400_000,
+            cache_write_1h_tok=100_000,
+        )
+        # Gross read discount = $4.50; write surcharge = 0.4 * $1.25 + 0.1 * $5.00 = $1.00 -> net = $3.50
+        self.assertAlmostEqual(net_save, 3.50, places=6)
+
+        # Write-only turn (0 read, 1M 5m write) yields negative raw delta (-$1.25), clamped to $0.0 at KPI rollup
+        _, write_only_delta = estimate_cost_and_savings(
+            "claude-opus-4-6",
+            input_tok=0,
+            output_tok=0,
+            cache_read_tok=0,
+            cache_write_5m_tok=1_000_000,
+            cache_write_1h_tok=0,
+        )
+        self.assertAlmostEqual(write_only_delta, -1.25, places=6)
 
 
 class TokenAnalyticsIntegrationTests(unittest.TestCase):
@@ -1004,6 +1028,60 @@ class TokenAnalyticsIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(projs["__all__"]["ranges"]["all"]["kpi"]["total_tokens"], proj_sum)
             self.assertEqual(projs["__all__"]["ranges"]["all"]["kpi"]["total_tokens"], 3500)
+
+    def test_write_only_net_cache_savings_clamped_to_zero_and_contract_version(self):
+        now_dt = datetime.datetime(2026, 11, 28, 14, 30, 0)
+        ts_today = _iso_utc(now_dt - datetime.timedelta(minutes=5))
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ctx, repo, wt = self._seed_project(tmp, now_dt)
+            c_wt = ctx.claude_projects / claude_folder(wt)
+            _write_jsonl(c_wt / "work-sid-1.jsonl", [{
+                "type": "assistant",
+                "timestamp": ts_today,
+                "cwd": str(wt),
+                "sessionId": "work-sid-1",
+                "message": {
+                    "id": "wo-1",
+                    "model": "claude-opus-4-6",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 50,
+                        "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 1_000_000,
+                        "cache_creation": {"ephemeral_5m_input_tokens": 1_000_000, "ephemeral_1h_input_tokens": 0},
+                    },
+                },
+            }])
+            c_pm = ctx.claude_projects / claude_folder(repo)
+            _write_jsonl(c_pm / "pm-sid-1.jsonl", [{
+                "type": "assistant",
+                "timestamp": ts_today,
+                "cwd": str(repo),
+                "sessionId": "pm-sid-1",
+                "message": {
+                    "id": "pm-wo-1",
+                    "model": "claude-opus-4-6",
+                    "usage": {
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 200_000,
+                        "cache_creation": {"ephemeral_5m_input_tokens": 200_000, "ephemeral_1h_input_tokens": 0},
+                    },
+                },
+            }])
+            data = token_analytics(ctx)
+            self.assertEqual(data["contract_version"], 1)
+            sl = data["projects"]["alpha"]["ranges"]["today"]
+            self.assertEqual(sl["kpi"]["cache_savings_usd"], 0.0)
+            self.assertEqual(sl["pm"]["cache_savings_usd"], 0.0)
+            for row in sl["by_model"]:
+                self.assertEqual(row["cache_savings_usd"], 0.0)
+            for row in sl["by_task"]:
+                self.assertEqual(row["cache_savings_usd"], 0.0)
+            for row in sl["by_agent"]:
+                self.assertEqual(row["cache_savings_usd"], 0.0)
 
 
 if __name__ == "__main__":

@@ -94,6 +94,23 @@ class EvaluateDependsOnTest(unittest.TestCase):
         self.assertEqual(deps.format_dep_item(info["missing"][0]), "ghost (missing!)")
         self.assertEqual(deps.format_dep_summary(info), "blocked by broken dep: ghost (missing!)")
 
+    def test_resolved_items_include_number_and_handle_cancelled(self):
+        by_id = {
+            "dudu-ios": {"id": "dudu-ios", "number": 399, "status": "merged", "title": "iOS 动效"},
+            "dudu-old": {"id": "dudu-old", "number": 401, "status": "cancelled", "title": "取消的任务"},
+            "dudu-no-num": {"id": "dudu-no-num", "status": "done", "title": "无编号"},
+        }
+        info = deps.evaluate_depends_on(
+            {"id": "t403", "status": "done", "depends_on": ["dudu-ios", "dudu-old", "dudu-no-num"]},
+            by_id,
+        )
+        self.assertEqual(info["items"][0]["number"], 399)
+        self.assertEqual(info["items"][0]["state"], "met")
+        self.assertEqual(info["items"][0]["status"], "merged")
+        self.assertEqual(info["items"][1]["number"], 401)
+        self.assertEqual(info["items"][1]["state"], "abandoned")
+        self.assertNotIn("number", info["items"][2])
+
 
 class ParseAndValidateDependsOnTest(unittest.TestCase):
     def test_none_and_empty_inputs(self):

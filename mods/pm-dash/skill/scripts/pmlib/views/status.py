@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import sys
 
+from ..project.readmodel import Projects
+from ..project import task_diff
 from ..commands.emit import exit_with
 from ..context import Context
 from ..discord import DiscordMirror
@@ -185,7 +187,7 @@ def cmd_status(a, ctx=None):
                 continue
             if isinstance(rec, dict) and rec.get("runtime") == "hc":
                 hc_recs.append(rec)
-    in_hc = [pm for pm in (projects.hc_pm(r.get("repo") or "") for r in hc_recs) if pm]
+    in_hc = [pm for pm in (projects.hc_pm(r.get("repo") or registration_slug(r)) for r in hc_recs) if pm]
     live_hc_by_name = {pm["name"]: pm for pm in in_hc}
     for pm in in_hc:
         ctx.out.line(f"  {pm['name']}  {pm['pane_id']}{' (this session)' if pm['pane_id'] == ctx.pane else ''}  "
@@ -352,8 +354,21 @@ def cmd_diff(a, ctx=None):
     except (StoreError, IdentityError):
         raise
     except PmError as e:
+        if getattr(a, "json", False):
+            ctx.out.json(task_diff.error("not_found"))
+            raise SystemExit(1)
         exit_with(ctx, e)
     a.id = task["id"]
+    if getattr(a, "json", False):
+        try:
+            projects = Projects(ctx.store, sessions=ctx.agents.sessions_reader())
+            data = projects.change(ctx.store.task_project_slug(task), a.id, format="task-diff-v1",
+                                   limit=a.limit, commit=a.commit, **task_diff.selectors(a))
+        except (ValueError, PmError) as exc:
+            ctx.out.json(task_diff.error(exc.code if isinstance(exc, task_diff.DiffError) else "not_found"))
+            raise SystemExit(1)
+        ctx.out.line(json.dumps(data, ensure_ascii=True, separators=(",", ":")))
+        return
     worktree, branch = task.get("worktree"), task.get("branch")
     repo = worktree if worktree and Path(worktree).is_dir() else task["repo"]
     if not branch:
@@ -468,5 +483,9 @@ def register_status_views(sub):
     so.add_argument("--closed", action="store_true", help="closed tasks too (done, merged, released, …)")
     so.add_argument("--repo", default=".")
     df = sub.add_parser("diff", help="what a task's branch changes: the diffstat and line totals, no diff text")
+    task_diff.options(df)
+    df.add_argument("--json", action="store_true")
+    df.add_argument("--commit")
+    df.add_argument("--limit", type=int, default=200)
     df.add_argument("id")
     sub.add_parser("find").add_argument("--repo", default=".")

@@ -114,11 +114,11 @@ class ModErrorContractTest(unittest.TestCase):
         self.assertIn("not a task id", bad_id.stderr)
 
         # 9: is not supported
-        (self.ledger / "tasks" / "demo-codex.json").write_text(json.dumps({
-            "id": "demo-codex", "title": "Codex", "project": "demo", "repo": str(self.repo),
-            "status": "in_progress", "worker": {"kind": "codex"}, "updated": "2026-11-22 10:00",
+        (self.ledger / "tasks" / "demo-gemini.json").write_text(json.dumps({
+            "id": "demo-gemini", "title": "Gemini", "project": "demo", "repo": str(self.repo),
+            "status": "in_progress", "worker": {"kind": "gemini"}, "updated": "2026-11-22 10:00",
         }), encoding="utf-8")
-        unsup = _run_pm("project", "session", "demo-codex", ledger=self.ledger)
+        unsup = _run_pm("project", "session", "demo-gemini", ledger=self.ledger)
         self.assertNotEqual(unsup.returncode, 0)
         self.assertIn("is not supported", unsup.stderr)
 

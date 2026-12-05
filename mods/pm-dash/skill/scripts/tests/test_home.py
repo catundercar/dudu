@@ -52,6 +52,7 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(h.discord_config, ROOT / "discord.json")
         self.assertEqual(h.discord_log, ROOT / "discord.log")
         self.assertEqual(h.mcp, ROOT / "mcp")
+        self.assertEqual(h.quick, ROOT / "quick")
         self.assertEqual(h.store_dirs(), (ROOT, ROOT / "pms", ROOT / "tasks", ROOT / "projects"))
 
     def test_one_file_or_folder_by_name(self):
@@ -98,6 +99,16 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(h.inbox_watch_lock("pm-dudu"), ROOT / "inbox" / "pm-dudu.watch.lock")
         self.assertEqual(h.inbox_watch_states("pm-dudu"), ROOT / "inbox" / "pm-dudu.watch-states.json")
         self.assertEqual(h.memory_dir(), ROOT / "memory")
+        qk = h.quick_session("q-20261129-abcd")
+        self.assertIsInstance(qk, home.QuickSessionFiles)
+        self.assertEqual(qk.root, ROOT / "quick" / "q-20261129-abcd")
+        self.assertEqual(os.fspath(qk), str(ROOT / "quick" / "q-20261129-abcd"))
+        self.assertEqual(qk.session, ROOT / "quick" / "q-20261129-abcd" / "session.json")
+        self.assertEqual(qk.session_lock, ROOT / "quick" / "q-20261129-abcd" / "session.lock")
+        self.assertEqual(qk.prompts, ROOT / "quick" / "q-20261129-abcd" / "prompts.jsonl")
+        self.assertEqual(qk.settings, ROOT / "quick" / "q-20261129-abcd" / "settings.json")
+        self.assertEqual(qk.attachments, ROOT / "quick" / "q-20261129-abcd" / "attachments")
+        self.assertEqual(qk.work, ROOT / "quick" / "q-20261129-abcd" / "work")
 
     def test_folders_given_one_by_one_are_not_derived_from_root(self):
         # Tests point TASKS, PMS or PROJECTS somewhere of their own; each folder keeps what it was given.

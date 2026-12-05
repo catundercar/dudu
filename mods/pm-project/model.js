@@ -1,53 +1,169 @@
+import { normalizeChangeSummary, normalizeChangeFiles, normalizeChangePatch } from './shared/normalize/taskDiff.js';
 // Pure parts of the project view: the conversation log turned into a timeline,
 // the waiting count, optimistic bubbles, and the words in both languages.
 
-export const STEP_LABEL_UNITS = 24; // ~12 CJK chars or 24 ASCII chars for short step labels
-export const PLAN_STRINGS = {
-  en: {
-    reviewing: 'Reviewing',
-    planTitle: 'Steps',
-    planProgress: (done, total) => `${done}/${total}`,
-    planAutoReview: 'Auto-review',
-    planAutoReviewTip: 'Auto-starts an independent reviewer on commit',
-    planNoReview: 'No review',
-    planNoReviewTip: 'No code review in this task plan',
-    planRound: n => `R${n}`,
-    planFoldedRounds: n => n === 1 ? 'R1' : `R1–${n}`,
-    planFallbackWork: 'Work',
-    planFallbackReview: 'Review',
-    planFallbackDone: 'Done',
-    planPostStep: (done, total, step) => `${done}/${total} · ${step}`,
-    depsTitle: 'Waiting',
-    depsReady: 'Ready to dispatch',
-    depsJumpTip: title => `Open ${title}`,
-    depsAbandoned: 'Abandoned',
-    depsMissing: 'Missing',
-    substepsFoldTip: (done, total) => `${done}/${total} sub-steps`,
-    detailReviewStepTip: 'Click to toggle review window',
-  },
-  zh: {
-    reviewing: '审查中',
-    planTitle: '步骤',
-    planProgress: (done, total) => `${done}/${total}`,
-    planAutoReview: '自动审',
-    planAutoReviewTip: '提交后自动拉起独立审查',
-    planNoReview: '免审',
-    planNoReviewTip: '本任务计划不含代码审查',
-    planRound: n => `第${n}轮`,
-    planFoldedRounds: n => n === 1 ? '第1轮' : `第1-${n}轮`,
-    planFallbackWork: '执行',
-    planFallbackReview: '审查',
-    planFallbackDone: '完成',
-    planPostStep: (done, total, step) => `${done}/${total} · ${step}`,
-    depsTitle: '等待',
-    depsReady: '可以派了',
-    depsJumpTip: title => `跳转到 ${title}`,
-    depsAbandoned: '已放弃',
-    depsMissing: '不存在',
-    substepsFoldTip: (done, total) => `${done}/${total} 个子步骤`,
-    detailReviewStepTip: '点击开关审查小窗',
-  },
-};
+import { normalizeOperations } from './shared/normalize/state.js';
+import {
+  withAlpha,
+  isDarkTheme,
+  mixHex,
+  tonalSurfaces,
+  solidText,
+} from './shared/tokens/surfaces.js';
+import {
+  DEFAULT_ADVISOR_MAX_CALLS, ADVISOR_PROFILE_INHERIT, ADVISOR_PROFILE_OFF,
+  normalizeAdvisorProfileValue, readAdvisorMaxCalls as strictPositiveInt, buildAdviseConfigArgv,
+} from './shared/domain/advisor.js';
+export {
+  DEFAULT_ADVISOR_MAX_CALLS, ADVISOR_MAX_CALLS_MIN, ADVISOR_MAX_CALLS_MAX,
+  ADVISOR_PROFILE_INHERIT, ADVISOR_PROFILE_OFF, buildAdviseConfigArgv,
+} from './shared/domain/advisor.js';
+import {
+  QUOTE_LIMIT, normalizeQuoteRange, quoteScope, normalizeQuote, quoteDedupeKey,
+  normalizeQuotes, formatQuotedMessage,
+} from './shared/domain/quotes.js';
+export {
+  QUOTE_LIMIT, QUOTE_SCOPES, normalizeQuoteRange, quoteScope, normalizeQuote,
+  quoteDedupeKey, formatQuotedMessage, splitQuotedMessage,
+} from './shared/domain/quotes.js';
+import { extractMentionLinks } from './shared/domain/mentions.js';
+import { SLASH_COMMANDS, detectSlashTrigger } from './shared/domain/slash.js';
+export { SLASH_COMMANDS } from './shared/domain/slash.js';
+import { taskBucket, projectArchiveIndex } from './shared/domain/taskBuckets.js';
+import { folderName } from './shared/domain/paths.js';
+import {
+  terminalFor,
+  terminalTargetFor,
+  focusPlan,
+  DEFAULT_COMPACT_TOKENS,
+  DEFAULT_ROTATE_TOKENS,
+  resolveCompactTokens,
+  resolveRotateTokens,
+  contextTokens,
+  contextShort,
+  contextLabel,
+  pmContextLevel,
+  pmContextTip,
+} from './shared/domain/terminals.js';
+import {
+  foldReviews,
+  disconnected,
+  isClosedTask,
+  reviewWorking,
+  waitingCount,
+  lostSummary,
+  taskNumber,
+  formatTaskNumber,
+  cleanTaskLog,
+  taskDependencies,
+} from './shared/domain/threads.js';
+import {
+  STEP_LABEL_UNITS,
+  PLAN_STRINGS,
+  inferStepAnchor,
+  parsePlanItems,
+  taskSteps,
+  isPostGateTask,
+} from './shared/domain/steps.js';
+import { projectName, age } from './shared/domain/merge.js';
+import {
+  TOOLTIP_MAX_WIDTH,
+  TOOLTIP_MIN_WIDTH,
+  TOOLTIP_MAX_LINES,
+  TOOLTIP_FONT_SIZE,
+  TOOLTIP_LINE_HEIGHT,
+  TOOLTIP_PAD_X,
+  TOOLTIP_PAD_Y,
+  TOOLTIP_MARGIN,
+  TOOLTIP_GAP,
+  charEmWidth,
+  measureEm,
+  tooltipMaxWidth,
+  wrapTooltipText,
+  clampTooltipRect,
+  tooltipLayout,
+  windowControlButtons,
+} from './shared/domain/ui.js';
+import {
+  LEDGER_HOME_SH,
+  PM_SCRIPTS,
+  remotePmArgv,
+  REMOTE_PROBE_SH,
+  REMOTE_LIST_DIRS_SH,
+  REMOTE_MKDIR_SH,
+  parseRemoteProbe,
+  parseRemoteDirs,
+} from './shared/runtime/remote.js';
+
+export {
+  withAlpha,
+  isDarkTheme,
+  mixHex,
+  tonalSurfaces,
+  solidText,
+} from './shared/tokens/surfaces.js';
+export { folderName } from './shared/domain/paths.js';
+export {
+  terminalFor,
+  terminalTargetFor,
+  focusPlan,
+  DEFAULT_COMPACT_TOKENS,
+  DEFAULT_ROTATE_TOKENS,
+  resolveCompactTokens,
+  resolveRotateTokens,
+  contextTokens,
+  contextShort,
+  contextLabel,
+  pmContextLevel,
+  pmContextTip,
+} from './shared/domain/terminals.js';
+export {
+  foldReviews,
+  disconnected,
+  isClosedTask,
+  reviewWorking,
+  waitingCount,
+  lostSummary,
+  taskNumber,
+  formatTaskNumber,
+  cleanTaskLog,
+  taskDependencies,
+} from './shared/domain/threads.js';
+export {
+  STEP_LABEL_UNITS,
+  PLAN_STRINGS,
+  inferStepAnchor,
+  parsePlanItems,
+  taskSteps,
+  isPostGateTask,
+} from './shared/domain/steps.js';
+export { projectName, age } from './shared/domain/merge.js';
+export {
+  TOOLTIP_MAX_WIDTH,
+  TOOLTIP_MIN_WIDTH,
+  TOOLTIP_MAX_LINES,
+  TOOLTIP_FONT_SIZE,
+  TOOLTIP_LINE_HEIGHT,
+  TOOLTIP_PAD_X,
+  TOOLTIP_PAD_Y,
+  TOOLTIP_MARGIN,
+  TOOLTIP_GAP,
+  tooltipMaxWidth,
+  wrapTooltipText,
+  clampTooltipRect,
+  tooltipLayout,
+  windowControlButtons,
+} from './shared/domain/ui.js';
+export {
+  LEDGER_HOME_SH,
+  PM_SCRIPTS,
+  remotePmArgv,
+  REMOTE_PROBE_SH,
+  REMOTE_LIST_DIRS_SH,
+  REMOTE_MKDIR_SH,
+  parseRemoteProbe,
+  parseRemoteDirs,
+} from './shared/runtime/remote.js';
 
 export const THREAD_STRINGS = {
   en: {
@@ -101,6 +217,11 @@ export const THREAD_STRINGS = {
     readOnlyLabel: 'read-only',
     reviewerSubLabel: 'reviewer',
     depsAutoUnblock: ref => `Auto-unblocks once ${ref} lands on main.`,
+    agentChipOpenWindow: 'Click to open window',
+    agentChipCloseWindow: 'Click to close window',
+    agentChipOpenThread: 'Click to open thread',
+    agentChipOpenPm: 'Click to open PM terminal',
+    agentChipPmLabel: 'PM',
   },
   zh: {
     sumWaiting: n => `${n} 等你`,
@@ -153,11 +274,59 @@ export const THREAD_STRINGS = {
     readOnlyLabel: '只读',
     reviewerSubLabel: 'reviewer',
     depsAutoUnblock: ref => `${ref} 合入 main 后自动解除。`,
+    agentChipOpenWindow: '点击打开小窗',
+    agentChipCloseWindow: '点击关闭小窗',
+    agentChipOpenThread: '点击查看线程详情',
+    agentChipOpenPm: '点击打开 PM 终端',
+    agentChipPmLabel: 'PM',
   },
 };
 
 export const CHANGE_STRINGS = {
   en: {
+    changeBackRepos: 'Back to repositories (Esc)',
+    changeExclusive: 'Task workspace',
+    changeShared: 'Shared workspace',
+    changeUnconfirmedCount: n => `Line ownership unconfirmed for ${n} ${n === 1 ? 'entry' : 'entries'}`,
+    changeObserved: 'Shared workspace · line ownership unconfirmed',
+    changeVerifiedCommit: 'Verified task commit',
+    changeDetected: 'Detected only · view current changes',
+    changePartialStats: 'Partial counts',
+    changeCollected: when => 'Collected ' + when,
+    changeHistory: 'Commits',
+    changeTouched: 'Files touched outside Git',
+    changeAllFiles: 'All files',
+    changeMore: 'Load more',
+    changeUnavailable: 'Unavailable',
+    changeEmptyRepo: 'No commits yet',
+    changeLegacy: 'This node supports single-repository changes only.',
+    changeSnapshotStale: 'The workspace changed. Refresh to read the new snapshot.',
+    changeSnapshotExpired: 'The snapshot expired. Refresh to continue.',
+    changeInvalidResponse: 'Unsupported or incomplete change response.',
+    changeNoNewline: 'No newline at end of file',
+    changePartialPatch: 'Preview size limit reached',
+    change_no_evidence: 'No linked repository or file records. Register a working directory or refresh.',
+    change_committed: 'Committed',
+    change_working: 'Working tree',
+    change_untracked: 'Untracked new file',
+    change_staged: 'Staged',
+    change_unstaged: 'Unstaged',
+    change_empty: 'New empty file',
+    change_binary: 'Binary file',
+    change_too_large: 'File exceeds preview limit',
+    change_unmerged: 'Unresolved conflict',
+    change_special_file: 'Special file · preview unavailable',
+    change_read: 'Read only',
+    change_write: 'Written',
+    change_edit: 'Edited',
+    change_delete: 'Deleted',
+    change_deleted: 'Deleted',
+    change_metadata_only: 'Metadata only',
+    change_index_limit: 'List truncated',
+    change_missing_base: 'Missing comparison base',
+    change_evidence_partial: 'Incomplete file evidence',
+    change_node_collection_unsupported: 'Node cannot collect changes',
+    change_worktree_missing: 'Working tree missing',
     changeTitle: 'Changes',
     changeBackDetail: 'Back to thread (Esc)',
     changeBackCommits: 'Back to commits (Esc)',
@@ -208,6 +377,49 @@ export const CHANGE_STRINGS = {
     changeStatus_T: 'Type changed',
   },
   zh: {
+    changeBackRepos: '返回仓库列表（Esc）',
+    changeExclusive: '任务专属工作区',
+    changeShared: '共享工作区',
+    changeUnconfirmedCount: n => `${n} 项行归属未确认`,
+    changeObserved: '共享工作区 · 行归属未确认',
+    changeVerifiedCommit: '已验证的任务提交',
+    changeDetected: '仅探测到 · 查看该仓当前改动',
+    changePartialStats: '部分待统计',
+    changeCollected: when => '采集于 ' + when,
+    changeHistory: '提交记录',
+    changeTouched: '普通目录触达文件清单',
+    changeAllFiles: '全部文件',
+    changeMore: '继续加载',
+    changeUnavailable: '不可用',
+    changeEmptyRepo: '尚无提交',
+    changeLegacy: '此节点仅支持原单仓范围。',
+    changeSnapshotStale: '工作区已变化，请刷新后读取新快照。',
+    changeSnapshotExpired: '快照已过期，请刷新后继续查看。',
+    changeInvalidResponse: '改动响应版本不受支持或数据不完整。',
+    changeNoNewline: '末行无换行',
+    changePartialPatch: '已达到正文预览上限',
+    change_no_evidence: '未找到已绑定的仓库或文件记录，可登记工作目录或刷新。',
+    change_committed: '已提交',
+    change_working: '工作区',
+    change_untracked: '未跟踪新文件',
+    change_staged: '已暂存',
+    change_unstaged: '未暂存',
+    change_empty: '新增空文件',
+    change_binary: '二进制文件',
+    change_too_large: '文件超过预览上限',
+    change_unmerged: '文件冲突尚未解决',
+    change_special_file: '特殊文件 · 无法预览',
+    change_read: '仅读取',
+    change_write: '写入',
+    change_edit: '编辑',
+    change_delete: '删除',
+    change_deleted: '已删除',
+    change_metadata_only: '仅有文件记录',
+    change_index_limit: '清单已达上限',
+    change_missing_base: '缺少比较基线',
+    change_evidence_partial: '文件记录不完整',
+    change_node_collection_unsupported: '节点不支持采集改动',
+    change_worktree_missing: '工作树不存在',
     changeTitle: '改动',
     changeBackDetail: '返回线程详情（Esc）',
     changeBackCommits: '返回提交列表（Esc）',
@@ -489,7 +701,7 @@ export const STRINGS = {
     threads: 'Threads', showThreads: 'Show the threads', hideThreads: 'Hide the threads',
     group_waiting: 'Waiting on you', group_review: 'In review', group_working: 'Working', group_paused: 'Paused',
     group_parked: 'Not started',
-    groupSessions: 'Sessions', groupFinished: 'Finished', recommended: 'Recommended', handledByPm: 'Handled by PM', openThread: 'Open this thread',
+    groupSessions: 'Sessions', groupFinished: 'Finished', groupArchived: 'Archived', archiveLimit: n => `Showing the latest ${n} only`, archiveTask: 'Archive task', restoreTask: 'Restore task', recommended: 'Recommended', handledByPm: 'Handled by PM', openThread: 'Open this thread',
     ownAnswer: 'Answer in your own words…', answeringTo: title => `Answering ${title}`, stopAnswering: 'Stop answering this question (Esc)',
     noThreads: 'No threads in this project yet.', openSession: 'Click opens this session',
     session_working: 'Working', session_blocked: 'Needs you', session_done: 'Done', session_idle: 'Idle',
@@ -503,7 +715,8 @@ export const STRINGS = {
     engineEscalatedTimes: n => `Escalated ${n} time${n === 1 ? '' : 's'}`,
     engineEscalated: (from, to, why) => `Escalated ${from} → ${to}${why ? `: ${why}` : ''}`,
     engineAdvisor: name => `Advisor: ${name}`, effortDefault: 'default',
-    earlierMessages: 'Show earlier messages', loadingEarlier: 'Reading earlier messages…',
+    earlierThreadRows: 'Earlier threads', newerThreadRows: 'Newer threads', nextParagraphs: 'More paragraphs', previousParagraphs: 'Previous paragraphs',
+    earlierMessages: 'Show earlier messages', newerMessages: 'Show newer messages', loadingEarlier: 'Reading earlier messages…',
     earlierFailed: error => `Could not read earlier messages: ${error} (click to retry)`,
     earlierLog: n => `Show ${n} earlier ${n === 1 ? 'entry' : 'entries'}`, loadingEarlierLog: 'Reading earlier log…',
     earlierLogFailed: error => `Could not read earlier log: ${error} (click to retry)`,
@@ -701,6 +914,17 @@ export const STRINGS = {
     quoteAuthorQuestion: 'Question',
     quoteCount: n => `${n} ${n === 1 ? 'quote' : 'quotes'}`,
     quoteSelectionAction: 'Quote selection',
+    inlineRemarkPlaceholder: 'Add a note on this…',
+    inlineRemarkQueue: 'Add to reply (Enter)',
+    inlineRemarkSave: 'Save note (Enter)',
+    inlineRemarkSend: 'Send remark (Enter)',
+    inlineRemarkAddToComposer: 'Add to bottom composer',
+    inlineRemarkClose: 'Close (Esc)',
+    inlineRemarkHint: 'Enter add to reply · ⇧Enter newline',
+    inlineRemarkEditHint: 'Enter save · ⇧Enter newline',
+    quoteWithReply: 'With reply',
+    quoteEditReply: 'Click to edit note',
+    quoteAddReply: 'Click to add note',
     closeSidePanel: 'Close side panel',
     resetPanelWidthTip: 'Drag to resize; double-click to reset this view’s width',
     sideTabsIndex: 'Browse Threads / Library / Memory',
@@ -752,6 +976,103 @@ export const STRINGS = {
     mentionFilesMultiTitle: n => `Files · ${n} folders`,
     mentionEmptyFilesNoFolders: 'No workspace folders linked yet',
     folderAliasTip: (alias, path) => (path ? `Folder ${alias} · ${path}` : `Folder ${alias}`),
+    noWorkspace: 'No Workspace',
+    quickNew: 'New',
+    quickNewWithKey: k => (k ? `New (${k})` : 'New'),
+    quickNewTitle: 'Start a No Workspace Agent',
+    quickEmptyTitle: 'No Quick Agents yet',
+    quickEmptyHint: 'Pick a machine and engine below, then send a message to launch an isolated sandbox agent.',
+    quickComposerPlaceholder: 'Ask, inspect a host, or write scripts (no folder needed)…',
+    quickFollowupPlaceholder: () => 'Follow up with this agent (keeps work/ scratchpad), or paste / drop files…',
+    scratchFiles: n => `Scratch files (${n})`,
+    scratchFilesShort: n => (n > 0 ? `Files (${n})` : 'Files'),
+    scratchFilesEmpty: 'No files created in work/ yet.',
+    openFolder: 'Open folder',
+    copyPath: 'Copy path',
+    pathCopied: 'Copied',
+    promoteToProject: 'Promote to Project…',
+    promoteToProjectBtn: 'Promote to Project…',
+    promoteHint: 'Upgrade this Quick Agent into a formal Project with a PM coordinator, 1:1 Herdr Space, and migrated sandbox files.',
+    promoteProjectName: 'Project name',
+    promoteProjectNamePlaceholder: 'Enter project name…',
+    promoteFoldersLabel: 'Folders (optional)',
+    promoteChooseFolder: 'Choose folder…',
+    promoteAddFolder: 'Add path',
+    promoteGitInit: 'Initialize git if target folder is empty',
+    promoteEmptyFoldersHint: 'Leave empty for a 0-folder project (work/ artifacts move into Library docs/).',
+    promoteSubmit: 'Promote & Open',
+    promoting: 'Promoting…',
+    promotedBanner: slug => `Promoted to project “${slug}”`,
+    openPromotedProject: 'Open project',
+    quickArchive: 'Archive',
+    quickRestore: 'Restore',
+    quickArchived: n => `Archived ${n}`,
+    quickArchivedBanner: 'This session is archived. Restore it to send follow-up messages.',
+    quickDelete: 'Delete permanently',
+    quickDeleteShort: 'Delete',
+    quickDeleteConfirm: title => `Permanently delete “${title}” and all files in its sandbox work/ directory?`,
+    quickStop: 'Stop turn',
+    quickWorking: 'Running',
+    quickIdle: 'Idle',
+    quickBlocked: 'Needs you',
+    quickHibernated: 'Hibernated (auto-resumes on send)',
+    quickLiveTerminal: term => (term ? `Live terminal hc:${term}` : 'Open live terminal'),
+    quickLiveTerminalShort: term => (term ? `Live hc:${term}` : 'Live terminal'),
+    quickNoTerminal: 'No live terminal (auto-resumes on send)',
+    quickIsolatedHint: 'Isolated sandbox · 0 Space pollution · auto-resumes on follow-up',
+    quickRemoteOpenDisabled: 'Open folder is only available for local sessions',
+    quickMachineLabel: 'Host',
+    quickModelLabel: 'Model',
+    quickAutoModel: 'Auto',
+    quickBinaryFile: (path, size) => `Binary file: ${path} (${size} bytes)`,
+    quickFilePreviewEmpty: 'Select a file on the left to preview (read-only).',
+    quickRename: 'Rename session',
+    quickRenamePlaceholder: 'Session title…',
+    quickAnswerHint: 'Click an option above, or answer in your own words below.',
+    quickOwnWords: 'Answer in own words…',
+    quickActiveCount: n => `${n} active`,
+    advisorTitle: 'Advisor',
+    advisorEffective: 'Effective',
+    advisorOff: 'Off',
+    advisorSourceProject: 'Project override',
+    advisorSourceGlobal: 'Global default',
+    advisorSourceNone: 'Off',
+    advisorScopeProject: 'This project',
+    advisorScopeGlobal: 'Global default',
+    advisorProfileLabel: 'Advisor model',
+    advisorInheritGlobal: prof => (prof ? `Inherit global (${prof})` : 'Inherit global (Off)'),
+    advisorInheritGlobalShort: 'Inherit global',
+    advisorOffOption: 'Off (disable)',
+    advisorOffProjectHint: prof => (prof ? `Overrides global (${prof})` : 'Disabled for this project'),
+    advisorMaxCallsLabel: 'Max calls / task',
+    advisorMaxCallsHint: n => `max ${n}/task`,
+    advisorMaxCallsInherited: n => `Inherited (${n})`,
+    advisorNoProfiles: 'No profiles found in config.json',
+    advisorScrollMore: n => `↓ Scroll for more (${n} total)`,
+    advisorClearOverride: 'Clear override',
+    advisorSave: 'Save',
+    advisorSaving: 'Saving…',
+    advisorCancel: 'Cancel',
+    advisorOnMachine: m => `on ${m}`,
+    advisorHeaderTipActive: (prof, maxCalls, source) => `Advisor: ${prof} · max ${maxCalls}/task (${source}) — click or /advisor to configure`,
+    advisorHeaderTipOff: 'Advisor: Off — click or type /advisor to configure',
+    advisorSavedProject: (prof, maxCalls) => `Advisor updated for this project: ${prof} · max ${maxCalls}/task`,
+    advisorSavedGlobal: (prof, maxCalls) => `Global advisor updated: ${prof} · max ${maxCalls}/task`,
+    advisorDisabledProject: 'Advisor disabled for this project',
+    advisorDisabledGlobal: 'Global advisor turned off',
+    advisorClearedProject: prof => (prof ? `Project override cleared (using global: ${prof})` : 'Project override cleared (Advisor off)'),
+    advisorOldRemote: m => `${m} runs an older pm.py without advise config — update dudu skill on ${m} first.`,
+    advisorSaveFailed: err => `Could not save advisor config: ${err}`,
+    slashMenuHeader: 'Commands',
+    slashEmpty: 'No matching commands',
+    slashAdvisorLabel: '/advisor',
+    slashAdvisorDesc: 'Configure advisor model & budget',
+    slashAdviseLabel: '/advise',
+    slashAdviseDesc: 'Consult advisor on a question',
+    slashAdviseNeedQuestion: 'Usage: /advise <question> — enter a question for the advisor.',
+    slashAdviseSent: 'Sent advisor consultation request to PM.',
+    slashAdviseSentWithProfile: prof => `Sent advisor consultation request to PM (${prof}).`,
+    slashAdviseSentNoProfile: 'Sent advisor consultation to PM (no advisor configured yet — use /advisor to set one).',
     ...CHANGE_STRINGS.en,
     ...SEARCH_STRINGS.en,
   },
@@ -911,7 +1232,7 @@ export const STRINGS = {
     unfold: '展开全文', fold: '收起',
     threads: '线程', showThreads: '显示线程列表', hideThreads: '收起线程列表',
     group_waiting: '等你', group_review: '审查中', group_working: '进行中', group_paused: '暂停', group_parked: '未开始',
-    groupSessions: '对话', groupFinished: '已结束', recommended: '推荐', handledByPm: 'PM 已处理', openThread: '打开这个线程',
+    groupSessions: '对话', groupFinished: '已结束', groupArchived: '已归档', archiveLimit: n => `仅显示最近 ${n} 条`, archiveTask: '归档任务', restoreTask: '恢复任务', recommended: '推荐', handledByPm: 'PM 已处理', openThread: '打开这个线程',
     ownAnswer: '用自己的话回答…', answeringTo: title => `回答 ${title}`, stopAnswering: '不回答这个问题了（Esc）',
     noThreads: '这个项目还没有线程。', openSession: '点击打开这个对话',
     session_working: '工作中', session_blocked: '等你', session_done: '已完成', session_idle: '空闲',
@@ -925,7 +1246,8 @@ export const STRINGS = {
     engineEscalatedTimes: n => `升级过 ${n} 次`,
     engineEscalated: (from, to, why) => `升级 ${from} → ${to}${why ? `：${why}` : ''}`,
     engineAdvisor: name => `顾问：${name}`, effortDefault: '默认',
-    earlierMessages: '往前翻更早的对话', loadingEarlier: '正在读取更早的对话…',
+    earlierThreadRows: '更早的线程', newerThreadRows: '更新的线程', nextParagraphs: '更多段落', previousParagraphs: '前面的段落',
+    earlierMessages: '往前翻更早的对话', newerMessages: '查看更新的消息', loadingEarlier: '正在读取更早的对话…',
     earlierFailed: error => `没读到更早的对话：${error}（点击重试）`,
     earlierLog: n => `往前翻更早的 ${n} 条记录`, loadingEarlierLog: '正在读取更早的记录…',
     earlierLogFailed: error => `没读到更早的记录：${error}（点击重试）`,
@@ -1123,6 +1445,17 @@ export const STRINGS = {
     quoteAuthorQuestion: '提问',
     quoteCount: n => `${n} 段引用`,
     quoteSelectionAction: '引用所选',
+    inlineRemarkPlaceholder: '针对这段备注…',
+    inlineRemarkQueue: '加入待发（Enter）',
+    inlineRemarkSave: '保存备注（Enter）',
+    inlineRemarkSend: '发送备注（Enter）',
+    inlineRemarkAddToComposer: '加入底部输入框',
+    inlineRemarkClose: '关闭（Esc）',
+    inlineRemarkHint: 'Enter 加入待发 · ⇧Enter 换行',
+    inlineRemarkEditHint: 'Enter 保存备注 · ⇧Enter 换行',
+    quoteWithReply: '已备注',
+    quoteEditReply: '点击编辑备注',
+    quoteAddReply: '点击添加备注',
     closeSidePanel: '关闭侧栏',
     resetPanelWidthTip: '拖动调整分栏宽度，双击恢复当前视图默认宽度',
     sideTabsIndex: '浏览线程 / Library / Memory',
@@ -1174,6 +1507,103 @@ export const STRINGS = {
     mentionFilesMultiTitle: n => `文件 · ${n} 个文件夹`,
     mentionEmptyFilesNoFolders: '暂未关联文件夹',
     folderAliasTip: (alias, path) => (path ? `仓库 ${alias} · ${path}` : `仓库 ${alias}`),
+    noWorkspace: '无工作区',
+    quickNew: '新建',
+    quickNewWithKey: k => (k ? `新建 (${k})` : '新建'),
+    quickNewTitle: '开启无工作区 Agent',
+    quickEmptyTitle: '暂无无工作区会话',
+    quickEmptyHint: '选好下方机器与模型后直接发送消息，立即启动独立沙箱 Agent。',
+    quickComposerPlaceholder: '直接提问、排查机器或写脚本（无需绑定目录）…',
+    quickFollowupPlaceholder: () => '继续追问该 Agent（自动保持 work/ 上下文），或粘贴截图 / 拖入文件…',
+    scratchFiles: n => `沙箱文件 (${n})`,
+    scratchFilesShort: n => (n > 0 ? `沙箱文件 (${n})` : '沙箱文件'),
+    scratchFilesEmpty: 'work/ 目录下暂无产出文件。',
+    openFolder: '打开目录',
+    copyPath: '复制路径',
+    pathCopied: '已复制',
+    promoteToProject: '转为正式项目…',
+    promoteToProjectBtn: '转为正式项目…',
+    promoteHint: '将当前无工作区会话原地升级为正式 Project：自动建立 PM 协调者、1:1 专属 Space 并迁移沙箱产出。',
+    promoteProjectName: '项目名称',
+    promoteProjectNamePlaceholder: '输入项目名称…',
+    promoteFoldersLabel: '挂载文件夹（可选）',
+    promoteChooseFolder: '选择文件夹…',
+    promoteAddFolder: '添加路径',
+    promoteGitInit: '若目标目录为空自动执行 git init',
+    promoteEmptyFoldersHint: '不挂载文件夹则创建为 0 文件夹正式项目（work/ 产物自动迁入 Library docs/）。',
+    promoteSubmit: '确认转正并打开',
+    promoting: '正在转正…',
+    promotedBanner: slug => `已转正为正式项目「${slug}」`,
+    openPromotedProject: '进入项目',
+    quickArchive: '归档',
+    quickRestore: '恢复',
+    quickArchived: n => `已归档 ${n}`,
+    quickArchivedBanner: '该会话已归档；点右上角「恢复」后可继续追问。',
+    quickDelete: '彻底删除',
+    quickDeleteShort: '彻底删除',
+    quickDeleteConfirm: title => `确定彻底删除「${title}」及其沙箱目录 work/ 下的全部文件？`,
+    quickStop: '停止本轮',
+    quickWorking: '运行中',
+    quickIdle: '空闲',
+    quickBlocked: '等你拍板',
+    quickHibernated: '已休眠（追问时自动续接）',
+    quickLiveTerminal: term => (term ? `实时终端 hc:${term}` : '打开实时终端'),
+    quickLiveTerminalShort: term => (term ? `实时终端 hc:${term}` : '实时终端'),
+    quickNoTerminal: '后台终端未运行（发送追问时自动 --resume）',
+    quickIsolatedHint: '独立空沙箱 · 0 Space 污染 · 追问自动无感续接',
+    quickRemoteOpenDisabled: '打开目录仅支持本机会话',
+    quickMachineLabel: '机器',
+    quickModelLabel: '模型',
+    quickAutoModel: '自动',
+    quickBinaryFile: (path, size) => `二进制文件：${path}（${size} 字节）`,
+    quickFilePreviewEmpty: '点选左侧沙箱文件只读预览内容。',
+    quickRename: '重命名会话',
+    quickRenamePlaceholder: '输入会话标题…',
+    quickAnswerHint: '点选上方选项直接回复，或在下方用自己的话回答。',
+    quickOwnWords: '用自己的话回答…',
+    quickActiveCount: n => `${n} 活跃`,
+    advisorTitle: '顾问',
+    advisorEffective: '当前生效',
+    advisorOff: '未开启',
+    advisorSourceProject: '单项目覆盖',
+    advisorSourceGlobal: '全局默认',
+    advisorSourceNone: '未开启',
+    advisorScopeProject: '仅本项目',
+    advisorScopeGlobal: '全局默认',
+    advisorProfileLabel: '顾问模型',
+    advisorInheritGlobal: prof => (prof ? `跟随全局（${prof}）` : '跟随全局（未开启）'),
+    advisorInheritGlobalShort: '跟随全局',
+    advisorOffOption: '关闭顾问',
+    advisorOffProjectHint: prof => (prof ? `已覆盖全局默认（${prof}）` : '本项目已关闭顾问'),
+    advisorMaxCallsLabel: '单任务调用上限',
+    advisorMaxCallsHint: n => `上限 ${n} 次/任务`,
+    advisorMaxCallsInherited: n => `继承全局（${n} 次）`,
+    advisorNoProfiles: 'config.json 中暂无可用档位',
+    advisorScrollMore: n => `↓ 滚动查看更多（共 ${n} 个）`,
+    advisorClearOverride: '清除覆盖',
+    advisorSave: '保存',
+    advisorSaving: '保存中…',
+    advisorCancel: '取消',
+    advisorOnMachine: m => `机器：${m}`,
+    advisorHeaderTipActive: (prof, maxCalls, source) => `顾问：${prof} · 上限 ${maxCalls} 次/任务（${source}）— 点击或输入 /advisor 配置`,
+    advisorHeaderTipOff: '顾问：未开启 — 点击或输入 /advisor 配置',
+    advisorSavedProject: (prof, maxCalls) => `已更新本项目顾问：${prof} · 上限 ${maxCalls} 次/任务`,
+    advisorSavedGlobal: (prof, maxCalls) => `已更新全局默认顾问：${prof} · 上限 ${maxCalls} 次/任务`,
+    advisorDisabledProject: '已为本项目关闭顾问',
+    advisorDisabledGlobal: '已关闭全局默认顾问',
+    advisorClearedProject: prof => (prof ? `已清除项目覆盖（恢复全局：${prof}）` : '已清除项目覆盖（当前未开启）'),
+    advisorOldRemote: m => `远端 ${m} 上的 pm.py 版本较旧，不支持 advise config；请先更新 ${m} 的 dudu 技能。`,
+    advisorSaveFailed: err => `保存顾问配置失败：${err}`,
+    slashMenuHeader: '斜杠命令',
+    slashEmpty: '无匹配的命令',
+    slashAdvisorLabel: '/advisor',
+    slashAdvisorDesc: '配置顾问模型与调用上限',
+    slashAdviseLabel: '/advise',
+    slashAdviseDesc: '向顾问发起一次咨询',
+    slashAdviseNeedQuestion: '用法：/advise <问题> — 请输入想咨询顾问的问题。',
+    slashAdviseSent: '已向 PM 发送顾问咨询指令。',
+    slashAdviseSentWithProfile: prof => `已向 PM 发送顾问咨询指令（${prof}）。`,
+    slashAdviseSentNoProfile: '已向 PM 发送顾问咨询指令（当前未配置顾问档位，可用 /advisor 配置）。',
     ...CHANGE_STRINGS.zh,
     ...SEARCH_STRINGS.zh,
   },
@@ -1187,7 +1617,7 @@ export const EVENT_LIMIT = 200;
 export const LOG_LIMIT = 60;
 export const WAITING = ['blocked'];
 // Work that is over: its thread is one quiet line in the conversation, not a card row.
-export const CLOSED = ['merged', 'released', 'done', 'abandoned'];
+export const CLOSED = ['merged', 'released', 'done', 'abandoned', 'cancelled'];
 // Work that was given up (a proposal another task replaced, a test run) is not shown among the
 // threads: no line in the conversation, no place in the side panel. A question it asked stays in
 // the conversation, and a link that names it still opens it.
@@ -1243,19 +1673,6 @@ export function statusLabel(lang, status, cleanup = false, offline = false, answ
   if (answered && status === 'blocked') return word(lang, 'answered');
   if (disconnected({ status, offline })) return word(lang, closed ? 'closedReattach' : 'disconnected');
   return word(lang, status || 'in_progress');
-}
-
-// A task `pm.py state` marks offline is open work whose terminal is gone. One in progress then reads as
-// Disconnected (or Closed · can reattach when ended on purpose), quietly, not as work going on; one that
-// waits for the user or is in review keeps saying so.
-export function disconnected(task) {
-  return Boolean(task?.offline) && (task.status || 'in_progress') === 'in_progress';
-}
-
-// True when an offline task's terminal was ended on purpose (`closed` from `pm.py state`, matching `pane`).
-export function isClosedTask(task) {
-  if (!task?.offline || !task?.closed || typeof task.closed !== 'object' || Array.isArray(task.closed)) return false;
-  return !task.closed.pane || !task.pane || task.closed.pane === task.pane;
 }
 
 export function closedDetailText(lang, closed) {
@@ -1321,23 +1738,6 @@ export function lostShown(lost, dismissed = '') {
 export function mergeDismissedLost(dismissed, key) {
   const parts = [...String(dismissed || '').split(';'), ...String(key || '').split(';')].filter(Boolean);
   return [...new Set(parts)].slice(-64).join(';');
-}
-
-export function lostSummary(lang, lost) {
-  if (!lost || typeof lost !== 'object') return '';
-  const hasPm = Boolean(lost.pm && typeof lost.pm === 'object');
-  const n = Array.isArray(lost.threads) ? lost.threads.length : 0;
-  if (!hasPm && !n) return '';
-  const restart = Boolean(lost.restart);
-  if (lang === 'zh') {
-    if (hasPm && n) return restart ? `重启后 PM 和 ${n} 个 agent 没回来` : `PM 和 ${n} 个 agent 停了，没在运行`;
-    if (hasPm) return restart ? '重启后 PM 没回来' : 'PM 停了，没在运行';
-    return restart ? `重启后 ${n} 个 agent 没回来` : `${n} 个 agent 停了，没在运行`;
-  }
-  const agentsWord = n === 1 ? '1 agent' : `${n} agents`;
-  if (hasPm && n) return restart ? `PM and ${agentsWord} did not come back after restart` : `PM and ${agentsWord} stopped running`;
-  if (hasPm) return restart ? 'PM did not come back after restart' : 'PM stopped running';
-  return restart ? `${agentsWord} did not come back after restart` : `${agentsWord} stopped running`;
 }
 
 export function bringBackSteps(lang, lost, projectLabel = '') {
@@ -1626,18 +2026,6 @@ export function lead(text, limit = 400) {
   }, 512);
 }
 
-// Task numbers (`#42`) assigned per project; absent on review threads and older remote peers.
-// pm-project and pm-dash keep identical copies of `taskNumber` and `formatTaskNumber`.
-export function taskNumber(value) {
-  const raw = value && typeof value === 'object' ? (value.number ?? value.num) : value;
-  return Number.isInteger(raw) && raw > 0 ? raw : null;
-}
-
-export function formatTaskNumber(value) {
-  const num = taskNumber(value);
-  return num ? `#${num}` : '';
-}
-
 // A reply can name a thread as a link, `[name](thread:<task id>)`. The task id of such a link's
 // address, or '' for any other address and for an id that could not be a ledger file's name.
 export function threadLink(url) {
@@ -1650,64 +2038,76 @@ export function threadLink(url) {
   return /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(id) && !id.includes('..') ? id : '';
 }
 
-export function resolveThreadRef(tasks, ref, taskNumbers = null, { retiredParts = [], events = [] } = {}) {
-  const raw = String(ref || '').trim();
-  if (!raw) return '';
-  const list = Array.isArray(tasks) ? tasks : [];
-  const direct = threadFor(list, raw);
-  if (list.some(t => t?.id === direct)) return direct;
-  const m = /^(?:([a-z0-9][a-z0-9._-]*)#)?#?([1-9][0-9]*)(-review)?$/i.exec(raw);
-  if (!m) return direct;
-  const proj = (m[1] || '').toLowerCase();
-  const num = Number(m[2]);
-  const isRev = Boolean(m[3]);
-  const matchesProj = t => !proj || String(t.project || '').toLowerCase() === proj;
-  const hit = list.find(t => taskNumber(t) === num && matchesProj(t));
-  if (hit) return hit.id;
-  if (proj) return direct;
-  const partsList = Array.isArray(retiredParts) ? retiredParts : [];
-  const retiredHit = partsList.find(t => t?.id && taskNumber(t) === num);
-  if (retiredHit) return isRev ? threadFor(list, retiredHit.id) : retiredHit.id;
-  if (taskNumbers && typeof taskNumbers === 'object') {
-    const seenIds = new Set();
-    for (const ev of Array.isArray(events) ? events : []) {
-      if (ev?.task) seenIds.add(String(ev.task));
-    }
-    for (const tid of seenIds) {
-      if (taskNumber(taskNumbers[tid]) === num) return isRev ? threadFor(list, tid) : tid;
-    }
-    const globalHits = Object.entries(taskNumbers).filter(([, n]) => taskNumber(n) === num).map(([tid]) => tid);
-    if (globalHits.length === 1) return isRev ? threadFor(list, globalHits[0]) : globalHits[0];
+// Shared by all distinct Markdown parts in one render. Preserve the first task in
+// ledger/event order for numeric aliases, and the last known number for each id.
+export function buildThreadLinkIndex(tasks, taskNumbers, options) {
+  return finishSteps(threadLinkIndexSteps(tasks, taskNumbers, options));
+}
+
+export function* threadLinkIndexSteps(tasks = [], taskNumbers = null, { retiredParts = [], events = [] } = {}) {
+  let processed = 0;
+  const numById = new Map(), activeIds = new Set(), parentByReview = new Map();
+  const active = new Map(), scoped = new Map(), retired = new Map(), historical = new Map(), global = new Map();
+  for (const [id, value] of Object.entries(taskNumbers || {})) {
+    if (++processed % 64 === 0) yield;
+    const n = taskNumber(value);
+    if (!n) continue;
+    numById.set(id, n);
+    global.set(n, global.has(n) ? '' : id);
   }
-  return direct;
+  for (const e of Array.isArray(events) ? events : []) {
+    if (++processed % 64 === 0) yield;
+    if (e?.task) keepFirst(historical, taskNumber(taskNumbers?.[e.task]), String(e.task));
+  }
+  for (const t of Array.isArray(retiredParts) ? retiredParts : []) {
+    if (++processed % 64 === 0) yield;
+    const n = taskNumber(t);
+    if (!t?.id || !n) continue;
+    numById.set(t.id, n);
+    keepFirst(retired, n, t.id);
+  }
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    if (++processed % 64 === 0) yield;
+    if (!t?.id) continue;
+    activeIds.add(t.id);
+    keepFirst(parentByReview, t.review?.id, t.id);
+    const n = taskNumber(t);
+    if (!n) continue;
+    numById.set(t.id, n);
+    keepFirst(active, n, t.id);
+    if (t.project) keepFirst(scoped, String(t.project).toLowerCase() + '#' + n, t.id);
+  }
+  const resolve = ref => {
+    const raw = String(ref || '').trim();
+    const direct = parentByReview.get(raw) || raw;
+    if (activeIds.has(direct)) return direct;
+    const m = /^(?:([a-z0-9][a-z0-9._-]*)#)?#?([1-9][0-9]*)(-review)?$/i.exec(raw);
+    if (!m) return direct;
+    const n = Number(m[2]);
+    if (m[1]) return scoped.get(m[1].toLowerCase() + '#' + n) || direct;
+    if (active.has(n)) return active.get(n);
+    const id = retired.get(n) || historical.get(n) || global.get(n);
+    return (m[3] && parentByReview.get(id)) || id || direct;
+  };
+  return { numById, resolve };
+}
+
+export function resolveThreadRef(tasks, ref, taskNumbers = null, opts) {
+  const raw = String(ref || '').trim();
+  if (!/^(?:[a-z0-9][a-z0-9._-]*#)?#?[1-9][0-9]*(?:-review)?$/i.test(raw)) return threadFor(tasks, raw);
+  return buildThreadLinkIndex(tasks, taskNumbers, opts).resolve(raw);
 }
 
 export function decorateThreadLinks(markdown, tasks = [], taskNumbers = null, opts = undefined) {
   const src = String(markdown || '');
   if (!src.includes('](thread:')) return src;
-  const numById = new Map();
-  if (taskNumbers && typeof taskNumbers === 'object') {
-    for (const [id, n] of Object.entries(taskNumbers)) {
-      const num = taskNumber(n);
-      if (num) numById.set(id, num);
-    }
-  }
-  for (const t of Array.isArray(opts?.retiredParts) ? opts.retiredParts : []) {
-    if (!t?.id) continue;
-    const num = taskNumber(t);
-    if (num) numById.set(t.id, num);
-  }
-  for (const t of Array.isArray(tasks) ? tasks : []) {
-    if (!t?.id) continue;
-    const num = taskNumber(t);
-    if (num) numById.set(t.id, num);
-  }
+  const { numById, resolve } = opts?.index || buildThreadLinkIndex(tasks, taskNumbers, opts);
   const rewriteOutsideCode = chunk => chunk.replace(/\[([^\]\r\n]+)\]\((thread:[^)\s]+)\)/gi, (full, label, url) => {
     const cleanLabel = String(label || '').trim();
     if (!cleanLabel) return full;
     const target = threadLink(url);
     if (!target) return full;
-    const resolved = resolveThreadRef(tasks, target, taskNumbers, opts);
+    const resolved = resolve(target);
     const num = numById.get(resolved) || numById.get(target)
       || (() => { const m = /^(?:[a-z0-9][a-z0-9._-]*#)?#?([1-9][0-9]*)(?:-review)?$/i.exec(target); return m ? Number(m[1]) : 0; })();
     if (!num) return full;
@@ -1770,32 +2170,6 @@ export const draftTokens = (drafts, key) => (key ? validInputTokens(draftText(dr
 const sameTokens = (a, b) => a.length === b.length && a.every((s, i) =>
   s.range.start === b[i].range.start && s.range.end === b[i].range.end &&
   s.token.id === b[i].token.id && s.token.text === b[i].token.text && s.token.label === b[i].token.label);
-export const QUOTE_LIMIT = 8;
-export const QUOTE_SCOPES = ['message', 'paragraph', 'selection'];
-
-// Unified range anchor for both paragraph quotes and arbitrary character selections (future #1335).
-export function normalizeQuoteRange(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const start = Number(raw.start);
-  const end = Number(raw.end);
-  const hasOffsets = Number.isInteger(start) && start >= 0 && Number.isInteger(end) && end >= start;
-  const paragraph = Number.isInteger(raw.paragraph) && raw.paragraph >= 0 ? raw.paragraph : undefined;
-  const kind = typeof raw.kind === 'string' && raw.kind.trim() ? raw.kind.trim() : undefined;
-  if (!hasOffsets && paragraph === undefined) return null;
-  return {
-    ...(hasOffsets ? { start, end } : {}),
-    ...(paragraph !== undefined ? { paragraph } : {}),
-    ...(kind ? { kind } : {}),
-  };
-}
-
-export function quoteScope(q) {
-  if (!q || typeof q !== 'object') return 'message';
-  if (q.scope === 'selection' || q.exact) return 'selection';
-  if (q.scope === 'paragraph') return 'paragraph';
-  return 'message';
-}
-
 export function quoteScopeLabel(lang, q) {
   const scope = quoteScope(q);
   if (scope === 'selection') return word(lang, 'quoteScopeSelection');
@@ -1816,53 +2190,12 @@ const sameQuoteRange = (a, b) => {
   return a.start === b.start && a.end === b.end && a.paragraph === b.paragraph && (a.kind || '') === (b.kind || '');
 };
 
-export function normalizeQuote(q) {
-  if (!q || typeof q !== 'object') return null;
-  const text = String(q.text ?? '').replace(/\r\n?/g, '\n').trim();
-  if (!text) return null;
-  const targetKey = String(q.targetKey ?? '').trim();
-  const kind = String(q.kind || 'pm');
-  const author = String(q.author || '');
-  const at = String(q.at || '');
-  const time = String(q.time || '');
-  const id = String(q.id || `${targetKey || 'msg'}#${text.slice(0, 24)}`);
-  const explicitScope = QUOTE_SCOPES.includes(q.scope) ? q.scope : '';
-  const isSelection = explicitScope === 'selection' || Boolean(q.exact);
-  const scope = isSelection ? 'selection' : explicitScope;
-  const range = normalizeQuoteRange(q.range);
-  return {
-    id,
-    targetKey,
-    kind,
-    author,
-    at,
-    time,
-    text,
-    ...(scope ? { scope } : {}),
-    ...(isSelection ? { exact: true } : {}),
-    ...(range ? { range } : {}),
-  };
-}
-function normalizeQuotes(list) {
-  const out = [];
-  const seen = new Set();
-  for (const item of Array.isArray(list) ? list : []) {
-    const q = normalizeQuote(item);
-    if (!q) continue;
-    const rangeTag = q.range && Number.isInteger(q.range.start) ? `${q.range.start}:${q.range.end}` : '';
-    const dedupeKey = `${q.targetKey}\0${quoteScope(q)}\0${rangeTag}\0${q.text}`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    out.push(q);
-    if (out.length >= QUOTE_LIMIT) break;
-  }
-  return out;
-}
 export const draftQuotes = (drafts, key) => (key ? normalizeQuotes(drafts?.[key]?.quotes) : []);
 const sameQuotes = (a, b) => a.length === b.length && a.every((q, i) =>
   q.id === b[i].id && q.targetKey === b[i].targetKey && q.kind === b[i].kind &&
   q.author === b[i].author && q.at === b[i].at && q.time === b[i].time &&
-  q.text === b[i].text && quoteScope(q) === quoteScope(b[i]) && sameQuoteRange(q.range, b[i].range));
+  q.text === b[i].text && (q.reply || '') === (b[i].reply || '') &&
+  quoteScope(q) === quoteScope(b[i]) && sameQuoteRange(q.range, b[i].range));
 // The stored JSON as drafts; text that is not such an object reads as none.
 export function readDrafts(text) {
   try {
@@ -2134,7 +2467,18 @@ export const askKey = id => `${ASK}${id}`;
 // before it: a note on a question asked earlier (`pm.py log`) is no new question. pm: the project's
 // name: only its tasks count so (tasks of other projects can share a title). The same rule as pm.py's
 // answered_tasks.
-export function timeline(events, tasks = [], { pending = [], typing = false, today = '', pastes = [], pm = '', pmPane = '', taskNumbers = null, clockOffsetMs = 0, inbox = [] } = {}) {
+// The synchronous API remains useful for small models and non-render callers.
+export function finishSteps(steps) {
+  let step;
+  do { step = steps.next(); } while (!step.done);
+  return step.value;
+}
+
+export function timeline(events, tasks, options) {
+  return finishSteps(timelineSteps(events, tasks, options));
+}
+
+export function* timelineSteps(events, tasks = [], { pending = [], typing = false, today = '', pastes = [], pm = '', pmPane = '', taskNumbers = null, clockOffsetMs = 0, inbox = [] } = {}) {
   const inboxRows = inboxByMsgId(inbox);
   const byId = new Map((tasks || []).map(t => [t.id, t]));
   const numOf = (id, ev) => taskNumber(byId.get(id)) || taskNumber(ev) || taskNumber(taskNumbers?.[id]);
@@ -2286,13 +2630,17 @@ export function timeline(events, tasks = [], { pending = [], typing = false, tod
     }
   };
   for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
+    if (eventIndex && eventIndex % 8 === 0) yield;
     const e = events[eventIndex];
     if (e.type === 'user' || e.type === 'pm') {
       if (!squash(e.text)) continue;
       if (anchoredIdx < anchoredPending.length) flushPendingBefore(e);
       // A message that was only images keeps its marks when no screenshot is found for it.
-      const bare = e.type === 'user' ? withoutMarks(e.text) : e.text;
-      const said = pasted.has(e) || wordsOf(bare) || splitMessage(bare).files.length ? bare : e.text;
+      let said = e.text;
+      if (e.type === 'user') {
+        const bare = withoutMarks(e.text);
+        if (pasted.has(e) || wordsOf(bare) || splitMessage(bare).files.length) said = bare;
+      }
       const item = { kind: e.type, key: key(e, e.type), text: String(said).trim() };
       if (e.type === 'user') {
         // A quick answer in the log marks the option it picked, on the newest question that offered it.
@@ -2426,7 +2774,9 @@ export function timeline(events, tasks = [], { pending = [], typing = false, tod
   // What the user answered waits for the coordinator now: its question and its rows say so, and no longer wait.
   const held = answeredTasks(items);
   const userAnsweredKeys = new Set(items.filter(i => i.kind === 'user' && !i.failed && i.answers).map(i => i.answers));
+  let processed = 0;
   for (const item of items) {
+    if (++processed % 32 === 0) yield;
     if (item.kind === 'question' && item.open && held.has(item.task)) item.answered = true;
     if (item.kind === 'question' && !item.open && item.chosen < 0 && !item.answered && !userAnsweredKeys.has(item.key)) {
       const meta = questionMeta.get(item.key);
@@ -2435,6 +2785,7 @@ export function timeline(events, tasks = [], { pending = [], typing = false, tod
         const workerAsked = Boolean(qBy) && qBy !== 'user' && (!pmPane || qBy !== pmPane);
         let sawUserAfter = false, handled = false;
         for (let j = meta.eventIndex + 1; j < events.length; j++) {
+          if ((j - meta.eventIndex) % 128 === 0) yield;
           const le = events[j];
           if (le.type === 'user' && squash(le.text)) sawUserAfter = true;
           if (le.type !== 'thread' || le.task !== item.task) continue;
@@ -2467,8 +2818,13 @@ export function timeline(events, tasks = [], { pending = [], typing = false, tod
 // is nothing to name. The coordinator is the session that spoke the reply; a reply from before that
 // was recorded counts as `pmPane`'s, the PM's pane now.
 export function turns(items, pmPane = '') {
+  return finishSteps(turnSteps(items, pmPane));
+}
+
+export function* turnSteps(items, pmPane) {
   const out = [];
-  items.forEach((item, index) => {
+  for (const [index, item] of items.entries()) {
+    if (index && index % 32 === 0) yield;
     const last = out[out.length - 1];
     if (item.kind === 'day' || item.kind === 'user' || item.kind === 'incident') out.push({ ...item, index: [index] });
     else if (last?.kind === 'turn' && !last.said && item.kind !== 'typing') {
@@ -2477,7 +2833,7 @@ export function turns(items, pmPane = '') {
       out.push({ kind: 'turn', key: `turn:${item.key}`, parts: [item], index: [index],
         said: item.kind === 'pm' || item.kind === 'typing' });
     }
-  });
+  }
   // Parts that got no reply of their own (the user spoke first, or a day ended) join the turn right
   // before them; with no turn there they stand without an avatar (`bare`), as the newest ones do
   // while the coordinator is still working toward its reply.
@@ -2497,7 +2853,8 @@ export function turns(items, pmPane = '') {
     }
     kept.push(block);
   }
-  for (const block of kept) {
+  for (const [index, block] of kept.entries()) {
+    if (index && index % 16 === 0) yield;
     if (block.kind !== 'turn') continue;
     const reply = block.parts.find(p => p.kind === 'pm');
     const coordinator = reply ? reply.by || pmPane : '';
@@ -2563,13 +2920,14 @@ const termStatusWord = s => (typeof s === 'string' ? s : (s && typeof s === 'obj
 // Only these move on screen (dots in the conversation, the arc in the panel).
 export function workingTasks(terms = [], live = []) {
   const ids = new Set();
+  const sessions = sessionsByAddress(live || [], '');
   for (const term of terms || []) {
     if (!term || term.state !== 'live' || !term.address || term.address.includes('/')) continue;
     const lb = term.labels;
     const helperOf = lb?.['helper.of'];
     const task = lb?.task || lb?.['helper.task'] || (helperOf && !String(helperOf).startsWith('pm-') ? helperOf : '');
     if (!task) continue;
-    const liveEntry = (live || []).find(a => a.address === term.address);
+    const liveEntry = sessions.get(cleanHcAddr(term.address));
     const status = termStatusWord(liveEntry?.status) || termStatusWord(term.status);
     if (status === 'working') ids.add(task);
   }
@@ -2607,30 +2965,6 @@ function taskWorking(task, atWork, terms = [], live = []) {
   return false;
 }
 
-// True when a task in review has a live reviewer actively working right now.
-// Stays false while waiting for PM verdict (no active review thread, or review already ended/done),
-// when the reviewer is offline/idle/blocked/paused/proposed, or when the task is not in review.
-export function reviewWorking(task, terms = [], live = []) {
-  if (!task || typeof task !== 'object' || task.cleanup) return false;
-  if (task.status !== 'review') return false;
-  const r = task.review;
-  if (!r || typeof r !== 'object' || !r.id) return false;
-  if (r.status !== 'in_progress' || r.offline) return false;
-  const rRow = {
-    type: 'task',
-    task: r.id,
-    sourceId: r.sourceId ?? r.id,
-    pane: r.pane,
-    machine: r.machine ?? task.machine ?? '',
-  };
-  const rTerm = terminalFor(rRow, terms || []);
-  if (rTerm) {
-    const liveEntry = (live || []).find(a => a.address === rTerm.address);
-    const status = termStatusWord(liveEntry?.status) || termStatusWord(rTerm.status);
-    return status === 'working';
-  }
-  return r.worker === 'working';
-}
 const SESSION_RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A blocked task the user has answered (see markAnswered) waits for the coordinator: among the work going on.
 const answeredRow = t => t.status === 'blocked' && Boolean(t.answered);
@@ -2731,7 +3065,7 @@ export function parentThread(tasks, task) {
   return found ? { task: found.id, ...(num ? { number: num } : {}), title: found.title || found.id } : null;
 }
 const trimFolder = path => typeof path === 'string' && path ? path.replace(/\/+$/, '') || '/' : '';
-function threadSessionsAndFinished(pm, mine, openIds, events, terms = [], live = [], tabs = []) {
+function threadSessionsAndFinished(pm, mine, archivedIds, openIds, events, terms = [], live = [], tabs = []) {
   const local = (terms || []).filter(x => x.state === 'live' && x.address && !x.address.includes('/'));
   const roots = [...new Set([
     ...projectFolders(pm).map(f => trimFolder(f.path)),
@@ -2756,7 +3090,7 @@ function threadSessionsAndFinished(pm, mine, openIds, events, terms = [], live =
   const found = (live || []).flatMap(agent => {
     const term = local.find(x => x.address === agent.address);
     if (!term || !within(trimFolder(term.cwd))) return [];
-    if (term.address === pmAddress || term.labels?.pm || openIds.has(term.labels?.task) || openIds.has(term.labels?.['helper.of']) ||
+    if (term.address === pmAddress || term.labels?.pm || archivedIds.has(term.labels?.task) || openIds.has(term.labels?.task) || openIds.has(term.labels?.['helper.of']) ||
       openIds.has(term.labels?.['helper.task']) || openIds.has(pmHelperTasks.get(term.address))) return [];
     return [{ agent, term }];
   });
@@ -2772,7 +3106,6 @@ function threadSessionsAndFinished(pm, mine, openIds, events, terms = [], live =
 
   const byId = new Map(mine.map(t => [t.id, t]));
   const over = new Map(), questions = questionOnly(events);
-  const ended = status => CLOSED.includes(status) && status !== GIVEN_UP;
   // A review's own events (the log names it, not what it reviews): folded into its task, not a row. The
   // log carries no review_of: a `<id>-review` whose <id> is a thread here or in the log is one.
   const named = new Set([...byId.keys(), ...(events || []).map(e => e.task)]);
@@ -2780,8 +3113,11 @@ function threadSessionsAndFinished(pm, mine, openIds, events, terms = [], live =
   const review = id => folded.has(id) || (/-review$/.test(id) && named.has(id.slice(0, -'-review'.length)));
   for (const e of events || []) {
     if (e.type !== 'thread' || !e.task || questions.has(e.task) || review(e.task)) continue;
-    const t = byId.get(e.task), status = t?.status || e.status || '';
-    if (ended(status)) {
+    const t = byId.get(e.task);
+    // With a partial archive index, only the paginated ledger can classify an off-board event.
+    if (!t && pm?.archived_count > archivedIds.size) continue;
+    const status = t?.status || e.status || '';
+    if (taskBucket({ id: e.task, archived_at: t?.archived_at, status }, archivedIds) === 'finished') {
       const num = taskNumber(t) || taskNumber(e);
       const ctx = contextTokens(t?.context_tokens);
       const commit = shortCommit(t) || shortCommit(e);
@@ -2791,7 +3127,7 @@ function threadSessionsAndFinished(pm, mine, openIds, events, terms = [], live =
     } else over.delete(e.task);
   }
   for (const t of mine) {
-    if (ended(t.status) && !over.has(t.id) && !questions.has(t.id)) {
+    if (taskBucket(t, archivedIds) === 'finished' && !over.has(t.id) && !questions.has(t.id)) {
       const num = taskNumber(t);
       const ctx = contextTokens(t.context_tokens);
       const commit = shortCommit(t);
@@ -2810,12 +3146,13 @@ export function threadList(pm, tasks, events, terms = [], live = [], tabs = [], 
   const atWork = workingTasks(terms, live);
   // A thread in progress whose terminal is gone is listed apart, after the work going on.
   const rank = openRank;
-  const open = mine.filter(t => !CLOSED.includes(t.status))
+  const archivedIds = new Set(projectArchiveIndex(pm, mine).keys());
+  const open = mine.filter(t => taskBucket(t, archivedIds) === 'open')
     .sort((a, b) => rank(a) - rank(b) || String(b.updated || '').localeCompare(String(a.updated || '')))
     .map(t => openRow(t, lang, atWork, terms, live));
   // A folded review's worker is part of its task's row too (foldReviews).
   const openIds = new Set([...open.map(row => row.task), ...mine.filter(t => t.review?.id).map(t => t.review.id)]);
-  const { sessions, finished } = threadSessionsAndFinished(pm, mine, openIds, events, terms, live, tabs);
+  const { sessions, finished } = threadSessionsAndFinished(pm, mine, archivedIds, openIds, events, terms, live, tabs);
   return { open, sessions, finished };
 }
 
@@ -2889,7 +3226,7 @@ export function timelineRows(blocks) {
   return blocks.flatMap(block => {
     if (block.kind !== 'turn') return [block];
     const head = block.parts.filter(p => p.kind === 'about' || p.kind === 'pm');
-    const groups = [...(head.length ? [head] : []), ...block.parts.filter(p => !head.includes(p)).map(p => [p])];
+    const groups = [...(head.length ? [head] : []), ...block.parts.filter(p => p.kind !== 'about' && p.kind !== 'pm').map(p => [p])];
     return groups.map((parts, n) => ({ kind: 'turn', key: n ? `${block.key}/${parts[0].key}` : block.key, parts,
       first: n === 0, bare: Boolean(block.bare) }));
   });
@@ -2978,16 +3315,6 @@ export function bellStops(items, tasks = [], pm = null) {
     && (!pm || t.pm === pm.name) && !asked.has(t.id) && !answered.has(t.id))
     .map(t => ({ key: `thread:${t.id}`, thread: t.id }));
   return [...cards, ...threads];
-}
-
-// What waits for the user in a project: its tasks that are blocked and not answered (pm.py marks a task
-// `answered`, see answered_tasks there), one each, whether or not the conversation shows where. It is
-// the project's badge in the sidebar and on the board: a copy of pm-list's waitingCount (a mod cannot
-// import from another mod's folder; model.test.mjs checks the copies stay identical), so pm.py's
-// counts.waiting when it gives one, else the PM's blocked tasks not answered (an older pm.py).
-export function waitingCount(pm, tasks) {
-  if (Number.isFinite(pm?.counts?.waiting)) return pm.counts.waiting;
-  return (Array.isArray(tasks) ? tasks : []).filter(t => t?.pm === pm?.name && t.status === 'blocked' && !t.answered).length;
 }
 
 // The bell's number: waitingCount, less the tasks the conversation shows answered (see answeredTasks)
@@ -3131,6 +3458,29 @@ export function projectSendArgv(slug, { msgId, target = '', text = null, fromFil
   }
   args.push(`--text=${String(text ?? '')}`);
   return args;
+}
+
+const operationLabels = {
+  received: ['Received', '已收'], accepted: ['Queued', '排队中'], claimed: ['Claimed', '已领取'],
+  running: ['Running', '执行中'], verifying: ['Verifying', '验证中'], succeeded: ['Verified', '已验证'],
+  failed: ['Failed', '失败'], cancelled: ['Cancelled', '已取消'], uncertain: ['Outcome uncertain', '结果待核实'],
+  needs_input: ['Needs input', '待答复'], cancelling: ['Cancellation requested', '已请求取消'],
+};
+
+export function operationRows(pm, lang, nowMs) {
+  return normalizeOperations(pm?.operations).flatMap(op => {
+    const active = ['accepted', 'claimed', 'running', 'verifying'].includes(op.state);
+    if (!active && op.state !== 'received' && nowMs - op.updated_at * 1000 > 3600000) return [];
+    let state = op.state;
+    if (active && op.cancel_requested) state = 'cancelling';
+    const label = operationLabels[state]?.[lang === 'zh' ? 1 : 0] || state;
+    return [{ ...op, label, cancellable: active && !op.cancel_requested }];
+  });
+}
+
+export function projectSubmitArgv(slug, msgId, operation, target, desired) {
+  const action = { action: 'submit', source_message_id: msgId, operation, target, desired };
+  return ['project', 'submit', slug, '--msg-id', msgId, '--intent', JSON.stringify(action)];
 }
 
 export function projectInterruptArgv(slug) {
@@ -4629,105 +4979,6 @@ export function machineView(items, machine = '') {
 export const onMachine = (address, machine = '') => (machine && address ? `${machine}/${address}` : address);
 
 // A copy of pm-dash's PM_SCRIPTS (model.test.mjs checks): where pm.py lives on another machine.
-export const PM_SCRIPTS = ['.config/herdr-app/mods/pm-dash/skill/scripts/pm.py', '.claude/skills/pm/scripts/pm.py',
-  '.codex/skills/pm/scripts/pm.py', '.pi/agent/skills/pm/scripts/pm.py'];
-// `pm.py <args>` on another machine, as exec's [command, args]: the first pm.py found there, run
-// without a terminal identity (as reattachArgv); args are passed as they are, never through the shell.
-export function remotePmArgv(args, scripts = PM_SCRIPTS) {
-  return ['sh', ['-c', `for f in ${scripts.map(path => `"$HOME/${path}"`).join(' ')}; do ` +
-    'if [ -f "$f" ]; then exec env -u HC_TERMINAL_ID -u HERDR_PANE_ID python3 "$f" "$@"; fi; done; ' +
-    'echo "pm.py not found" >&2; exit 127', 'sh', ...args]];
-}
-
-export const REMOTE_PROBE_SH = [
-  'printf "HOME\\t%s\\n" "$HOME"',
-  'pm_found=""',
-  `for rel in ${PM_SCRIPTS.join(' ')}; do if [ -f "$HOME/$rel" ]; then pm_found="$HOME/$rel"; break; fi; done`,
-  'printf "PM\\t%s\\n" "$pm_found"',
-  'if [ -n "$PM_HOME" ]; then ledger="$PM_HOME"; elif [ -d "$HOME/.claude/pm" ] && ! [ "$HOME/.claude/pm" -ef "$HOME/.dudu" ]; then ledger="$HOME/.claude/pm"; else ledger="$HOME/.dudu"; fi',
-  'printf "LEDGER\\t%s\\n" "$ledger"',
-  'for raw in "$@"; do',
-  '  p="$raw"; case "$p" in "~") p="$HOME";; "~/"*) p="$HOME/${p#??}";; esac',
-  '  if [ -d "$p" ]; then',
-  '    resolved=$(cd "$p" 2>/dev/null && pwd -P) || resolved="$p"',
-  '    is_git=0; branch=""',
-  '    if command -v git >/dev/null 2>&1 && git -C "$resolved" rev-parse --is-inside-work-tree >/dev/null 2>&1; then',
-  '      is_git=1; branch=$(git -C "$resolved" symbolic-ref --short HEAD 2>/dev/null || git -C "$resolved" rev-parse --short HEAD 2>/dev/null || true)',
-  '    fi',
-  '    printf "DIR\\t1\\t%s\\t%s\\t%s\\t%s\\n" "$raw" "$resolved" "$is_git" "$branch"',
-  '  else',
-  '    printf "DIR\\t0\\t%s\\t%s\\t0\\t\\n" "$raw" "$p"',
-  '  fi',
-  'done',
-].join('\n');
-
-export const REMOTE_LIST_DIRS_SH = [
-  'target="${1:-$HOME}"',
-  'case "$target" in "") target="$HOME";; "~") target="$HOME";; "~/"*) target="$HOME/${target#??}";; esac',
-  'if [ ! -d "$target" ]; then parent=$(dirname "$target"); if [ -d "$parent" ]; then target="$parent"; else target="$HOME"; fi; fi',
-  'cur=$(cd "$target" 2>/dev/null && pwd -P) || cur="$target"',
-  'printf "BASE\\t%s\\t%s\\n" "$cur" "$HOME"',
-  'for d in "$cur"/*/; do',
-  '  [ -d "$d" ] || continue',
-  '  base=$(basename "$d")',
-  '  case "$base" in .*|node_modules|target|__pycache__) continue;; esac',
-  '  full="${cur%/}/$base"',
-  '  is_git=0; branch=""',
-  '  if command -v git >/dev/null 2>&1 && git -C "$full" rev-parse --is-inside-work-tree >/dev/null 2>&1; then',
-  '    is_git=1; branch=$(git -C "$full" symbolic-ref --short HEAD 2>/dev/null || git -C "$full" rev-parse --short HEAD 2>/dev/null || true)',
-  '  fi',
-  '  printf "ENTRY\\t%s\\t%s\\t%s\\t%s\\n" "$base" "$full" "$is_git" "$branch"',
-  'done',
-].join('\n');
-
-export const REMOTE_MKDIR_SH = [
-  'p="$1"',
-  'case "$p" in "~") p="$HOME";; "~/"*) p="$HOME/${p#??}";; esac',
-  'mkdir -p "$p" && resolved=$(cd "$p" && pwd -P) && printf "%s\\n" "$resolved"',
-].join('\n');
-
-export function parseRemoteProbe(stdout) {
-  const out = { home: '', pmScript: '', ledgerHome: '', dirs: [] };
-  for (const line of String(stdout || '').split('\n')) {
-    if (!line) continue;
-    const parts = line.split('\t');
-    if (parts[0] === 'HOME') out.home = parts[1] || '';
-    else if (parts[0] === 'PM') out.pmScript = parts[1] || '';
-    else if (parts[0] === 'LEDGER') out.ledgerHome = parts[1] || '';
-    else if (parts[0] === 'DIR') {
-      out.dirs.push({
-        exists: parts[1] === '1',
-        raw: parts[2] || '',
-        path: parts[3] || parts[2] || '',
-        git: parts[4] === '1',
-        branch: parts[5] || '',
-      });
-    }
-  }
-  return out;
-}
-
-export function parseRemoteDirs(stdout) {
-  const out = { base: '', home: '', entries: [] };
-  for (const line of String(stdout || '').split('\n')) {
-    if (!line) continue;
-    const parts = line.split('\t');
-    if (parts[0] === 'BASE') {
-      out.base = parts[1] || '';
-      out.home = parts[2] || '';
-    } else if (parts[0] === 'ENTRY') {
-      out.entries.push({
-        name: parts[1] || '',
-        path: parts[2] || '',
-        git: parts[3] === '1',
-        branch: parts[4] || '',
-      });
-    }
-  }
-  out.entries.sort((a, b) => Number(b.git) - Number(a.git) || a.name.localeCompare(b.name));
-  return out;
-}
-
 // A PM from `pm.py state` as a row the terminal lookup understands (as pm-list builds it).
 export function pmRow(pm) {
   return pm ? { ...pm, type: 'pm', machine: '', sourceName: pm.name } : null;
@@ -4741,7 +4992,8 @@ export function taskRow(task) {
 // What a thread's worker runs as (the task file's `worker`, `pm.py state`'s `engine`: {profile, kind, model,
 // effort, advisor}); {} or nothing for a task dispatched before profiles.
 export function taskEngine(task) {
-  const of = [task?.engine, task?.worker].find(x => x && typeof x === 'object' && !Array.isArray(x)) || {};
+  const of = [task?.engine, task?.worker].find(x => x && typeof x === 'object' && !Array.isArray(x));
+  if (!of) return null;
   return ['profile', 'kind', 'model', 'effort', 'advisor'].some(k => of[k]) ? of : null;
 }
 
@@ -4816,6 +5068,10 @@ function compactModelShortName(rawModel) {
 // Extracts effort from explicit `effort`, model suffix (e.g. `gemini-4-neon-high`, `claude-opus-5-5-medium`),
 // or profile suffix (e.g. `opus-high`, `neon-medium`), with graceful fallback to profile or kind.
 export function formatAgentModelEffort(source, fallbackKind = '') {
+  if (!source) {
+    const model = cap(String(fallbackKind || '').trim());
+    return { model, effort: '', label: model };
+  }
   const isDirect = source && typeof source === 'object' && !Array.isArray(source) &&
     !('engine' in source) && !('worker' in source) &&
     ['profile', 'kind', 'model', 'effort', 'advisor'].some(k => source[k]);
@@ -4906,15 +5162,6 @@ export function engineChip(lang, task) {
     advisor: e.advisor ? modelName(e.advisor).split(' ')[0] : '', up: wasEscalated(task), tip: engineTip(lang, task) };
 }
 
-// How long ago, in the largest whole unit: "<1m", "5m", "3h", "2d"; in a Chinese view "刚刚",
-// "5 分钟", "3 小时", "2 天" (pm-list's rule; model.test.mjs keeps the copy identical).
-const UNITS = [[86400000, 'd', '天'], [3600000, 'h', '小时'], [60000, 'm', '分钟']];
-export function age(ms, lang) {
-  const unit = UNITS.find(([size]) => ms >= size), zh = lang === 'zh';
-  if (!unit) return zh ? '刚刚' : '<1m';
-  return zh ? `${Math.floor(ms / unit[0])} ${unit[2]}` : `${Math.floor(ms / unit[0])}${unit[1]}`;
-}
-
 // A ledger log line as the thread panel shows it.
 // A line that starts with changed fields (`pm.py update`: "status=review, commit=abc; <note>") is
 // its note. One that is only such changes is '' (the list: the row's group already says it), or,
@@ -4964,76 +5211,11 @@ export function logText(lang, text, whole = false) {
   return `已回收：${removed}${found[2] ? `；分支 ${found[2]} 保留：${why}` : ''}`;
 }
 
-// Copies of pm-dash/model.js (a mod cannot import from another mod's folder);
-// model.test.mjs checks that they stay identical.
-export const LEDGER_HOME_SH = 'if [ -n "$PM_HOME" ]; then printf %s "$PM_HOME"; ' +
-  'elif [ -d "$HOME/.claude/pm" ] && ! [ "$HOME/.claude/pm" -ef "$HOME/.dudu" ]; then printf %s "$HOME/.claude/pm"; else printf %s "$HOME/.dudu"; fi';
-export function cleanTaskLog(latest) {
-  const text = typeof latest === 'string' ? latest.trim() : '';
-  const prefix = /^status\s*=\s*[\w-]+(?:\s*[,;，；]\s*commit\s*=\s*([^\s,;，；]+))?\s*(?:[,;，；]\s*|$)/.exec(text);
-  return { text: prefix ? text.slice(prefix[0].length).trim() : text, commit: prefix?.[1] || '' };
-}
-// Live terminals on the row's machine (`''` means local, so no `machine/` prefix).
-function liveTerminalsFor(row, terms) {
-  const machine = row.machine || '';
-  return terms.filter(t => t.state === 'live' &&
-    (machine ? t.address?.startsWith(`${machine}/`) : !t.address?.includes('/')));
-}
-export function terminalFor(row, terms) {
-  const machine = row.machine || '';
-  const candidates = liveTerminalsFor(row, terms);
-  const key = row.type === 'pm' ? 'pm' : 'task';
-  const value = row.type === 'pm' ? row.project || (row.sourceName ?? row.name)?.replace(/^pm-/, '') : row.sourceId ?? row.task;
-  // Prefer a labeled child over a recorded parent pane (tasks may share their PM's pane).
-  const labeled = candidates.find(t => value && t.labels?.[key] === value);
-  const pane = row.pane?.startsWith('hc:') ? row.pane.slice(3) : '';
-  const address = machine ? `${machine}/${pane}` : pane;
-  return labeled || (pane ? candidates.find(t => t.address === address &&
-    // A task recorded on its PM's pane must not borrow that PM's live status.
-    (row.type === 'pm' || (!t.labels?.pm && (!t.labels?.task || t.labels.task === value)))) : undefined);
-}
-export function terminalTargetFor(row, terms) {
-  const exact = terminalFor(row, terms);
-  if (exact) return { terminal: exact, exact: true };
-  const folder = path => typeof path === 'string' && path ? path.replace(/\/+$/, '') || '/' : '';
-  const repo = folder(row.repo);
-  const candidates = row.type === 'pm' && repo ? liveTerminalsFor(row, terms)
-    .filter(t => t.address && folder(t.cwd) === repo) : [];
-  candidates.sort((a, b) => Number(Boolean(b.program?.agent)) - Number(Boolean(a.program?.agent)) ||
-    (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
-  return { terminal: candidates[0], exact: false };
-}
-// How a click brings a terminal up. One with a pane: pane.focus, which shows its own space and tab.
-// A sub-agent without a pane (Herdr's agents list peeks those) is peeked over the tab of the nearest
-// terminal up its parent chain that has a pane and is not a retired PM, else over its project's current
-// PM (`home`): a worker that outlived a PM rotated out (closed, or still open but retired). With neither, nothing: no pane is focused and the work
-// column is not shown, since that would reveal whatever space was active — another project's.
-// agent.focus is not used: on a paneless terminal it changes no tab (t5h opened OldName).
-// `paned`: the addresses that have a pane (panes()' terminals, agents()' addresses).
-export function focusPlan(address, terms, paned, home = '') {
-  const none = { focus: '', peek: '' };
-  if (!address) return none;
-  const has = new Set(paned.filter(Boolean));
-  if (has.has(address)) return { focus: address, peek: '' };
-  const byAddress = new Map(terms.map(t => [t.address, t]));
-  // Another PM terminal up the chain (`home` is the project's current PM) is passed over:
-  // shown on its tab, the thread would invite talking to the wrong PM.
-  const otherPm = t => Boolean(home && t?.labels?.pm && t.address !== home);
-  const seen = new Set([address]);
-  for (let up = byAddress.get(address)?.parent; up && !seen.has(up); up = byAddress.get(up)?.parent) {
-    if (has.has(up) && !otherPm(byAddress.get(up))) return { focus: up, peek: address };
-    seen.add(up);
-  }
-  return home && has.has(home) ? { focus: home, peek: address } : none;
-}
-
 const normDir = path => (typeof path === 'string' && path ? path.replace(/\/+$/, '') || '/' : '');
 const inDir = (path, root) => {
   const p = normDir(path), r = normDir(root);
   return Boolean(p && r && (p === r || p.startsWith(r === '/' ? '/' : `${r}/`)));
 };
-
-export const folderName = path => String(path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
 
 export function projectFolders(pm) {
   if (!pm || typeof pm !== 'object') return [];
@@ -5184,11 +5366,6 @@ export function projectSpaceFor(pm, spaceList, paneList = [], machine = '', pmTe
   return null;
 }
 
-export function projectName(pm) {
-  return String(pm?.display_name || pm?.space_name || pm?.project || '').trim()
-    || String(pm?.sourceName || pm?.name || '').replace(/^pm-/, '');
-}
-
 export function pmTabNameFor(pm) {
   const base = String(pm?.display_name || pm?.space_name || pm?.project || '').trim()
     || normDir(pm?.repo).split('/').filter(Boolean).pop()
@@ -5266,103 +5443,6 @@ export function pmKeepFollowUp(pending, spaceList = [], paneList = []) {
   }
   return cmds;
 }
-export function withAlpha(color, opacity) {
-  const hex = color.slice(1), rgb = hex.length === 3 ? [...hex].map(c => c + c).join('') : hex.slice(0, 6);
-  const alpha = hex.length === 8 ? parseInt(hex.slice(6), 16) : 255;
-  return `#${rgb}${Math.round(alpha * opacity).toString(16).padStart(2, '0')}`;
-}
-
-function luminance(color) {
-  const hex = color.slice(1), rgb = hex.length === 3 ? [...hex].map(c => c + c).join('') : hex;
-  return [0, 2, 4].reduce((n, offset, i) => {
-    const c = parseInt(rgb.slice(offset, offset + 2), 16) / 255;
-    return n + (c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4) * [.2126, .7152, .0722][i];
-  }, 0);
-}
-
-// herdr.theme() exposes color tokens, unlike gpui-base's Theme.is_dark.
-export function isDarkTheme(theme) {
-  return luminance(theme.foreground) > luminance(theme.background);
-}
-
-export function mixHex(baseColor, targetColor, ratio) {
-  const parse = c => {
-    if (typeof c !== 'string' || !c.startsWith('#')) return null;
-    const h = c.slice(1);
-    const hex = h.length === 3 ? [...h].map(x => x + x).join('') : h.slice(0, 6);
-    if (!/^[0-9a-f]{6}$/i.test(hex)) return null;
-    return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
-  };
-  const a = parse(baseColor), b = parse(targetColor);
-  if (!a || !b) return baseColor || targetColor || '#000000';
-  const r = Math.max(0, Math.min(1, Number(ratio) || 0));
-  const ch = i => Math.round(a[i] + (b[i] - a[i]) * r).toString(16).padStart(2, '0');
-  return `#${ch(0)}${ch(1)}${ch(2)}`;
-}
-
-// Micro-surface tonal ladder derived from active theme tokens (Plan B: Tonal Layering).
-// Dark themes step cleanly from recessed well -> panel base -> elevated pod/card without border boxes;
-// light themes step cleanly in the opposite direction while preserving contrast.
-export function tonalSurfaces(t) {
-  const dark = isDarkTheme({
-    foreground: t?.foreground || '#eeeeee',
-    background: t?.background || t?.surface || '#111318',
-  });
-  const bg = t?.background || t?.surface || (dark ? '#111318' : '#ffffff');
-  const surface = t?.surface || (dark ? '#1a1d24' : '#f7f6f3');
-  const accent = t?.accent || '#58a6ff';
-  const fg = t?.foreground || (dark ? '#eeeeee' : '#1e1f22');
-  const border = t?.border || (dark ? '#333333' : '#dedcd5');
-  if (dark) {
-    const sameSurface = surface.toLowerCase() === bg.toLowerCase();
-    const pod = sameSurface ? mixHex(bg, '#ffffff', 0.045) : mixHex(bg, surface, 0.42);
-    const card = sameSurface ? mixHex(bg, '#ffffff', 0.055) : mixHex(bg, surface, 0.52);
-    return {
-      dark: true,
-      well: mixHex(bg, '#000000', 0.36),
-      tabBar: mixHex(bg, '#000000', 0.18),
-      pod,
-      podWell: mixHex(bg, '#000000', 0.24),
-      card,
-      chip: mixHex(bg, '#000000', 0.30),
-      chipHover: mixHex(bg, '#ffffff', 0.065),
-      chipOpen: withAlpha(accent, 0.16),
-      chipOpenBorder: withAlpha(accent, 0.34),
-      segActive: t.raised || mixHex(bg, '#ffffff', 0.10),
-      softChip: withAlpha(fg, 0.075),
-      softChipHover: withAlpha(fg, 0.045),
-      pillMuted: withAlpha(fg, 0.065),
-      hairline: withAlpha(border, 0.42),
-    };
-  }
-  return {
-    dark: false,
-    well: mixHex(bg, '#000000', 0.055),
-    tabBar: surface,
-    pod: mixHex(bg, '#000000', 0.03),
-    podWell: bg,
-    card: mixHex(bg, '#000000', 0.032),
-    chip: mixHex(bg, '#000000', 0.055),
-    chipHover: mixHex(bg, '#000000', 0.09),
-    chipOpen: withAlpha(accent, 0.12),
-    chipOpenBorder: withAlpha(accent, 0.30),
-    segActive: bg,
-    softChip: withAlpha(fg, 0.068),
-    softChipHover: withAlpha(fg, 0.04),
-    pillMuted: withAlpha(fg, 0.06),
-    hairline: withAlpha(border, 0.65),
-  };
-}
-
-// Use only supplied theme tokens, choosing their higher-contrast foreground
-// for each solid fill rather than assuming white also works in a dark theme.
-export function solidText(fill, theme) {
-  const bg = luminance(fill);
-  const contrast = color => { const fg = luminance(color); return (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05); };
-  return [theme.foreground, theme.background, theme.surface, theme.accent_foreground]
-    .filter(Boolean).reduce((best, color) => contrast(color) > contrast(best) ? color : best);
-}
-
 // What Esc does on a project's conversation page, one layer a press. The project's box answering a
 // question card in the user's own words (answering) stops answering first, its words kept; then a box
 // being typed in that holds words (typing) lets go of the keyboard and nothing else, so a press never
@@ -5373,11 +5453,14 @@ export function solidText(fill, theme) {
 // the conversation is the top (its board is pm-dash's page, which goes back here by itself).
 export function escapeStep({
   imageLightbox = false,
+  slash = false,
   mentionSub = false,
   mention = false,
   projectSearch = false,
+  advisorPopover = false,
   foldersPopover = false,
   tabMenu = false,
+  inlineRemark = false,
   selectionBar = false,
   answering = false,
   confirmDelete = false,
@@ -5397,11 +5480,14 @@ export function escapeStep({
   listOpen = false,
 } = {}) {
   if (imageLightbox) return 'imageLightbox';
+  if (slash) return 'slash';
   if (mentionSub) return 'mentionSub';
   if (mention) return 'mention';
   if (projectSearch) return 'projectSearch';
+  if (advisorPopover) return 'advisorPopover';
   if (foldersPopover) return 'foldersPopover';
   if (tabMenu) return 'tabMenu';
+  if (inlineRemark) return 'inlineRemark';
   if (selectionBar) return 'selectionBar';
   if (answering) return 'answer';
   if (confirmDelete) return 'confirmDelete';
@@ -5612,30 +5698,6 @@ export function keepPressHandler(keyboard) {
   };
 }
 
-// A review thread (`pm.py review`: a task with `review_of`) is part of the task it reviews: it leaves
-// the list and rides on that task as `review`, so one piece of work is one row and counts once. While
-// the review is open the task reads as what the review is: waiting on the user (blocked, with the
-// review's `answered`) when the review asks, else in review; a task that itself waits on the user, or
-// is paused, or a paused review, leaves the task's own status. A review whose task is not in the list
-// stays a row of its own, so nothing goes missing, and so does an open review of a task that is over
-// (done, abandoned: nothing of it is in review). pm.py's counts use the same rule (folded_status).
-// pm-project, pm-dash, pm-nav and pm-list keep identical copies (pm-project's model.test.mjs checks).
-export function foldReviews(tasks) {
-  const list = (Array.isArray(tasks) ? tasks : []).filter(Boolean);
-  const over = status => ['merged', 'released', 'done', 'abandoned'].includes(status);
-  const byId = new Map(list.map(t => [t.id, t]));
-  const reviews = new Map(list.filter(t => t.review_of && t.review_of !== t.id && byId.has(t.review_of) &&
-    (over(t.status) || !over(byId.get(t.review_of).status))).map(t => [t.review_of, t]));
-  if (!reviews.size) return list;
-  const fold = (t, r) => {
-    const quiet = over(r.status) || r.status === 'paused' || ['blocked', 'paused'].includes(t.status);
-    if (quiet) return { ...t, review: r };
-    return r.status === 'blocked' ? { ...t, review: r, status: 'blocked', answered: Boolean(r.answered) } : { ...t, review: r, status: 'review' };
-  };
-  return list.filter(t => !(t.review_of && reviews.get(t.review_of) === t))
-    .map(t => reviews.has(t.id) ? fold(t, reviews.get(t.id)) : t);
-}
-
 // ---- paging through earlier project conversation and thread logs -------------------------
 const SLUG_SHAPE = /^[a-z0-9_][a-z0-9_-]*$/;
 
@@ -5657,7 +5719,7 @@ export function projectSlug(pm) {
 export function isOldPmCommand(result) {
   if (!result || result.code === 0) return false;
   const text = `${result.stderr || ''}\n${result.stdout || ''}`;
-  return /invalid choice:\s*['"]?(?:project|events|log|tasks|context|library|memory|file|files|save|delete|restore|history|add|retopic|session|change|send|interrupt|folders|set-space)['"]?|unknown (?:project )?command|unrecognized arguments/i.test(text);
+  return /invalid choice:\s*['"]?(?:project|events|log|tasks|context|library|memory|file|files|save|delete|restore|history|add|retopic|session|change|send|interrupt|folders|set-space|advise|config)['"]?|unknown (?:project )?command|unrecognized arguments/i.test(text);
 }
 
 export const TASKS_PAGE_LIMIT = 30;
@@ -5867,7 +5929,7 @@ export function heldThreadLog(newest, kept) {
   const before = [];
   while (first > 0 && byN.has(first - 1)) before.unshift(byN.get(--first));
   if (!before.length && first === (Number(newest.earlier) || 0)) return newest;
-  return { entries: [...before, ...newest.entries], earlier: first, total };
+  return { entries: [...before, ...newest.entries], earlier: first, total, ...(Array.isArray(newest.deps) ? { deps: newest.deps } : {}) };
 }
 
 // Identifies the oldest content row before loading earlier messages (skipping the top `day` divider,
@@ -7179,27 +7241,66 @@ export function isFreshDocFailure(entry, meta = null) {
   return entry.modified === String(meta.modified || '') && entry.metaSize === Number(meta.size);
 }
 
-export function reconcileDocCache(cache, files) {
+export function isSameDocContent(prev, next) {
+  if (!prev || !next) return false;
+  return typeof prev.text === 'string' && typeof next.text === 'string' && prev.text === next.text;
+}
+
+export function reconcileDocCache(cache, files, { roots = null, preserveKeys = null } = {}) {
   const next = new Map();
   if (!(cache instanceof Map) || !cache.size) return next;
+  const managedRoots = Array.isArray(roots) && roots.length ? new Set(roots.map(String)) : null;
+  const keepKeys = preserveKeys instanceof Set
+    ? preserveKeys
+    : (Array.isArray(preserveKeys) ? new Set(preserveKeys.filter(Boolean)) : null);
   const byKey = new Map(
     (Array.isArray(files) ? files : []).map(validDocItem).filter(f => f && f.kind !== 'folder').map(f => [contextKey(f), f]),
   );
   for (const [k, entry] of cache.entries()) {
+    const slash = k.indexOf('/');
+    const root = slash > 0 ? k.slice(0, slash) : '';
     const meta = byKey.get(k);
-    if (meta && isFreshDocEntry(entry, meta)) next.set(k, entry);
+    // Workspace `repo/` previews are not listed in Library/Memory indexes; never evict them on index polls.
+    if (root === 'repo' && !meta) {
+      next.set(k, entry);
+      continue;
+    }
+    if (managedRoots && root && !managedRoots.has(root)) {
+      next.set(k, entry);
+      continue;
+    }
+    if (meta && isFreshDocEntry(entry, meta)) {
+      next.set(k, entry);
+      continue;
+    }
+    // Keep the currently visible doc's stale entry in place until background `readDoc` replaces it,
+    // preventing loading flashes and scroll-position resets during background refreshes.
+    if (meta && keepKeys?.has(k)) {
+      next.set(k, entry);
+    }
   }
   return next;
 }
 
-export function reconcileDocFailures(failures, files) {
+export function reconcileDocFailures(failures, files, { roots = null } = {}) {
   const next = new Map();
   if (!(failures instanceof Map) || !failures.size) return next;
+  const managedRoots = Array.isArray(roots) && roots.length ? new Set(roots.map(String)) : null;
   const byKey = new Map(
     (Array.isArray(files) ? files : []).map(validDocItem).filter(f => f && f.kind !== 'folder').map(f => [contextKey(f), f]),
   );
   for (const [k, entry] of failures.entries()) {
+    const slash = k.indexOf('/');
+    const root = slash > 0 ? k.slice(0, slash) : '';
     const meta = byKey.get(k) || null;
+    if (root === 'repo' && !meta) {
+      next.set(k, entry);
+      continue;
+    }
+    if (managedRoots && root && !managedRoots.has(root)) {
+      next.set(k, entry);
+      continue;
+    }
     if (isFreshDocFailure(entry, meta)) next.set(k, entry);
   }
   return next;
@@ -7395,7 +7496,7 @@ export function documentView(file, rawText, { lang = 'en', today = '', shownByte
 // to `{root, path}` when that file is in the known files list, else null.
 export function resolveContextLink(currentDoc, url, files) {
   const raw = String(url || '').trim();
-  if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('#') || raw.startsWith('/')) return null;
+  if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('#') || raw.startsWith('/') || raw === '~' || raw.startsWith('~/')) return null;
   let clean = raw.split(/[?#]/)[0];
   try { clean = decodeURIComponent(clean); } catch (_) { return null; }
   const root = currentDoc?.root || 'docs';
@@ -7429,51 +7530,8 @@ export function resolveContextLink(currentDoc, url, files) {
 
 // ---- context usage & worker session conversation (`pm.py state` context_tokens, `pm.py project session`) ----
 
-export const DEFAULT_COMPACT_TOKENS = 200_000;
-export const DEFAULT_ROTATE_TOKENS = DEFAULT_COMPACT_TOKENS;
 export const SESSION_LIMIT = 120, SESSION_KEEP = 600, SESSION_SLACK = 200;
 export const SESSION_POLL_LOCAL_MS = 4_000, SESSION_POLL_REMOTE_MS = 20_000;
-
-export function resolveCompactTokens(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value > 0 ? Math.floor(value) : 0;
-  return DEFAULT_COMPACT_TOKENS;
-}
-export const resolveRotateTokens = resolveCompactTokens;
-
-export function contextTokens(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-}
-
-export function contextShort(tokens) {
-  const n = contextTokens(tokens);
-  if (!n) return '';
-  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
-}
-
-export function contextLabel(lang, tokens) {
-  const short = contextShort(tokens);
-  return short ? word(lang, 'contextUsage', short) : '';
-}
-
-// Matches `pm.py` (`COMPACT_TOKENS`): 'over' strictly above `compact_tokens`, 'near' strictly above 80%.
-export function pmContextLevel(tokens, compactTokens = DEFAULT_COMPACT_TOKENS) {
-  const n = contextTokens(tokens), limit = resolveCompactTokens(compactTokens);
-  if (!n) return 'none';
-  if (!limit) return 'normal';
-  if (n > limit) return 'over';
-  return n > Math.floor(limit * 0.8) ? 'near' : 'normal';
-}
-
-export function pmContextTip(lang, tokens, compactTokens = DEFAULT_COMPACT_TOKENS) {
-  const short = contextShort(tokens), limit = resolveCompactTokens(compactTokens);
-  if (!short) return '';
-  const cap = contextShort(limit);
-  if (!limit || !cap) return word(lang, 'pmContextNormal', short, '');
-  const level = pmContextLevel(tokens, limit);
-  if (level === 'over') return word(lang, 'pmContextOver', short, cap);
-  if (level === 'near') return word(lang, 'pmContextNear', short, cap);
-  return word(lang, 'pmContextNormal', short, cap);
-}
 
 export function workerContextTip(lang, tokens) {
   const n = contextTokens(tokens);
@@ -7501,7 +7559,7 @@ export function isReplacedSessionError(text) {
 }
 
 // Runtimes whose session transcripts `pm.py project session` can read.
-export const SUPPORTED_SESSION_KINDS = Object.freeze(new Set(['claude', 'agy']));
+export const SUPPORTED_SESSION_KINDS = Object.freeze(new Set(['claude', 'agy', 'codex']));
 
 export function normalizeSessionKind(kind) {
   const k = String(kind || '').trim().toLowerCase();
@@ -7525,7 +7583,7 @@ export function taskSessionKind(stateTask, task = null) {
 }
 
 // True when the task's current worker is known to be an agent runtime whose transcripts
-// `pm.py project session` does not read (e.g. `codex`, `pi`), so no subprocess needs to be spawned.
+// `pm.py project session` does not read (e.g. `pi`), so no subprocess needs to be spawned.
 export function knownUnsupportedSession(task, stateTask = null) {
   const kind = taskSessionKind(stateTask, task);
   return Boolean(kind && !supportedSessionKind(kind));
@@ -7566,6 +7624,10 @@ export function wantThreadSession({
   if (threadTab !== 'session') return false;
   const hasTokens = contextTokens(stateTask?.context_tokens) > 0;
   const knownSupported = supportedSessionKind(taskSessionKind(stateTask, task));
+  const status = (stateTask?.review ? stateTask.status : (task?.status || stateTask?.status)) || '';
+  if (status === 'proposed' && !task?.session && !stateTask?.session && !hasTokens && !knownSupported) {
+    return false;
+  }
   return Boolean(
     hasTokens
     || knownSupported
@@ -7776,12 +7838,12 @@ export function toolsSummary(lang, calls) {
   if (!list.length) return '';
   const names = list.map(c => String(c?.name || ''));
   const groups = [
-    [/^(?:Bash|run_command)$/i, 'toolRunBash'],
+    [/^(?:Bash|run_command|exec|exec_command|shell|shell_command|local_shell_call)$/i, 'toolRunBash'],
     [/^(?:Read|read_file)$/i, 'toolRunRead'],
-    [/^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file)$/i, 'toolRunEdit'],
+    [/^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|apply_patch)$/i, 'toolRunEdit'],
     [/^(?:Grep|Glob|grep_search|find_by_name)$/i, 'toolRunSearch'],
-    [/^(?:Agent|Task|invoke_subagent)$/i, 'toolRunAgent'],
-    [/^(?:Web|search_web)/i, 'toolRunWeb'],
+    [/^(?:Agent|Task|invoke_subagent|spawn_agent)$/i, 'toolRunAgent'],
+    [/^(?:Web|search_web|web_search)/i, 'toolRunWeb'],
   ];
   const parts = [];
   let rest = names.length;
@@ -7902,8 +7964,6 @@ export function sessionTurns(items, { lang = 'en', sent = [] } = {}) {
 
 export const MENTION_CATEGORIES = ['threads', 'library', 'files'];
 export const REPO_FILES_LIMIT = 20_000;
-const MENTION_SCHEMES = new Set(['thread', 'library', 'file', 'session']);
-const MENTION_LINK_RE = /\[@([^\]\n]+)\]\((thread|library|file|session):([^)\s\n]+)\)/g;
 const LEGACY_LIBRARY_ROOTS = { project: 'docs', user: 'personal' };
 
 export function projectFilesArgv(slug, { limit = REPO_FILES_LIMIT } = {}) {
@@ -7984,6 +8044,50 @@ function validRelParts(rel, { allowGit = false } = {}) {
   return parts;
 }
 
+export const NON_GIT_SKIP_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'target', '__pycache__', '.venv', 'venv',
+  '.tox', '.mypy_cache', '.pytest_cache', '.next', '.nuxt', 'coverage', 'vendor',
+]);
+
+// Resolves a workspace/repo relative path (`<alias>/<relpath>` when the project links >= 2 folders,
+// or `<relpath>` when single-folder) against `pm.folders` / `pm.repo`. Rejects path traversal, `.git`,
+// backslashes, null bytes, absolute paths, and unknown folder aliases.
+export function resolveWorkspaceFile(pm, rawPath) {
+  const raw = String(rawPath || '').trim();
+  if (!raw || raw.includes('\0') || raw.includes('\\')) return null;
+  const parts = validRelParts(raw);
+  if (!parts) return null;
+  const folders = projectFolders(pm);
+  if (!folders.length) return null;
+  let folder = null;
+  let relParts = null;
+  let displayPath = '';
+  if (folders.length === 1) {
+    folder = folders[0];
+    relParts = parts;
+    displayPath = relParts.join('/');
+  } else {
+    if (parts.length < 2) return null;
+    const alias = parts[0];
+    folder = folders.find(f => f.alias === alias) || null;
+    if (!folder) return null;
+    relParts = parts.slice(1);
+    displayPath = `${folder.alias}/${relParts.join('/')}`;
+  }
+  const root = normalizeFsPath(folder.path);
+  if (!root) return null;
+  const relPath = relParts.join('/');
+  return {
+    folder,
+    root,
+    alias: folder.alias,
+    relPath,
+    fullPath: root.endsWith('/') ? `${root}${relPath}` : `${root}/${relPath}`,
+    displayPath,
+    git: folder.git !== false,
+  };
+}
+
 function normalizeLibraryRootPath(root, path) {
   let r = root, p = path;
   if (r === 'project' && p.startsWith('memory/')) {
@@ -8016,6 +8120,43 @@ function inferLedgerHome(ctx) {
   return '';
 }
 
+function inferHomeDir(ctx) {
+  if (!ctx || typeof ctx !== 'object') return '';
+  const direct = normalizeFsPath(ctx.homeDir || '');
+  if (direct) return direct;
+  const ledgerHome = inferLedgerHome(ctx);
+  if (ledgerHome) {
+    const m = /^(.+)\/(?:\.claude\/pm|\.dudu)$/.exec(ledgerHome);
+    if (m && m[1]) return m[1];
+  }
+  const worktrees = normalizeFsPath(ctx.worktrees || '');
+  if (worktrees) {
+    const m = /^(.+)\/\.herdr\/worktrees(?:\/.*)?$/.exec(worktrees);
+    if (m && m[1]) return m[1];
+  }
+  const candidates = [];
+  if (Array.isArray(ctx.folders)) {
+    for (const f of ctx.folders) {
+      if (f?.path) candidates.push(f.path);
+    }
+  }
+  if (ctx.repo) candidates.push(ctx.repo);
+  for (const raw of candidates) {
+    const norm = normalizeFsPath(raw);
+    const m = /^((?:\/(?:home|Users)\/[^/]+)|(?:[A-Za-z]:\/Users\/[^/]+)|(?:\/root))(?:\/|$)/.exec(norm);
+    if (m && m[1]) return m[1];
+  }
+  return '';
+}
+
+function expandBasePath(basePath, homeDir) {
+  const norm = normalizeFsPath(basePath);
+  if (!norm) return '';
+  if (norm === '~') return homeDir || '';
+  if (norm.startsWith('~/')) return homeDir ? `${homeDir}/${norm.slice(2)}` : '';
+  return norm;
+}
+
 function resolveAbsoluteFileRef(absPath, ctx) {
   if (!ctx || typeof ctx !== 'object') return null;
   const norm = normalizeFsPath(absPath);
@@ -8024,6 +8165,7 @@ function resolveAbsoluteFileRef(absPath, ctx) {
   if (segs.includes('..')) return null;
 
   const ledgerHome = inferLedgerHome(ctx);
+  const homeDir = inferHomeDir(ctx);
   const slug = String(ctx.slug || '').trim();
   if (ledgerHome && slug && !slug.includes('/') && !slug.includes('..')) {
     const projRel = stripBasePrefix(norm, `${ledgerHome}/projects/${slug}`);
@@ -8062,15 +8204,28 @@ function resolveAbsoluteFileRef(absPath, ctx) {
 
   const foldersList = Array.isArray(ctx.folders) ? ctx.folders : [];
   if (foldersList.length >= 2) {
+    let best = null;
     for (const f of foldersList) {
-      const rel = stripBasePrefix(norm, f?.path || '');
+      const base = expandBasePath(f?.path || '', homeDir);
+      if (!base) continue;
+      const rel = stripBasePrefix(norm, base);
       if (rel && validRelParts(rel)) {
-        const target = `${f.alias || folderName(f.path)}/${rel}`;
-        return { kind: 'file', target, path: target };
+        if (!best || base.length > best.baseLen) {
+          const target = `${f.alias || folderName(base)}/${rel}`;
+          best = { baseLen: base.length, ref: { kind: 'file', target, path: target } };
+        }
       }
     }
+    if (best) return best.ref;
+  } else if (foldersList.length === 1) {
+    const base = expandBasePath(foldersList[0]?.path || '', homeDir);
+    const singleRel = stripBasePrefix(norm, base);
+    if (singleRel) {
+      if (!validRelParts(singleRel)) return null;
+      return { kind: 'file', target: singleRel, path: singleRel };
+    }
   }
-  const repoRel = stripBasePrefix(norm, ctx.repo || '');
+  const repoRel = stripBasePrefix(norm, expandBasePath(ctx.repo || '', homeDir));
   if (repoRel) {
     if (!validRelParts(repoRel)) return null;
     return { kind: 'file', target: repoRel, path: repoRel };
@@ -8078,15 +8233,55 @@ function resolveAbsoluteFileRef(absPath, ctx) {
   return null;
 }
 
+function resolveTildeFileRef(tildePath, ctx) {
+  if (!ctx || typeof ctx !== 'object') return null;
+  const norm = normalizeFsPath(tildePath);
+  if (!norm || !norm.startsWith('~/')) return null;
+  if (norm.split('/').includes('..')) return null;
+
+  const ledgerHome = inferLedgerHome(ctx);
+  const ledgerMatch = /^~\/(?:\.dudu|\.claude\/pm)\/(.+)$/.exec(norm);
+  if (ledgerMatch && ledgerHome) {
+    const resolved = resolveAbsoluteFileRef(`${ledgerHome}/${ledgerMatch[1]}`, ctx);
+    if (resolved) return resolved;
+  }
+
+  const homeDir = inferHomeDir(ctx);
+  if (!homeDir) return null;
+  return resolveAbsoluteFileRef(`${homeDir}/${norm.slice(2)}`, ctx);
+}
+
+export function normalizeRepoDocTarget(target, ctx = null) {
+  if (!target || target.root !== 'repo') return target;
+  const raw = String(target.path || '').trim();
+  if (!raw || (!raw.startsWith('~/') && !raw.startsWith('/'))) return target;
+  const parsed = parseRefLink(raw, ctx);
+  if (!parsed) return target;
+  if (parsed.kind === 'file') {
+    return { ...target, tab: target.tab || 'library', root: 'repo', path: parsed.path };
+  }
+  if (parsed.kind === 'library') {
+    const tab = parsed.root === 'memory' || parsed.root === 'personal' ? 'memory' : 'library';
+    return { ...target, tab, root: parsed.root, path: parsed.path };
+  }
+  return target;
+}
+
 export function parseRefLink(url, ctx = null) {
   const raw = String(url || '').trim();
   if (!raw) return null;
   const schemeMatch = /^([a-z][a-z0-9+.-]*):(.*)$/i.exec(raw);
   if (!schemeMatch) {
-    if (raw.startsWith('#') || raw.startsWith('/') || raw.startsWith('?')) return null;
+    if (raw.startsWith('#') || raw.startsWith('?')) return null;
     const noFrag = raw.split(/[?#]/)[0];
     const decoded = decodeRefTarget(noFrag);
     if (!decoded || decoded.includes('\0') || decoded.includes('\\')) return null;
+    if (decoded === '~' || decoded.startsWith('~/')) {
+      return resolveTildeFileRef(decoded, ctx);
+    }
+    if (decoded.startsWith('/')) {
+      return resolveAbsoluteFileRef(decoded, ctx);
+    }
     const clean = decoded.replace(/^(?:\.\/)+/, '');
     if (!/\.(?:md|markdown)$/i.test(clean) || !validRelParts(clean)) return null;
     return { kind: 'file', target: clean, path: clean };
@@ -8102,6 +8297,13 @@ export function parseRefLink(url, ctx = null) {
     if (!decoded || decoded.includes('\0') || decoded.includes('\\')) return null;
     if (!/^[^\s/]+(?:\/[^\s/]+)?$/.test(decoded) || decoded.includes('..')) return null;
     return { kind: 'session', target: decoded };
+  }
+  if (kind === 'agent') {
+    const rest = schemeMatch[2].replace(/^\/\//, '');
+    const decoded = decodeRefTarget(rest);
+    const parsed = parseHcRef(decoded.toLowerCase().startsWith('hc:') ? decoded : `hc:${decoded}`);
+    if (!parsed) return null;
+    return { kind: 'agent', target: parsed.addr, raw: parsed.raw, machine: parsed.machine, localAddr: parsed.localAddr };
   }
   if (kind === 'library' || kind === 'doc') {
     const noFrag = schemeMatch[2].split(/[?#]/)[0].replace(/^\/\//, '');
@@ -8133,6 +8335,12 @@ export function parseRefLink(url, ctx = null) {
     const rest = noFrag.replace(/^\/\//, '');
     const decoded = decodeRefTarget(rest);
     if (!decoded || decoded.includes('\0') || decoded.includes('\\')) return null;
+    if (decoded === '~' || decoded.startsWith('~/')) {
+      return resolveTildeFileRef(decoded, ctx);
+    }
+    if (decoded.startsWith('/')) {
+      return resolveAbsoluteFileRef(decoded, ctx);
+    }
     if (!validRelParts(decoded)) return null;
     return { kind: 'file', target: decoded, path: decoded };
   }
@@ -8206,17 +8414,14 @@ export function resolveImageTarget(ref, ctx = null) {
     };
   }
   if (root === 'repo' || root === 'repo_docs') {
-    const repo = normalizeFsPath(ctx.repo || '');
-    if (!repo) return null;
-    const parts = validRelParts(path, { allowGit: true });
-    if (!parts || parts.includes('.git')) return null;
-    const normPath = parts.join('/');
+    const resolved = resolveWorkspaceFile(ctx, path);
+    if (!resolved) return null;
     return {
-      key: `${root}/${normPath}`,
+      key: `${root}/${resolved.displayPath}`,
       root,
-      path: normPath,
-      baseDir: repo,
-      relPath: normPath,
+      path: resolved.displayPath,
+      baseDir: resolved.root,
+      relPath: resolved.relPath,
       ext,
     };
   }
@@ -8284,9 +8489,12 @@ export function extractInlineImageRefs(markdown, ctx = null, { limit = INLINE_IM
       pushCandidate(m[3], m[2], m[1] === '!');
     }
     BARE_IMAGE_REF_RE.lastIndex = 0;
+    let linkIndex = 0;
     while ((m = BARE_IMAGE_REF_RE.exec(chunk)) !== null) {
       const start = m.index, end = start + m[0].length;
-      if (covered.some(([a, b]) => start >= a && end <= b)) continue;
+      while (linkIndex < covered.length && covered[linkIndex][1] <= start) linkIndex++;
+      const link = covered[linkIndex];
+      if (link && start >= link[0] && end <= link[1]) continue;
       const cleaned = m[1].replace(/[.,;:!?。，；：！？）)]+$/, '');
       pushCandidate(cleaned, '', false);
     }
@@ -8897,9 +9105,12 @@ export function extractAutoOpenDocRefs(markdown, ctx = null, { limit = INLINE_IM
       pushUrl(m[3]);
     }
     BARE_IMAGE_REF_RE.lastIndex = 0;
+    let linkIndex = 0;
     while ((m = BARE_IMAGE_REF_RE.exec(chunk)) !== null) {
       const start = m.index, end = start + m[0].length;
-      if (covered.some(([a, b]) => start >= a && end <= b)) continue;
+      while (linkIndex < covered.length && covered[linkIndex][1] <= start) linkIndex++;
+      const link = covered[linkIndex];
+      if (link && start >= link[0] && end <= link[1]) continue;
       const cleaned = m[1].replace(/[.,;:!?。，；：！？）)]+$/, '');
       pushUrl(cleaned);
     }
@@ -8997,25 +9208,11 @@ export function pickAutoOpenTarget(events, ctx, { seenKeys = null, minSeq = 0, m
 }
 
 export function parseMentionSpans(text) {
-  const str = String(text ?? '');
-  if (!str.includes('[@')) return [];
-  const spans = [];
-  MENTION_LINK_RE.lastIndex = 0;
-  let m;
-  while ((m = MENTION_LINK_RE.exec(str)) !== null) {
-    const scheme = m[2].toLowerCase();
-    if (!MENTION_SCHEMES.has(scheme)) continue;
-    const ref = parseRefLink(`${scheme}:${m[3]}`);
-    if (!ref) continue;
-    spans.push({
-      start: m.index,
-      end: m.index + m[0].length,
-      raw: m[0],
-      label: m[1],
-      ...ref,
-    });
-  }
-  return spans;
+  return extractMentionLinks(text).flatMap(({ start, end, raw, label, scheme, rawTarget }) => {
+    if (!label.startsWith('@') || label.length < 2) return [];
+    const ref = parseRefLink(`${scheme}:${rawTarget}`);
+    return ref ? [{ start, end, raw, label: label.slice(1), ...ref }] : [];
+  });
 }
 
 export function splitMentionSegments(text) {
@@ -9071,6 +9268,19 @@ export const SEARCH_KEY_BINDINGS = [
   { keystroke: 'shift-tab', action: 'pm-search-scope-prev', context: 'PmSearchOpen' },
 ];
 
+export const SLASH_KEY_BINDINGS = [
+  { keystroke: 'up', action: 'pm-slash-up', context: 'PmSlashOpen > Input' },
+  { keystroke: 'down', action: 'pm-slash-down', context: 'PmSlashOpen > Input' },
+  { keystroke: 'tab', action: 'pm-slash-accept', context: 'PmSlashOpen > Input' },
+  { keystroke: 'enter', action: 'pm-slash-accept', context: 'PmSlashOpen > Input' },
+  { keystroke: 'escape', action: 'pm-slash-escape', context: 'PmSlashOpen > Input' },
+  { keystroke: 'up', action: 'pm-slash-up', context: 'PmSlashOpen' },
+  { keystroke: 'down', action: 'pm-slash-down', context: 'PmSlashOpen' },
+  { keystroke: 'tab', action: 'pm-slash-accept', context: 'PmSlashOpen' },
+  { keystroke: 'enter', action: 'pm-slash-accept', context: 'PmSlashOpen' },
+  { keystroke: 'escape', action: 'pm-slash-escape', context: 'PmSlashOpen' },
+];
+
 export function detectMentionQuery(text, cursor, tokens = [], dismissedAt = null) {
   const str = String(text ?? '');
   const cur = Number.isInteger(cursor) ? Math.max(0, Math.min(cursor, str.length)) : str.length;
@@ -9094,14 +9304,51 @@ export function detectMentionQuery(text, cursor, tokens = [], dismissedAt = null
   return null;
 }
 
+function decodeGitQuotedPath(raw) {
+  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const inner = raw.slice(1, -1);
+  let out = '';
+  let pct = '';
+  const flushPct = () => {
+    if (!pct) return;
+    try { out += decodeURIComponent(pct); } catch (_) { out += pct; }
+    pct = '';
+  };
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch !== '\\' || i + 1 >= inner.length) {
+      flushPct();
+      out += ch;
+      continue;
+    }
+    const next = inner[i + 1];
+    if (/^[0-7]{3}/.test(inner.slice(i + 1, i + 4))) {
+      const byteVal = parseInt(inner.slice(i + 1, i + 4), 8);
+      pct += `%${byteVal.toString(16).padStart(2, '0')}`;
+      i += 3;
+      continue;
+    }
+    flushPct();
+    const map = { '"': '"', '\\': '\\', t: '\t', n: '\n', r: '\r', a: '\x07', b: '\b', f: '\f', v: '\v' };
+    out += next in map ? map[next] : next;
+    i += 1;
+  }
+  flushPct();
+  return out;
+}
+
 export function parseGitLsFiles(stdout) {
   const raw = String(stdout ?? '');
   if (!raw) return [];
-  const parts = raw.includes('\0') ? raw.split('\0') : raw.split(/\r?\n/);
+  const nulDelimited = raw.includes('\0');
+  const parts = nulDelimited ? raw.split('\0') : raw.split(/\r?\n/);
   const seen = new Set();
   const out = [];
   for (let item of parts) {
     if (!item) continue;
+    if (!nulDelimited && item.startsWith('"') && item.endsWith('"')) {
+      item = decodeGitQuotedPath(item);
+    }
     if (item.startsWith('./')) item = item.slice(2);
     item = item.replace(/^\/+/, '');
     if (!item || item === '.git' || item.startsWith('.git/') || item.includes('/.git/')) continue;
@@ -9707,19 +9954,20 @@ export function splitMarkdownParagraphs(markdown) {
     const start = lines[from].start;
     const end = lines[to].end;
     const md = raw.slice(start, end);
-    let text = '';
-    if (quotable) {
-      text = kind === 'code' ? md.trim() : (markdownToPlain(md) || md.trim());
-    }
-    const isQuotable = quotable && Boolean(text);
+    // Nonempty quotable blocks fall back to their original Markdown. Converting
+    // hidden paragraphs to clipboard text can wait until a quote is requested.
+    let plain;
     blocks.push({
-      index: isQuotable ? quotableIdx++ : -1,
+      index: quotable ? quotableIdx++ : -1,
       kind,
       markdown: md,
-      text,
+      get text() {
+        if (!quotable) return '';
+        return plain ??= (kind === 'code' ? md.trim() : markdownToPlain(md) || md.trim());
+      },
       start,
       end,
-      quotable: isQuotable,
+      quotable,
     });
   };
 
@@ -9943,6 +10191,39 @@ export function withQuote(quotes, ...next) {
   return normalizeQuotes([...(Array.isArray(quotes) ? quotes : []), ...added]);
 }
 
+export function findQuoteMatch(quotes, candidate) {
+  const key = quoteDedupeKey(candidate);
+  if (!key) return null;
+  for (const q of Array.isArray(quotes) ? quotes : []) {
+    if (quoteDedupeKey(q) === key) return q;
+  }
+  return null;
+}
+
+export function upsertQuote(quotes, item, { replaceId = '' } = {}) {
+  const norm = normalizeQuote(item);
+  const base = normalizeQuotes(quotes);
+  if (!norm) return base;
+  const targetId = String(replaceId || '').trim();
+  const dedupe = quoteDedupeKey(norm);
+  let idx = targetId ? base.findIndex(q => q.id === targetId) : -1;
+  if (idx < 0) idx = base.findIndex(q => quoteDedupeKey(q) === dedupe);
+  if (idx >= 0) {
+    const prev = base[idx];
+    const merged = normalizeQuote({
+      ...prev,
+      ...norm,
+      id: prev.id || norm.id,
+      reply: norm.reply || '',
+    });
+    const next = base.slice();
+    next[idx] = merged;
+    return normalizeQuotes(next);
+  }
+  if (base.length >= QUOTE_LIMIT) return base;
+  return normalizeQuotes([...base, norm]);
+}
+
 export function withoutQuote(quotes, id) {
   return (Array.isArray(quotes) ? quotes : []).filter(q => q?.id !== id);
 }
@@ -10023,141 +10304,154 @@ export function quoteCardPreview(text, {
   }, 256);
 }
 
-const QUOTE_HEADER_RE = /^>\s*\[↩\s*([^\]\n]*)\]\(quote:([^)\s\n]*)\)\s*$/;
-const QUOTE_ANSWER_PREFIX_RE = /^(【[^】\n]+】)\r?\n([\s\S]*)$/;
-const QUOTE_LABEL_SCOPE_RE = /\s·\s(?:¶\d*|excerpt)$/;
+export const SELECTION_BAR_WIDTH = 66;
+export const SELECTION_BAR_HEIGHT = 36;
+export const INLINE_REMARK_EST_HEIGHT = 186;
+export const INLINE_REMARK_MAX_GROW_HEIGHT = 236;
 
-function encodeQuoteTarget(key, scope = 'message', range = null) {
-  const base = encodeURIComponent(String(key ?? '')).replace(/\(/g, '%28').replace(/\)/g, '%29');
-  if (scope === 'message' && !range) return base;
-  const parts = [];
-  if (scope && scope !== 'message') parts.push(`scope=${scope}`);
-  if (range && Number.isInteger(range.paragraph) && range.paragraph >= 0) parts.push(`p=${range.paragraph}`);
-  if (range && Number.isInteger(range.start) && Number.isInteger(range.end) && range.end >= range.start) {
-    parts.push(`r=${range.start}-${range.end}`);
+function finitePoint(p) {
+  return Boolean(p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)));
+}
+
+function normalizeAnchorRect(anchor) {
+  if (!finitePoint(anchor)) return null;
+  const width = Number.isFinite(Number(anchor.width)) && Number(anchor.width) > 0 ? Number(anchor.width) : 0;
+  const height = Number.isFinite(Number(anchor.height)) && Number(anchor.height) > 0 ? Number(anchor.height) : 0;
+  const out = { x: Number(anchor.x), y: Number(anchor.y), width, height };
+  if (typeof anchor.source === 'string' && anchor.source) out.source = anchor.source;
+  return out;
+}
+
+// Convert TextView selection / pointer coordinates into container-local layout pixels.
+// Priority:
+// 1) Herdr native `selection.position` (window px) translated via `containerBounds` (window px) / zoom
+// 2) `selection.bounds` (local rect, or window rect when `boundsSpace === 'window'` + `containerBounds`)
+// 3) Recent container-local mouse release / pointer position
+export function resolveSelectionAnchor(selection, { containerBounds = null, pointer = null, zoom = 1 } = {}) {
+  const z = Number.isFinite(Number(zoom)) && Number(zoom) > 0 ? Number(zoom) : 1;
+  const hasContainer = finitePoint(containerBounds);
+  const cX = hasContainer ? Number(containerBounds.x) : 0;
+  const cY = hasContainer ? Number(containerBounds.y) : 0;
+
+  if (selection?.anchor && finitePoint(selection.anchor)) {
+    return normalizeAnchorRect(selection.anchor);
   }
-  return parts.length ? `${base}#${parts.join('&')}` : base;
-}
-
-function decodeQuoteTarget(raw) {
-  const str = String(raw ?? '');
-  const hash = str.indexOf('#');
-  const encodedKey = hash >= 0 ? str.slice(0, hash) : str;
-  const fragment = hash >= 0 ? str.slice(hash + 1) : '';
-  let targetKey = encodedKey;
-  try { targetKey = decodeURIComponent(encodedKey); } catch (_) { /* keep encoded */ }
-  let scope = '';
-  let paragraph;
-  let start;
-  let end;
-  if (fragment) {
-    for (const part of fragment.split('&')) {
-      const eq = part.indexOf('=');
-      if (eq < 0) continue;
-      const k = part.slice(0, eq);
-      const v = part.slice(eq + 1);
-      if (k === 'scope' && QUOTE_SCOPES.includes(v)) scope = v;
-      else if (k === 'p' && /^\d+$/.test(v)) paragraph = Number(v);
-      else if (k === 'r') {
-        const m = /^(\d+)-(\d+)$/.exec(v);
-        if (m) { start = Number(m[1]); end = Number(m[2]); }
-      }
-    }
+  if (finitePoint(selection?.position) && hasContainer) {
+    return {
+      x: (Number(selection.position.x) - cX) / z,
+      y: (Number(selection.position.y) - cY) / z,
+      width: 0,
+      height: 0,
+      source: 'selection-position',
+    };
   }
-  const range = normalizeQuoteRange({
-    ...(start !== undefined ? { start, end } : {}),
-    ...(paragraph !== undefined ? { paragraph } : {}),
-  });
-  return { targetKey, scope, range };
-}
-
-function sanitizeQuoteLabel(label) {
-  return String(label ?? '').replace(/[\[\]\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
-export function formatQuotedMessage(quotes, text = '', { to = '' } = {}) {
-  const list = normalizeQuotes(quotes);
-  const body = String(text ?? '').replace(/\r\n?/g, '\n').trim();
-  if (!list.length) return to ? answerText(to, body) : body;
-  const serialized = list.map(q => {
-    const scope = quoteScope(q);
-    const baseLabel = q.author && q.time ? `${q.author} · ${q.time}` : (q.author || q.time || 'Message');
-    const scopeTag = scope === 'paragraph'
-      ? (Number.isInteger(q.range?.paragraph) ? `¶${q.range.paragraph + 1}` : '¶')
-      : scope === 'selection' ? 'excerpt' : '';
-    const label = sanitizeQuoteLabel(scopeTag ? `${baseLabel} · ${scopeTag}` : baseLabel);
-    const header = `> [↩ ${label}](quote:${encodeQuoteTarget(q.targetKey || q.id, scope, q.range)})`;
-    const bodyLines = q.text.split('\n').map(line => (line ? `> ${line}` : '>'));
-    return [header, ...bodyLines].join('\n');
-  }).join('\n\n');
-  const combined = body ? `${serialized}\n\n${body}` : serialized;
-  return to ? `${answerText(to, '')}\n${combined}` : combined;
-}
-
-export function splitQuotedMessage(raw) {
-  let str = String(raw ?? '').replace(/\r\n?/g, '\n').trim();
-  if (!str) return { quotes: [], text: '' };
-  if (!str.includes('(quote:')) return { quotes: [], text: str };
-  let answerPrefix = '';
-  const ansMatch = QUOTE_ANSWER_PREFIX_RE.exec(str);
-  if (ansMatch) {
-    const firstRestLine = ansMatch[2].split('\n')[0] || '';
-    if (QUOTE_HEADER_RE.test(firstRestLine)) {
-      answerPrefix = ansMatch[1];
-      str = ansMatch[2];
-    }
+  if (finitePoint(selection?.bounds)) {
+    const b = selection.bounds;
+    const bw = Math.max(0, Number(b.width) || 0);
+    const bh = Math.max(0, Number(b.height) || 0);
+    const subtractOrigin = selection.boundsSpace === 'window' && hasContainer;
+    const bx = subtractOrigin ? Number(b.x) - cX : Number(b.x);
+    const by = subtractOrigin ? Number(b.y) - cY : Number(b.y);
+    return {
+      x: (bx + bw / 2) / z,
+      y: by / z,
+      width: bw / z,
+      height: bh / z,
+      source: 'selection-bounds',
+    };
   }
-  const lines = str.split('\n');
-  const quotes = [];
-  let i = 0;
-  while (i < lines.length) {
-    while (i < lines.length && !lines[i].trim()) i++;
-    if (i >= lines.length) break;
-    const hdr = QUOTE_HEADER_RE.exec(lines[i]);
-    if (!hdr) break;
-    i++;
-    const rawLabel = hdr[1].trim();
-    const { targetKey, scope: uriScope, range } = decodeQuoteTarget(hdr[2]);
-    let scope = uriScope;
-    let label = rawLabel;
-    const labelSuffix = QUOTE_LABEL_SCOPE_RE.exec(label);
-    if (labelSuffix) {
-      if (!scope) scope = labelSuffix[0].includes('¶') ? 'paragraph' : 'selection';
-      label = label.slice(0, labelSuffix.index).trim();
-    }
-    const sep = label.lastIndexOf(' · ');
-    const author = sep >= 0 ? label.slice(0, sep).trim() : label;
-    const time = sep >= 0 ? label.slice(sep + 3).trim() : '';
-    const qLines = [];
-    while (i < lines.length && lines[i].startsWith('>')) {
-      qLines.push(lines[i].replace(/^>[ \t]?/, ''));
-      i++;
-    }
-    const qText = qLines.join('\n').trim();
-    if (!qText) break;
-    const resolvedScope = scope || 'message';
-    quotes.push({
-      id: `${targetKey || 'msg'}#${quotes.length}#${qText.slice(0, 24)}`,
-      targetKey,
-      kind: '',
-      author,
-      at: '',
-      time,
-      text: qText,
-      scope: resolvedScope,
-      ...(resolvedScope === 'selection' ? { exact: true } : {}),
-      ...(range ? { range } : {}),
-    });
+  if (pointer && Number.isFinite(Number(pointer.localX)) && Number.isFinite(Number(pointer.localY))) {
+    return {
+      x: Number(pointer.localX) / z,
+      y: Number(pointer.localY) / z,
+      width: 0,
+      height: 0,
+      source: 'pointer',
+    };
   }
-  if (!quotes.length) return { quotes: [], text: String(raw ?? '').trim() };
-  const rest = lines.slice(i).join('\n').trim();
-  const finalText = answerPrefix ? (rest ? `${answerPrefix}${rest}` : answerPrefix) : rest;
-  return { quotes, text: finalText };
+  if (finitePoint(pointer?.position) && hasContainer) {
+    return {
+      x: (Number(pointer.position.x) - cX) / z,
+      y: (Number(pointer.position.y) - cY) / z,
+      width: 0,
+      height: 0,
+      source: 'pointer',
+    };
+  }
+  return null;
 }
 
-// Explicit seam for when Herdr's TextView gains native `on_selection_change({ text, bounds, range? })`:
-// normalizing the payload here plugs directly into `PmProject.onTextSelection` + `selectionPopover`.
-export function selectionToolbarState(selection, source) {
+// Compute viewport-clamped floating overlay coordinates inside the conversation pane.
+// Places the overlay centered above the selection anchor by default, flips below when top room is
+// insufficient, and clamps left/right/top/bottom so it never clips outside the pane.
+export function floatingOverlayPosition(anchor, size, viewport, opts = {}) {
+  const norm = normalizeAnchorRect(anchor);
+  if (!norm) return null;
+  const w = Number(size?.width);
+  const h = Number(size?.height);
+  const vw = Number(viewport?.width);
+  const vh = Number(viewport?.height);
+  if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(h) || h <= 0) return null;
+  if (!Number.isFinite(vw) || vw <= 0 || !Number.isFinite(vh) || vh <= 0) return null;
+
+  const margin = Number.isFinite(Number(viewport?.margin)) ? Math.max(0, Number(viewport.margin)) : 10;
+  const topInset = Number.isFinite(Number(viewport?.topInset)) ? Math.max(0, Number(viewport.topInset)) : margin;
+  const bottomInset = Number.isFinite(Number(viewport?.bottomInset)) ? Math.max(0, Number(viewport.bottomInset)) : margin;
+  const gapAbove = Number.isFinite(Number(opts.gapAbove)) ? Math.max(0, Number(opts.gapAbove)) : (norm.height > 0 ? 8 : 14);
+  const gapBelow = Number.isFinite(Number(opts.gapBelow)) ? Math.max(0, Number(opts.gapBelow)) : (norm.height > 0 ? 8 : 14);
+  const maxHeight = Number.isFinite(Number(opts.maxHeight)) && Number(opts.maxHeight) > h ? Number(opts.maxHeight) : h;
+  const align = opts.align === 'left' || opts.align === 'right' ? opts.align : 'center';
+
+  const rawLeft = align === 'left' ? norm.x : align === 'right' ? (norm.x - w) : (norm.x - w / 2);
+  const maxLeft = Math.max(margin, vw - w - margin);
+  const left = Math.round(Math.max(margin, Math.min(rawLeft, maxLeft)));
+  const clampedX = left !== Math.round(rawLeft);
+
+  const topEdge = norm.y;
+  const bottomEdge = norm.y + norm.height;
+  const minTop = topInset;
+  const maxTop = Math.max(minTop, vh - h - bottomInset);
+  const aboveTop = topEdge - gapAbove - h;
+  const belowTop = bottomEdge + gapBelow;
+  const roomAbove = topEdge - gapAbove - minTop;
+  const roomBelow = (vh - bottomInset) - belowTop;
+  const fitsAbove = aboveTop >= minTop && (topEdge - gapAbove) <= (vh - bottomInset);
+  const fitsBelow = belowTop >= minTop && (belowTop + h) <= (vh - bottomInset);
+
+  let placement = 'above';
+  let rawTop = aboveTop;
+  if (opts.prefer === 'below') {
+    if (fitsBelow || (!fitsAbove && roomBelow >= roomAbove)) {
+      placement = 'below';
+      rawTop = belowTop;
+    } else {
+      placement = 'above';
+      rawTop = aboveTop;
+    }
+  } else if (fitsAbove) {
+    placement = 'above';
+    rawTop = aboveTop;
+  } else if (fitsBelow) {
+    placement = 'below';
+    rawTop = belowTop;
+  } else if (roomBelow > roomAbove) {
+    placement = 'below';
+    rawTop = belowTop;
+  } else {
+    placement = 'above';
+    rawTop = aboveTop;
+  }
+
+  const top = Math.round(Math.max(minTop, Math.min(rawTop, maxTop)));
+  const clampedY = top !== Math.round(rawTop);
+  const useBottom = placement === 'above' && !clampedY && roomAbove >= maxHeight;
+  const bottom = Math.round(Math.max(bottomInset, vh - (top + h)));
+  return { left, top, bottom, placement, useBottom, clampedX, clampedY };
+}
+
+// Explicit seam for Herdr's TextView `on_selection_change({ text, position?, bounds?, range? })`:
+// normalizing the payload here plugs directly into `PmProject.onTextSelection` + floating `selectionPopover`.
+export function selectionToolbarState(selection, source, opts = null) {
   const text = String(selection?.text ?? '').replace(/\r\n?/g, '\n').trim();
   const key = String(source?.key ?? '').trim();
   if (!text || !key) return null;
@@ -10165,10 +10459,16 @@ export function selectionToolbarState(selection, source) {
   const bounds = b && Number.isFinite(b.x) && Number.isFinite(b.y)
     ? { x: b.x, y: b.y, width: Number(b.width) || 0, height: Number(b.height) || 0 }
     : null;
+  const pos = finitePoint(selection?.position)
+    ? { x: Number(selection.position.x), y: Number(selection.position.y) }
+    : null;
   const range = normalizeQuoteRange(selection?.range);
+  const anchor = opts ? resolveSelectionAnchor({ position: pos, bounds, boundsSpace: selection?.boundsSpace }, opts) : null;
   return {
     text,
     bounds,
+    ...(pos ? { position: pos } : {}),
+    ...(anchor ? { anchor } : {}),
     ...(range ? { range } : {}),
     source: {
       key,
@@ -10180,476 +10480,197 @@ export function selectionToolbarState(selection, source) {
   };
 }
 
+// ---- Floating inline quote remark popover (Claude-style in-place remark) -------------------
+
+export const INLINE_REMARK_SCROLL_CLOSE_PX = 96;
+export const INLINE_REMARK_MIN_WIDTH = 280;
+export const INLINE_REMARK_MAX_WIDTH = 400;
+
+export function inlineRemarkAnchorKey(quote) {
+  const q = normalizeQuote(quote);
+  if (!q || !q.targetKey) return '';
+  if (quoteScope(q) === 'paragraph' && Number.isInteger(q.range?.paragraph) && q.range.paragraph >= 0) {
+    return `${q.targetKey}#p${q.range.paragraph}`;
+  }
+  return q.targetKey;
+}
+
+export function createInlineRemarkState(quote, opts = {}) {
+  const norm = normalizeQuote(quote);
+  if (!norm) return null;
+  const anchorPoint = normalizeAnchorRect(opts.anchorPoint);
+  const requestedKind = opts.anchorKind;
+  let anchorKind;
+  if (requestedKind === 'selection') {
+    anchorKind = anchorPoint ? 'selection' : 'message';
+  } else if (requestedKind === 'paragraph' || requestedKind === 'message' || requestedKind === 'composer') {
+    anchorKind = requestedKind;
+  } else {
+    anchorKind = quoteScope(norm) === 'paragraph' ? 'paragraph' : 'message';
+  }
+  if (anchorKind !== 'composer' && !norm.targetKey) return null;
+  const editingId = String(opts.editingId || '').trim();
+  const defaultAnchor = anchorKind === 'composer'
+    ? `composer-quote:${editingId || norm.id}`
+    : anchorKind === 'selection'
+      ? `${norm.targetKey}#sel`
+      : inlineRemarkAnchorKey(norm);
+  const anchorKey = String(opts.anchorKey || defaultAnchor).trim();
+  if (!anchorKey) return null;
+  const placement = typeof opts.placement === 'string' && opts.placement.trim()
+    ? opts.placement.trim()
+    : (anchorKind === 'composer' ? 'above-left' : 'above-right');
+  return {
+    quote: norm,
+    anchorKey,
+    anchorKind,
+    ...(anchorKind === 'selection' && anchorPoint ? { anchorPoint } : {}),
+    placement,
+    editingId,
+    openedAt: Number(opts.now) || 0,
+  };
+}
+
+export function inlineRemarkCardWidth(viewWidth) {
+  const vw = Number(viewWidth);
+  if (!Number.isFinite(vw) || vw <= 0) return 380;
+  return Math.max(INLINE_REMARK_MIN_WIDTH, Math.min(INLINE_REMARK_MAX_WIDTH, Math.floor(vw) - 48));
+}
+
+export function isImeComposingEvent(event, extra = {}) {
+  if (extra?.composing) return true;
+  if (!event || typeof event !== 'object') return false;
+  return Boolean(
+    event.is_composing
+    || event.isComposing
+    || event.composing
+    || event.keyCode === 229
+    || event.which === 229
+    || event.key === 'Process',
+  );
+}
+
+export function inlineRemarkKeyAction(event, { draft = '', enabled = true, composing = false, allowEmpty = true } = {}) {
+  if (isImeComposingEvent(event, { composing })) return 'ignore';
+  const hasDraft = String(draft ?? '').trim().length > 0;
+  const canStage = Boolean(enabled) && (allowEmpty || hasDraft);
+  if (event?.type === 'submit') {
+    if (event.shift || event.modifiers?.shift) return 'newline';
+    return canStage ? 'stage' : 'ignore';
+  }
+  const ks = String(event?.keystroke || event?.key || '').trim().toLowerCase();
+  if (!ks) return 'ignore';
+  if (ks === 'escape') return 'close';
+  if (ks === 'shift-enter' || (ks === 'enter' && (event?.shift || event?.modifiers?.shift))) return 'newline';
+  if (ks === 'enter') return canStage ? 'stage' : 'ignore';
+  return 'ignore';
+}
+
+// Decides whether an Enter / submit event on the bottom composer should send, insert a newline, or be ignored.
+// Allows sending when text is empty as long as pending quotes (`With reply` chip stack) or attached files exist.
+export function composerEnterAction(event, {
+  enabled = true,
+  text = '',
+  filesCount = 0,
+  quotesCount = 0,
+  inlineRemarkOpen = false,
+  slashOpen = false,
+  mentionOpen = false,
+  consumedKey = false,
+  composing = false,
+} = {}) {
+  if (!enabled || inlineRemarkOpen || consumedKey) return 'ignore';
+  if (isImeComposingEvent(event, { composing })) return 'ignore';
+  if (slashOpen || mentionOpen) return 'ignore';
+  const shift = Boolean(event?.shift || event?.modifiers?.shift);
+  if (event?.type === 'submit') {
+    if (shift) return 'newline';
+    const hasPayload = Boolean(String(text ?? '').trim() || Number(filesCount) > 0 || Number(quotesCount) > 0);
+    return hasPayload ? 'send' : 'ignore';
+  }
+  const ks = String(event?.keystroke || event?.key || '').trim().toLowerCase();
+  if (ks === 'shift-enter' || (ks === 'enter' && shift)) return 'newline';
+  if (ks === 'enter') {
+    const hasPayload = Boolean(String(text ?? '').trim() || Number(filesCount) > 0 || Number(quotesCount) > 0);
+    return hasPayload ? 'send' : 'ignore';
+  }
+  return 'ignore';
+}
+
+export function shouldCloseInlineRemarkOnScroll(accumPx, deltaY, threshold = INLINE_REMARK_SCROLL_CLOSE_PX) {
+  const dy = Number(deltaY);
+  if (!Number.isFinite(dy) || dy === 0) return { accum: Number(accumPx) || 0, close: false };
+  const next = (Number(accumPx) || 0) + dy;
+  const limit = Number.isFinite(Number(threshold)) && Number(threshold) > 0 ? Number(threshold) : INLINE_REMARK_SCROLL_CLOSE_PX;
+  return { accum: next, close: Math.abs(next) >= limit };
+}
+
+export function mergeRemarkIntoComposerDraft(existingDraft, remarkText) {
+  const existing = String(existingDraft ?? '');
+  const remark = String(remarkText ?? '').trim();
+  if (!remark) return existing;
+  if (!existing.trim()) return remark;
+  return `${existing.replace(/\s+$/, '')}\n${remark}`;
+}
+
+export function commitInlineRemarkToQuotes(quotes, state, remarkText) {
+  const norm = normalizeQuote(state?.quote);
+  if (!norm) return null;
+  const reply = String(remarkText ?? '').replace(/\r\n?/g, '\n').trim();
+  const editingId = String(state?.editingId || '').trim();
+  const candidate = normalizeQuote({
+    ...norm,
+    ...(editingId ? { id: editingId } : {}),
+    reply,
+  });
+  if (!candidate) return null;
+  const next = upsertQuote(quotes, candidate, { replaceId: editingId });
+  const stored = next.find(q => (editingId && q.id === editingId) || quoteDedupeKey(q) === quoteDedupeKey(candidate)) || candidate;
+  return { quotes: next, quote: stored, updated: Boolean(editingId) };
+}
+
+export function buildInlineRemarkPayload(state, remarkText, opts = {}) {
+  const norm = normalizeQuote(state?.quote);
+  const text = String(remarkText ?? '').trim();
+  if (!norm || !text) return null;
+  const quotes = withQuote([], { ...norm, reply: text });
+  if (!quotes.length) return null;
+  const wire = formatQuotedMessage(quotes, '', opts);
+  return { quotes, text, wire };
+}
+
 // ---- Two-layer prompt-driven task plan (`task.plan` + `task.subplan`) ----------------------
 
-export function inferStepAnchor(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return 'custom';
-  const tags = raw.match(/(?:^|\s)@(work|review|merge|custom|none)(?=\s|$)/gi);
-  if (tags) {
-    const k = tags[tags.length - 1].trim().slice(1).toLowerCase();
-    return k === 'none' ? 'custom' : k;
+// Resolve a raw ledger task JSON (read directly from `<home>/tasks/<depId>.json`) into a
+// `deps` entry matching `evaluate_depends_on`, so retired/archived or cross-repo prerequisites
+// never render as Missing when absent from `state.tasks`.
+export function resolveDepEntry(depId, rawTask) {
+  const id = String(depId || '').trim();
+  if (!id) return null;
+  if (!rawTask || typeof rawTask !== 'object') {
+    return { id, title: id, state: 'missing', status: 'missing', reason: 'missing' };
   }
-  const negReviewRe = /(?:免|不|无需|不用|不做|跳过|无)(?:代码)?(?:审查|评审|复审|review)|\b(?:no|without|skip(?:ping)?)\s+(?:code\s+)?reviews?\b/i;
-  const userSignoffRe = /(?:等你|用户|待你)(?:审查|审阅|确认|验收)|(?:和|与|给)用户|\b(?:your|user|human)\s+(?:review|sign-?off|approval|check)\b|\bwith\s+(?:the\s+)?(?:user|you|human)\b/i;
-  const reviewHeadRe = /^\s*(?:(?:独立\s*)?(?:代码\s*)?(?:审查|复审|评审)|送审|(?:independent\s+)?(?:code\s+)?(?:re-?)?review(?:ing)?(?![a-z]))/i;
-  const negMergeRe = /(?:不|无需|不用|暂不|先不|免)(?:合入|合并|合进|合到|合\s*(?:main|master|主分支|主线)|land)|\b(?:no|without|don'?t|do\s+not|not|skip(?:ping)?)\s+(?:code\s+)?(?:merge|land)(?:ing)?\b/gi;
-  const mergeAnchorRe = /合进|合入|合到|合\s*(?:main|master|主分支|主线)|合并(?:进|入|到|\s*(?:main|master|主分支|主线|分支)|$)|(?:^|[^a-z])(?:pm\.py\s+)?land(?:\s+(?:to|into|on|in|branch|main|master)\b|\s*$)|(?:^|[^a-z])merge(?:\s+(?:to|into|with|branch|main|master|pr)\b|\s*$)/i;
-  const coreWorkRe = /实现|开发|编码|修复|重构|调研|设计|翻译|\b(?:implement\w*|develop\w*|refactor\w*|research\w*|design\w*|translat\w*)\b/i;
-  const customPostRe = /安装|装到|部署|发布|挂分支|待验收|等你|审阅|\b(?:install\w*|deploy\w*|release\w*|hold\w*|await\w*|sign-?off)\b/i;
-  const workAnchorRe = /实现|开发|编写|编码|修复|改造|重构|调研|设计|出稿|交互稿|翻译|译为|修改|改动|调整|补充|补齐|盘点|迁移|优化|执行任务|\b(?:implement\w*|develop\w*|build\w*|code|coding|fix\w*|refactor\w*|research\w*|design\w*|translat\w*|modif\w*|updat\w*|migrat\w*|optimi[sz]\w*|patch\w*|writ(?:e|ing)|draft\w*)\b/i;
-
-  const reviewMatch = reviewHeadRe.exec(raw);
-  if (reviewMatch && !negReviewRe.test(raw) && !userSignoffRe.test(raw)) {
-    const tail = raw.slice(reviewMatch[0].length);
-    if (!workAnchorRe.test(tail) && !mergeAnchorRe.test(tail.replace(negMergeRe, ' '))) return 'review';
-  }
-  const mergeClean = raw.replace(negMergeRe, ' ');
-  if (mergeAnchorRe.test(mergeClean)) return 'merge';
-  if (customPostRe.test(raw) && !coreWorkRe.test(raw)) return 'custom';
-  if (workAnchorRe.test(raw)) return 'work';
-  return 'custom';
-}
-
-export function parsePlanItems(raw) {
-  if (!raw) return [];
-  let items;
-  if (typeof raw === 'string') {
-    items = raw.split(/[\n;；]/).map(s => s.trim()).filter(Boolean);
-  } else if (Array.isArray(raw)) {
-    items = raw;
-  } else if (typeof raw === 'object') {
-    items = Array.isArray(raw.steps) ? raw.steps : Array.isArray(raw.items) ? raw.items : [];
+  const status = String(rawTask.status || '');
+  const title = String(rawTask.title || id);
+  let state, reason;
+  if (['merged', 'done', 'released'].includes(status) || Boolean(rawTask.landed)) {
+    state = 'met';
+    reason = ['merged', 'done', 'released'].includes(status) ? status : 'landed';
+  } else if (['abandoned', 'cancelled'].includes(status)) {
+    state = 'abandoned';
+    reason = status;
   } else {
-    return [];
+    state = 'waiting';
+    reason = status;
   }
-  const normState = (v, doneFlag) => {
-    if (doneFlag === true) return 'done';
-    const s = String(v || '').trim().toLowerCase();
-    if (['done', 'completed', 'checked', 'x'].includes(s)) return 'done';
-    if (['doing', 'in_progress', 'active', 'running', 'working', '>'].includes(s)) return 'doing';
-    if (['todo', 'pending', 'open'].includes(s)) return 'todo';
-    return '';
-  };
-  const normAnchor = v => {
-    const s = String(v || '').trim().toLowerCase().replace(/^@/, '');
-    if (['work', 'impl', 'execute', 'exec'].includes(s)) return 'work';
-    if (s === 'review') return 'review';
-    if (['merge', 'land'].includes(s)) return 'merge';
-    if (s === 'custom' || s === 'none') return 'custom';
-    return '';
-  };
-  const out = [];
-  for (const item of items) {
-    if (item == null) continue;
-    let isObject = false;
-    let text = '';
-    let state = '';
-    let explicitState = false;
-    let explicitAnchor = '';
-    let right = '';
-    let at = '';
-    let commit = '';
-    let round = 0;
-    if (typeof item === 'string') {
-      text = item.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '');
-    } else if (typeof item === 'object' && !Array.isArray(item)) {
-      isObject = true;
-      text = String(item.text ?? item.title ?? item.label ?? item.name ?? '').trim();
-      const st = normState(item.state ?? item.status, item.done);
-      if (st) { state = st; explicitState = true; }
-      explicitAnchor = normAnchor(item.anchor ?? item.role ?? item.kind ?? item.tag);
-      right = String(item.right || '');
-      at = String(item.at || '');
-      commit = String(item.commit || '');
-      if (Number.isFinite(Number(item.round)) && Number(item.round) > 0) round = Math.floor(Number(item.round));
-    } else {
-      continue;
-    }
-    const prefix = /^\s*(?:\[([^\]]*)\]|([✓✔◌○]))\s*(.*)$/.exec(text);
-    if (prefix) {
-      const mark = (prefix[1] != null ? prefix[1] : prefix[2]).trim().toLowerCase();
-      if (!explicitState) {
-        if (['x', '✓', '✔'].includes(mark)) { state = 'done'; explicitState = true; }
-        else if (['>', '*', '~', '◌'].includes(mark)) { state = 'doing'; explicitState = true; }
-        else if (mark === '' || mark === '○') { state = 'todo'; explicitState = true; }
-      }
-      text = prefix[3].trim();
-    }
-    const tagRe = /(?:^|\s)@(work|review|merge|custom|none)(?=\s|$)/gi;
-    let foundTag = '';
-    text = text.replace(tagRe, (_, k) => { foundTag = k.toLowerCase(); return ' '; }).replace(/\s+/g, ' ').trim();
-    if (!explicitAnchor && foundTag) explicitAnchor = normAnchor(foundTag);
-    if (!text && foundTag) {
-      text = { work: 'Work', review: 'Review', merge: 'Merge', custom: 'Step' }[foundTag] || '';
-    }
-    if (!text) continue;
-    out.push({
-      text,
-      state: state || 'todo',
-      explicitState,
-      anchor: explicitAnchor || (isObject ? 'custom' : inferStepAnchor(text)),
-      explicitAnchor: Boolean(explicitAnchor),
-      right,
-      at,
-      commit,
-      round,
-    });
-  }
-  return out;
-}
-
-export function taskSteps(task, { lang = 'en' } = {}) {
-  const summarizeStep = raw => {
-    const src = String(raw || '').trim();
-    const notes = [];
-    const stripped = src.replace(/（([^）]*)）|\(([^)]*)\)/g, (_, zhNote, enNote) => {
-      const n = String(zhNote ?? enNote ?? '').trim();
-      if (n) notes.push(n);
-      return '';
-    });
-    const core = stripped.replace(/\s+/g, ' ').trim() || src;
-    let units = 0;
-    let cut = '';
-    let clipped = false;
-    for (const ch of core) {
-      const w = ch.codePointAt(0) > 255 ? 2 : 1;
-      if (units + w > STEP_LABEL_UNITS) { clipped = true; break; }
-      cut += ch;
-      units += w;
-    }
-    const shortText = clipped ? `${cut.trimEnd()}…` : core;
-    const note = notes.join(' · ');
-    const tip = shortText !== src ? src : '';
-    return { shortText, note, tip };
-  };
-  const outer = parsePlanItems(task?.plan);
-  const sub = parsePlanItems(task?.subplan);
-  const status = String(task?.status || '');
-  const rawRounds = Math.max(0, Number(task?.rounds) || 0, Array.isArray(task?.review_history) ? task.review_history.length : 0);
-  const hasPlan = outer.length > 0;
-  const hasSubplan = sub.length > 0;
-  const substeps = sub.map((s, index) => ({ index, text: s.text, ...summarizeStep(s.text), state: s.state }));
-
-  let steps;
-  if (!hasPlan) {
-    const hadReview = status === 'review' || Boolean(task?.review) || rawRounds > 0 ||
-      (Array.isArray(task?.log) && task.log.some(e => /\bstatus=review\b/.test(String(e?.text || ''))));
-    const templates = hadReview
-      ? [
-          { text: word(lang, 'planFallbackWork'), anchor: 'work' },
-          { text: word(lang, 'planFallbackReview'), anchor: 'review' },
-          { text: word(lang, 'planFallbackDone'), anchor: 'custom' },
-        ]
-      : [
-          { text: word(lang, 'planFallbackWork'), anchor: 'work' },
-          { text: word(lang, 'planFallbackDone'), anchor: 'custom' },
-        ];
-    const doneReview = Boolean(task?.review && ['done', 'merged', 'released'].includes(task.review.status));
-    steps = templates.map((tpl, index) => {
-      let state = 'todo';
-      if (['done', 'released', 'merged'].includes(status)) {
-        state = 'done';
-      } else if (['abandoned', 'cancelled', 'proposed'].includes(status)) {
-        state = 'todo';
-      } else if (status === 'review') {
-        state = tpl.anchor === 'work' ? 'done' : tpl.anchor === 'review' ? 'doing' : 'todo';
-      } else if (status === 'paused') {
-        if (hadReview && doneReview) state = tpl.anchor === 'work' || tpl.anchor === 'review' ? 'done' : 'todo';
-        else state = tpl.anchor === 'work' ? 'doing' : 'todo';
-      } else {
-        state = tpl.anchor === 'work' ? 'doing' : 'todo';
-      }
-      return {
-        index,
-        text: tpl.text,
-        ...summarizeStep(tpl.text),
-        state,
-        anchor: tpl.anchor,
-        right: '',
-        at: '',
-        commit: '',
-        round: 0,
-        substeps: null,
-        subProgress: null,
-      };
-    });
-    if (['done', 'released', 'merged', 'review'].includes(status)) {
-      for (const s of substeps) if (s.state === 'doing') s.state = 'done';
-    } else if (['abandoned', 'cancelled', 'proposed'].includes(status)) {
-      for (const s of substeps) if (s.state === 'doing') s.state = 'todo';
-    }
-  } else {
-    steps = outer.map((item, index) => ({
-      index,
-      text: item.text,
-      ...summarizeStep(item.text),
-      state: item.state,
-      anchor: item.anchor,
-      right: item.right,
-      at: item.at,
-      commit: item.commit,
-      round: item.round,
-      substeps: null,
-      subProgress: null,
-    }));
-    const closeDoingSub = () => {
-      for (const s of substeps) if (s.state === 'doing') s.state = 'done';
-    };
-    if (['done', 'released'].includes(status)) {
-      for (const s of steps) s.state = 'done';
-      closeDoingSub();
-    } else if (['abandoned', 'cancelled'].includes(status)) {
-      for (const s of steps) if (s.state === 'doing') s.state = 'todo';
-      for (const s of substeps) if (s.state === 'doing') s.state = 'todo';
-    } else if (status === 'proposed') {
-      for (const s of steps) if (s.state === 'doing') s.state = 'todo';
-      for (const s of substeps) if (s.state === 'doing') s.state = 'todo';
-    } else if (status === 'paused') {
-      // Preserve recorded step states while paused.
-    } else if (status === 'merged' || (status === 'in_progress' && Boolean(task?.landed || task?.merged_at))) {
-      closeDoingSub();
-      let mi = -1;
-      for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'merge') { mi = i; break; }
-      if (mi >= 0) {
-        for (let i = 0; i <= mi; i++) steps[i].state = 'done';
-        const nextIdx = steps.findIndex((s, i) => i > mi && s.state !== 'done');
-        for (let i = mi + 1; i < steps.length; i++) {
-          if (i === nextIdx) steps[i].state = 'doing';
-          else if (steps[i].state === 'doing') steps[i].state = 'todo';
-        }
-      } else if (status === 'merged') {
-        for (const s of steps) s.state = 'done';
-      }
-    } else if (status === 'review') {
-      closeDoingSub();
-      let ri = steps.findIndex(s => s.anchor === 'review' && s.state !== 'done');
-      if (ri < 0) {
-        for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'review') { ri = i; break; }
-      }
-      if (ri >= 0) {
-        for (let i = 0; i < ri; i++) steps[i].state = 'done';
-        steps[ri].state = 'doing';
-        for (let i = ri + 1; i < steps.length; i++) if (steps[i].state === 'doing') steps[i].state = 'todo';
-      } else {
-        let wi = steps.findIndex(s => s.state === 'doing');
-        if (wi < 0) wi = steps.findIndex(s => s.anchor === 'work' && s.state !== 'done');
-        if (wi < 0) {
-          for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'work') { wi = i; break; }
-        }
-        if (wi >= 0 && wi < steps.length - 1) {
-          for (let i = 0; i <= wi; i++) steps[i].state = 'done';
-          const nextIdx = steps.findIndex((s, i) => i > wi && s.state !== 'done');
-          for (let i = wi + 1; i < steps.length; i++) {
-            if (i === nextIdx) steps[i].state = 'doing';
-            else if (steps[i].state === 'doing') steps[i].state = 'todo';
-          }
-        } else if (wi >= 0) {
-          for (let i = 0; i < wi; i++) steps[i].state = 'done';
-          steps[wi].state = 'doing';
-        }
-      }
-    } else {
-      // in_progress or blocked
-      let di = steps.findIndex(s => s.state === 'doing');
-      const unansweredBlocked = status === 'blocked' && !task?.answered;
-      const reviewLive = Boolean(task?.review && !['done', 'merged', 'released', 'abandoned', 'cancelled', 'paused', 'proposed'].includes(task.review.status));
-      if (di >= 0 && steps[di].anchor === 'review' && !reviewLive) {
-        steps[di].state = 'todo';
-        let wi = -1;
-        for (let i = di - 1; i >= 0; i--) if (steps[i].anchor === 'work') { wi = i; break; }
-        if (wi < 0 && di > 0) wi = 0;
-        if (wi >= 0 && !(unansweredBlocked && steps[wi].state === 'done')) {
-          steps[wi].state = 'doing';
-          di = wi;
-        } else {
-          di = -1;
-        }
-      }
-      if (di < 0) {
-        let mergeDone = -1;
-        for (let i = steps.length - 1; i >= 0; i--) {
-          if (steps[i].anchor === 'merge' && steps[i].state === 'done') { mergeDone = i; break; }
-        }
-        if (mergeDone >= 0) {
-          const next = steps.findIndex((s, i) => i > mergeDone && s.state === 'todo');
-          if (next >= 0 && !(unansweredBlocked && steps[next].anchor === 'review' && !reviewLive)) {
-            steps[next].state = 'doing';
-          }
-        } else {
-          const workTodo = steps.findIndex(s => s.anchor === 'work' && s.state === 'todo');
-          const anyTodo = steps.findIndex(s => s.state === 'todo');
-          const pick = workTodo >= 0 ? workTodo : anyTodo;
-          if (pick >= 0 && !(unansweredBlocked && steps[pick].anchor === 'review' && !reviewLive)) {
-            steps[pick].state = 'doing';
-          }
-        }
-      }
-    }
-  }
-
-  const isOpenActive = !['done', 'merged', 'released', 'abandoned', 'cancelled', 'paused', 'proposed'].includes(status) &&
-    !(status === 'blocked' && !task?.answered);
-  const activeIndex = steps.findIndex(s => s.state === 'doing');
-  const active = activeIndex >= 0 ? steps[activeIndex] : null;
-  const hasPriorDoneMerge = activeIndex > 0 && steps.slice(0, activeIndex).some(s => s.anchor === 'merge' && s.state === 'done');
-  const hasPriorDoneReviewNoMoreGates = activeIndex > 0 &&
-    steps.slice(0, activeIndex).some(s => s.anchor === 'review' && s.state === 'done') &&
-    !steps.slice(activeIndex).some(s => s.anchor === 'work' || s.anchor === 'review' || s.anchor === 'merge');
-  const postGate = Boolean(hasPlan && isOpenActive && active && active.anchor === 'custom' &&
-    (hasPriorDoneMerge || hasPriorDoneReviewNoMoreGates));
-
-  const reviewOpen = status === 'review' ||
-    Boolean(task?.review && !['done', 'merged', 'released', 'abandoned', 'cancelled', 'paused', 'proposed'].includes(task.review.status));
-  const pastReview = postGate || steps.some(s => s.anchor === 'merge' && s.state === 'done') ||
-    (steps.some(s => s.anchor === 'review' && s.state === 'done') && !steps.some(s => s.anchor === 'review' && s.state !== 'done'));
-  let round = 0;
-  let foldedRounds = 0;
-  if (reviewOpen) {
-    round = Math.max(1, rawRounds);
-    foldedRounds = round > 1 ? round - 1 : 0;
-  } else if (['in_progress', 'blocked'].includes(status) && !pastReview && rawRounds >= 1) {
-    round = rawRounds + 1;
-    foldedRounds = rawRounds;
-  } else {
-    round = 0;
-    foldedRounds = rawRounds > 1 ? rawRounds - 1 : 0;
-  }
-  const foldedLabel = foldedRounds > 0 ? word(lang, 'planFoldedRounds', foldedRounds) : '';
-  if (active && round > 1 && (active.anchor === 'review' || active.anchor === 'work')) {
-    active.round = round;
-  }
-
-  let attachedSubsteps = [];
-  if (hasSubplan && steps.length) {
-    let attachIdx = -1;
-    if (active && active.anchor === 'work') attachIdx = activeIndex;
-    else if (active && active.anchor !== 'review' && active.anchor !== 'merge' && !postGate && !steps.some(s => s.anchor === 'work')) {
-      attachIdx = activeIndex;
-    } else {
-      const bound = activeIndex >= 0 ? activeIndex : steps.length;
-      for (let i = bound - 1; i >= 0; i--) if (steps[i].anchor === 'work' && steps[i].state === 'done') { attachIdx = i; break; }
-      if (attachIdx < 0) for (let i = steps.length - 1; i >= 0; i--) if (steps[i].anchor === 'work' && steps[i].state === 'done') { attachIdx = i; break; }
-      if (attachIdx < 0) for (let i = bound - 1; i >= 0; i--) if (steps[i].state === 'done') { attachIdx = i; break; }
-      if (attachIdx < 0) attachIdx = steps.findIndex(s => s.anchor === 'work');
-      if (attachIdx < 0) attachIdx = 0;
-    }
-    const subDone = substeps.filter(s => s.state === 'done').length;
-    steps[attachIdx].substeps = substeps;
-    steps[attachIdx].subProgress = { done: subDone, total: substeps.length };
-    attachedSubsteps = substeps;
-  }
-
-  const done = steps.filter(s => s.state === 'done').length;
-  const total = steps.length;
-  const progress = total ? `${done}/${total}` : '';
-  const pill = !hasPlan ? '' : postGate && active ? word(lang, 'planPostStep', done, total, active.shortText) : progress;
-  const activeSubstep = attachedSubsteps.find(s => s.state === 'doing') || null;
-  const noReview = Boolean(task?.no_review) || (hasPlan && !steps.some(s => s.anchor === 'review'));
-  const autoReview = !noReview && task?.auto_review !== false && hasPlan && steps.some(s => s.anchor === 'review');
-  const rail = [
-    ...(foldedRounds > 0 ? [{ kind: 'folded', state: 'done', text: foldedLabel }] : []),
-    ...steps.map(s => ({ kind: 'step', state: s.state, text: s.shortText, anchor: s.anchor, round: s.round })),
-  ];
+  const num = taskNumber(rawTask);
   return {
-    hasPlan,
-    hasSubplan,
-    done,
-    total,
-    progress,
-    pill,
-    postGate,
-    activeIndex,
-    activeStep: active,
-    activeSubstep,
-    round,
-    foldedRounds,
-    foldedLabel,
-    noReview,
-    autoReview,
-    paused: status === 'paused',
-    steps,
-    rail,
-  };
-}
-
-export function isPostGateTask(task) {
-  if (!task?.plan) return false;
-  return taskSteps(task).postGate;
-}
-
-export function taskDependencies(task, allTasks = [], { terms = [], live = [] } = {}) {
-  const rawList = Array.isArray(task?.deps) && task.deps.length
-    ? task.deps
-    : (Array.isArray(task?.depends_on) ? task.depends_on.map(id => ({ id })) : []);
-  if (!rawList.length) return null;
-  const list = Array.isArray(allTasks) ? allTasks : [];
-  const taskMachine = task?.machine || '';
-  const findTarget = depId => {
-    const namespaced = taskMachine ? `${taskMachine}/${depId}` : depId;
-    return list.find(t => t && (t.id === depId || t.id === namespaced ||
-      ((t.machine || '') === taskMachine && t.sourceId === depId))) || null;
-  };
-  const items = [];
-  for (const raw of rawList) {
-    const depId = typeof raw === 'string' ? raw.trim() : String(raw?.id || '').trim();
-    if (!depId) continue;
-    const entry = typeof raw === 'object' && raw ? raw : { id: depId };
-    const target = findTarget(depId);
-    const status = String(target?.status || entry.status || 'missing');
-    let state;
-    if (target) {
-      if (['merged', 'done', 'released'].includes(status) || Boolean(target.landed)) state = 'met';
-      else if (['abandoned', 'cancelled'].includes(status)) state = 'abandoned';
-      else state = 'waiting';
-    } else if (['met', 'waiting', 'abandoned', 'missing'].includes(entry.state)) {
-      state = entry.state;
-    } else {
-      state = 'missing';
-    }
-    const isMet = state === 'met';
-    const isBroken = state === 'abandoned' || state === 'missing';
-    const isReview = !isMet && !isBroken && status === 'review';
-    const isReviewWorking = isReview && target ? reviewWorking(target, terms, live) : false;
-    const isBlocked = !isMet && !isBroken && status === 'blocked' && !target?.answered;
-    const isWorking = !isMet && !isBroken && !target?.offline &&
-      (status === 'in_progress' || (status === 'blocked' && Boolean(target?.answered)));
-    const depNum = taskNumber(target) || taskNumber(entry);
-    items.push({
-      id: depId,
-      ...(depNum ? { number: depNum } : {}),
-      targetId: target?.id || (taskMachine ? `${taskMachine}/${depId}` : depId),
-      sourceId: target?.sourceId || depId,
-      pm: target?.pm || task?.pm || '',
-      sourcePm: target?.sourcePm || task?.sourcePm || '',
-      machine: target?.machine ?? taskMachine,
-      title: String(target?.title || entry.title || depId),
-      state,
-      status,
-      isMet,
-      isBroken,
-      isReview,
-      isReviewWorking,
-      isBlocked,
-      isWorking,
-      clickable: state !== 'missing',
-    });
-  }
-  if (!items.length) return null;
-  const metCount = items.filter(i => i.isMet).length;
-  const total = items.length;
-  const allMet = metCount === total;
-  const ready = Boolean(task?.status === 'proposed' && allMet);
-  return {
-    hasDeps: true,
-    showAsWaiting: task?.status === 'proposed',
-    items,
-    metCount,
-    total,
-    progress: `${metCount}/${total}`,
-    allMet,
-    ready,
-    broken: items.some(i => i.isBroken),
+    id,
+    ...(num ? { number: num } : {}),
+    title,
+    state,
+    status,
+    reason,
   };
 }
 
@@ -10856,6 +10877,11 @@ export function pmHelperTask(h, terms = []) {
   const name = String(h.name || '');
   const term = addr ? (Array.isArray(terms) ? terms : []).find(t => t?.address === addr &&
     (!t.labels?.helper || !name || t.labels.helper === name)) : null;
+  return pmHelperOwner(h, term);
+}
+
+function pmHelperOwner(h, term) {
+  if (h.for_task) return String(h.for_task);
   const labelled = String(term?.labels?.['helper.task'] || '');
   if (labelled) return labelled;
   if (term?.labels?.helper) return '';
@@ -10866,11 +10892,7 @@ export function pmHelperTask(h, terms = []) {
   return m ? m[1] : '';
 }
 
-export function threadAgents(task, { terms = [], live = [], pmPane = '', lang = 'en', container = false, pmHelpers = [] } = {}) {
-  const empty = { active: [], ended: [], all: [], endedCount: 0, endedSummary: '' };
-  if (!task?.id) return empty;
-  const termList = Array.isArray(terms) ? terms : [];
-  const liveList = Array.isArray(live) ? live : [];
+function* agentProgramCatalogSteps(sessions, terms) {
   const programCatalog = new Map();
   const rememberProgram = (prog, app = '') => {
     if (!prog || typeof prog !== 'object' || !prog.icon || prog.shell) return;
@@ -10880,16 +10902,145 @@ export function threadAgents(task, { terms = [], live = [], pmPane = '', lang = 
       if (k && !programCatalog.has(k)) programCatalog.set(k, rec);
     }
   };
-  for (const a of liveList) rememberProgram(a?.program, a?.app);
-  for (const t of termList) rememberProgram(t?.program);
-  const liveOf = term => (term?.address ? liveList.find(a => a.address === term.address) || null : null);
-  const cleanPane = p => {
-    const s = String(p || '');
-    return s.startsWith('hc:') ? s.slice(3) : s;
+  let count = 0;
+  for (const a of sessions) {
+    if (++count % 64 === 0) yield;
+    rememberProgram(a?.program, a?.app);
+  }
+  for (const t of terms) {
+    if (++count % 64 === 0) yield;
+    rememberProgram(t?.program);
+  }
+  return programCatalog;
+}
+
+function keepFirst(map, key, value) {
+  if (key && !map.has(key)) map.set(key, value);
+}
+
+function sessionsByAddress(sessions, machine) {
+  return finishSteps(sessionAddressSteps(sessions, machine));
+}
+
+function* sessionAddressSteps(sessions, machine) {
+  const byAddress = new Map();
+  let count = 0;
+  for (const session of sessions) {
+    if (++count % 64 === 0) yield;
+    keepFirst(byAddress, cleanHcAddr(session?.address, machine), session);
+  }
+  return byAddress;
+}
+
+// Herdr can return new objects for an unchanged host snapshot. Compare the fields
+// used by the reference index without serializing every terminal on each scroll.
+function agentStatusKey(status) {
+  return typeof status === 'string' ? status : Boolean(status);
+}
+
+export function* agentHostSnapshotSteps(terms, sessions) {
+  const rows = [];
+  for (const list of [terms, sessions]) {
+    const group = [];
+    for (const row of list) {
+      if (group.length && group.length % 64 === 0) yield;
+      const p = row?.program, l = row?.labels;
+      group.push({ address: row?.address, state: row?.state, status: agentStatusKey(row?.status),
+        tokens: contextTokens(row?.context_tokens), app: row?.app, labels: l && { ...l }, program: p && { ...p } });
+    }
+    rows.push(group);
+  }
+  return rows;
+}
+
+export function agentHostsMatch(snapshot, terms, sessions) {
+  function matches(list, group) {
+    if (list.length !== group.length) return false;
+    for (let i = 0; i < list.length; i++) {
+      const row = list[i], r = group[i], p = row?.program, l = row?.labels;
+      if (row?.address !== r.address || row?.state !== r.state || agentStatusKey(row?.status) !== r.status
+        || contextTokens(row?.context_tokens) !== r.tokens || row?.app !== r.app
+        || l?.task !== r.labels?.task || l?.pm !== r.labels?.pm || l?.helper !== r.labels?.helper
+        || l?.['helper.of'] !== r.labels?.['helper.of'] || l?.['helper.task'] !== r.labels?.['helper.task']
+        || p?.key !== r.program?.key || p?.name !== r.program?.name || p?.icon !== r.program?.icon
+        || p?.tint !== r.program?.tint || p?.shell !== r.program?.shell || p?.agent !== r.program?.agent) return false;
+    }
+    return true;
+  }
+  return matches(terms, snapshot[0]) && matches(sessions, snapshot[1]);
+}
+
+// Built once for all tasks in a snapshot. The first matching terminal wins, including
+// when a helper's recorded address and its live name match different terminals.
+function threadAgentLookup(terms, sessions, pmHelpers, machine = '') {
+  return finishSteps(threadAgentLookupSteps(terms, sessions, pmHelpers, machine));
+}
+
+function* threadAgentLookupSteps(terms, sessions, pmHelpers, machine) {
+  let processed = 0;
+  const byAddress = new Map(), liveByAddress = new Map(), workerByTask = new Map(), unlabelled = new Map();
+  const byAddrAndName = new Map(), liveByTaskAndName = new Map(), helperTermsByTask = new Map();
+  const order = new Map();
+  const addr = value => cleanHcAddr(value, machine);
+  const firstOf = (a, b) => {
+    if (!a || !b) return a || b;
+    return order.get(a) <= order.get(b) ? a : b;
   };
+  const append = (map, key, value) => {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(value);
+  };
+  for (const term of terms) {
+    if (++processed % 32 === 0) yield;
+    if (!term) continue;
+    if (!order.has(term)) order.set(term, order.size);
+    const key = addr(term.address);
+    const name = term.labels?.helper || '';
+    keepFirst(byAddress, key, term);
+    if (key) keepFirst(byAddrAndName, key + '\0' + name, term);
+    if (term.state !== 'live') continue;
+    keepFirst(liveByAddress, key, term);
+    if (!key.includes('/')) {
+      keepFirst(workerByTask, term.labels?.task, term);
+      if (!term.labels?.task && !term.labels?.pm) keepFirst(unlabelled, key, term);
+    }
+    const owner = helperTaskOf(term);
+    if (!owner) continue;
+    append(helperTermsByTask, owner, term);
+    if (name) keepFirst(liveByTaskAndName, owner + '\0' + name, term);
+  }
+
+  const pmHelpersByTask = new Map(), ownerByHelper = new Map();
+  for (const h of Array.isArray(pmHelpers) ? pmHelpers : []) {
+    if (++processed % 32 === 0) yield;
+    if (!h || typeof h !== 'object') continue;
+    const key = addr(h.terminal || h.pane);
+    const term = h.name
+      ? firstOf(byAddrAndName.get(key + '\0'), byAddrAndName.get(key + '\0' + h.name))
+      : byAddress.get(key);
+    const owner = pmHelperOwner(h, term);
+    if (owner) append(pmHelpersByTask, owner, h);
+    ownerByHelper.set(h, owner);
+  }
+
+  return {
+    liveByAddress, sessions: yield* sessionAddressSteps(sessions, machine), helperTermsByTask, pmHelpersByTask, ownerByHelper,
+    programCatalog: yield* agentProgramCatalogSteps(sessions, terms),
+    worker: task => workerByTask.get(task.sourceId ?? task.id) ||
+      (/^hc:/i.test(task.pane || '') ? unlabelled.get(addr(task.pane)) : undefined),
+    helper: (taskId, address, name) => firstOf(byAddress.get(addr(address)), liveByTaskAndName.get(taskId + '\0' + name)),
+    addr,
+  };
+}
+
+// Address and liveness determine which agent owns a reference. Rendering its badge,
+// action text and window details is only needed if a message actually mentions it.
+function visitThreadAgents(task, { lookup, pmPane = '', lang = 'en', container = false }, visit) {
+  const { programCatalog } = lookup;
+  const liveOf = term => lookup.sessions.get(lookup.addr(term?.address));
   const liveStatus = term => {
     if (!term) return 'idle';
-    const s = liveList.find(a => a.address === term.address)?.status || term.status;
+    const s = liveOf(term)?.status || term.status;
     return ['working', 'blocked', 'done', 'idle'].includes(s) ? s : 'idle';
   };
   const shortModel = (engineObj, fallbackKind) => {
@@ -10900,12 +11051,16 @@ export function threadAgents(task, { terms = [], live = [], pmPane = '', lang = 
     return fallbackKind ? cap(String(fallbackKind)) : '';
   };
 
-  const active = [];
-  const ended = [];
-  const usedNames = new Set();
-  const pushAgent = (entry, isActive) => {
-    if (isActive) active.push(entry);
-    else ended.push(entry);
+  const keys = [], names = [], used = new Set();
+  const add = (role, key, address, alias, active, describe) => {
+    // Claim names in Threads order, even when a later address is resolved first.
+    const slot = keys.push(key) - 1;
+    visit(address, alias, active, role, () => {
+      while (names.length <= slot) names.push(agentDisplayName(keys[names.length], used));
+      const entry = describe(names[slot]);
+      entry.defaultMode = agentDefaultMode(entry);
+      return entry;
+    });
   };
 
   const taskOver = CLOSED.includes(task.status);
@@ -10913,7 +11068,7 @@ export function threadAgents(task, { terms = [], live = [], pmPane = '', lang = 
 
   // 1. Primary worker (container epics have none; single-worker display is resolved via threadAgentLayout).
   if (!container) {
-    const wTerm = terminalFor(taskRow(task), termList);
+    const wTerm = lookup.worker(task);
     const wEngine = taskEngine(task);
     const wPane = String(task.pane || '');
     const ownPane = Boolean(wPane && (!pmPane || wPane !== pmPane));
@@ -10922,117 +11077,116 @@ export function threadAgents(task, { terms = [], live = [], pmPane = '', lang = 
     const skipUnstarted = task.status === 'proposed' && !wTerm && !wEngine && !ownPane;
     if (hasWorker && !skipUnstarted) {
       const isActive = Boolean(wTerm) && !taskOver && !taskPaused;
-      const kind = String(wEngine?.kind || wTerm?.program?.key || task.agent || '');
-      const ctx = contextTokens(task.context_tokens || wTerm?.context_tokens);
-      const programKey = String(wTerm?.program?.key || kind || '').toLowerCase();
-      const program = resolveAgentProgram(wTerm, liveOf(wTerm), kind, programCatalog);
       const address = isActive ? wTerm.address : '';
-      const badge = formatAgentModelEffort(wEngine, kind);
       const key = `worker:${task.id}`;
-      const status = isActive ? liveStatus(wTerm) : (taskOver ? (task.status === 'merged' ? 'merged' : task.status === 'done' ? 'done' : 'ended') : 'ended');
-      const action = inferAgentAction({ role: 'worker', task });
-      const entry = {
-        key,
-        role: 'worker',
-        roleLabel: word(lang, 'agentRole_worker'),
-        displayName: agentDisplayName(key, usedNames),
-        action,
-        actionLabel: agentActionLabel(lang, action, status, { ended: !isActive, taskStatus: task.status }),
-        taskId: task.id,
-        ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
-        targetId: task.id,
-        name: task.id,
-        nameSuffix: '',
-        threadTitle: task.title || task.id,
-        address,
-        status: isActive ? status : 'ended',
-        ended: !isActive,
-        kind,
-        programKey,
-        program,
-        model: shortModel(wEngine, kind),
-        modelShort: badge.model,
-        effort: badge.effort,
-        modelBadge: badge.label,
-        up: wasEscalated(task),
-        contextTokens: ctx,
-        contextLabel: contextShort(ctx),
-        canSwitchMode: Boolean(isActive && wTerm?.address),
-        resultPath: '',
-        summary: '',
-        prompt: '',
-      };
-      entry.defaultMode = agentDefaultMode(entry);
-      pushAgent(entry, isActive);
+      add('worker', key, address, task.pane, isActive, displayName => {
+        const kind = String(wEngine?.kind || wTerm?.program?.key || task.agent || '');
+        const ctx = contextTokens(task.context_tokens || wTerm?.context_tokens);
+        const programKey = String(wTerm?.program?.key || kind || '').toLowerCase();
+        const program = resolveAgentProgram(wTerm, liveOf(wTerm), kind, programCatalog);
+        const badge = formatAgentModelEffort(wEngine, kind);
+        const status = isActive ? liveStatus(wTerm) : (taskOver ? (task.status === 'merged' ? 'merged' : task.status === 'done' ? 'done' : 'ended') : 'ended');
+        const action = inferAgentAction({ role: 'worker', task });
+        return {
+          key,
+          role: 'worker',
+          roleLabel: word(lang, 'agentRole_worker'),
+          displayName,
+          action,
+          actionLabel: agentActionLabel(lang, action, status, { ended: !isActive, taskStatus: task.status }),
+          taskId: task.id,
+          ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
+          targetId: task.id,
+          name: task.id,
+          nameSuffix: '',
+          threadTitle: task.title || task.id,
+          address,
+          status: isActive ? status : 'ended',
+          ended: !isActive,
+          kind,
+          programKey,
+          program,
+          model: shortModel(wEngine, kind),
+          modelShort: badge.model,
+          effort: badge.effort,
+          modelBadge: badge.label,
+          up: wasEscalated(task),
+          contextTokens: ctx,
+          contextLabel: contextShort(ctx),
+          canSwitchMode: Boolean(isActive && wTerm?.address),
+          resultPath: '',
+          summary: '',
+          prompt: '',
+        };
+      });
     }
   }
 
   // 2. Folded review agent (if present).
   if (task.review?.id) {
     const r = task.review;
-    const rTerm = terminalFor(taskRow(r), termList);
+    const rTerm = lookup.worker(r);
     const rEngine = taskEngine(r);
     const rOver = CLOSED.includes(r.status);
     const isActive = Boolean(rTerm) && !rOver && r.status !== 'paused' && !taskOver && !taskPaused;
-    const kind = String(rEngine?.kind || rTerm?.program?.key || r.agent || '');
-    const ctx = contextTokens(r.context_tokens || rTerm?.context_tokens);
-    const programKey = String(rTerm?.program?.key || kind || '').toLowerCase();
-    const program = resolveAgentProgram(rTerm, liveOf(rTerm), kind, programCatalog);
     const address = isActive ? rTerm.address : '';
-    const badge = formatAgentModelEffort(rEngine, kind);
     const key = `review:${r.id}`;
-    const status = isActive ? liveStatus(rTerm) : (rOver ? 'done' : 'ended');
-    const action = inferAgentAction({ role: 'review', task: r });
-    const entry = {
-      key,
-      role: 'review',
-      roleLabel: word(lang, 'agentRole_review'),
-      displayName: agentDisplayName(key, usedNames),
-      action,
-      actionLabel: agentActionLabel(lang, action, status, { ended: !isActive, taskStatus: r.status }),
-      taskId: task.id,
-      ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
-      targetId: r.id,
-      name: r.id,
-      nameSuffix: '',
-      threadTitle: task.title || task.id,
-      address,
-      status,
-      ended: !isActive,
-      kind,
-      programKey,
-      program,
-      model: shortModel(rEngine, kind),
-      modelShort: badge.model,
-      effort: badge.effort,
-      modelBadge: badge.label,
-      up: wasEscalated(r),
-      contextTokens: ctx,
-      contextLabel: contextShort(ctx),
-      canSwitchMode: Boolean(isActive && rTerm?.address),
-      resultPath: '',
-      summary: '',
-      prompt: '',
-    };
-    entry.defaultMode = agentDefaultMode(entry);
-    pushAgent(entry, isActive);
+    add('review', key, address, r.pane, isActive, displayName => {
+      const kind = String(rEngine?.kind || rTerm?.program?.key || r.agent || '');
+      const ctx = contextTokens(r.context_tokens || rTerm?.context_tokens);
+      const programKey = String(rTerm?.program?.key || kind || '').toLowerCase();
+      const program = resolveAgentProgram(rTerm, liveOf(rTerm), kind, programCatalog);
+      const badge = formatAgentModelEffort(rEngine, kind);
+      const status = isActive ? liveStatus(rTerm) : (rOver ? 'done' : 'ended');
+      const action = inferAgentAction({ role: 'review', task: r });
+      return {
+        key,
+        role: 'review',
+        roleLabel: word(lang, 'agentRole_review'),
+        displayName,
+        action,
+        actionLabel: agentActionLabel(lang, action, status, { ended: !isActive, taskStatus: r.status }),
+        taskId: task.id,
+        ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
+        targetId: r.id,
+        name: r.id,
+        nameSuffix: '',
+        threadTitle: task.title || task.id,
+        address,
+        status,
+        ended: !isActive,
+        kind,
+        programKey,
+        program,
+        model: shortModel(rEngine, kind),
+        modelShort: badge.model,
+        effort: badge.effort,
+        modelBadge: badge.label,
+        up: wasEscalated(r),
+        contextTokens: ctx,
+        contextLabel: contextShort(ctx),
+        canSwitchMode: Boolean(isActive && rTerm?.address),
+        resultPath: '',
+        summary: '',
+        prompt: '',
+      };
+    });
   }
 
   // 3. Task helpers: the task's own (ledger `task.helpers`, live `helper.of` terminals) and the PM's helpers
   //    that serve it (`pm.py approve --via helper` / `triage`: owned by the PM, linked by `for_task` in the
   //    ledger and `helper.task` on the terminal; see pmHelperTask).
+  const ownHelpers = Array.isArray(task.helpers) ? task.helpers : [];
+  const servingHelpers = lookup.pmHelpersByTask.get(task.id) || [];
+  const helperTerms = lookup.helperTermsByTask.get(task.id) || [];
+  if (!ownHelpers.length && !servingHelpers.length && !helperTerms.length) return;
   const seenHelperAddrs = new Set();
   const seenHelperNames = new Set();
-  const ownHelpers = Array.isArray(task.helpers) ? task.helpers : [];
-  const servingHelpers = (Array.isArray(pmHelpers) ? pmHelpers : [])
-    .filter(h => h && typeof h === 'object' && pmHelperTask(h, termList) === task.id);
   [...ownHelpers, ...servingHelpers].forEach((h, idx) => {
     if (!h || typeof h !== 'object') return;
-    const hAddr = cleanPane(h.terminal || h.pane);
+    const hAddr = String(h.terminal || h.pane || '').replace(/^hc:/i, '');
     const hName = String(h.name || '');
-    const term = termList.find(t =>
-      (hAddr && t.address === hAddr) ||
-      (t.state === 'live' && hName && helperTaskOf(t) === task.id && t.labels?.helper === hName));
+    const term = lookup.helper(task.id, hAddr, hName);
     const liveAddr = term?.state === 'live' ? term.address : '';
     const addr = liveAddr || hAddr;
     if (addr && seenHelperAddrs.has(addr)) return;
@@ -11040,106 +11194,115 @@ export function threadAgents(task, { terms = [], live = [], pmPane = '', lang = 
     if (hName) seenHelperNames.add(hName);
     const hRunning = h.status === 'running' && !h.offline && h.live_state !== 'offline';
     const isActive = hRunning && !taskOver && !taskPaused && (!term ? Boolean(hAddr) : term.state === 'live');
-    const hEngine = (h.profile || h.kind || h.model || h.effort)
-      ? { profile: h.profile || '', kind: h.kind || '', model: h.model || '', effort: h.effort || '' }
-      : null;
-    const kind = String(h.kind || term?.program?.key || '');
-    const ctx = contextTokens(h.context_tokens || term?.context_tokens);
-    const programKey = String(term?.program?.key || kind || '').toLowerCase();
-    const program = resolveAgentProgram(term, liveOf(term), kind, programCatalog);
     const activeAddr = isActive ? (liveAddr || hAddr) : '';
-    const rawLive = term ? liveStatus(term) : (['working', 'blocked', 'done', 'idle'].includes(h.live_state) ? h.live_state : 'working');
-    const purpose = helperPurpose(h);
-    const badge = formatAgentModelEffort(hEngine, kind);
     const key = addr ? `helper:${task.id}:${addr}` : `helper:${task.id}:${hName || 'helper'}#${idx}`;
-    const status = isActive ? rawLive : (h.status === 'done' ? 'done' : 'ended');
-    const action = inferAgentAction({ role: 'helper', purpose, helperName: hName, helperPrompt: h.prompt, task });
-    const entry = {
-      key,
-      role: 'helper',
-      roleLabel: word(lang, 'agentRole_helper'),
-      displayName: agentDisplayName(key, usedNames),
-      action,
-      actionLabel: agentActionLabel(lang, action, status, { ended: !isActive, taskStatus: h.status }),
-      taskId: task.id,
-      ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
-      targetId: hName || addr || task.id,
-      name: hName || addr || 'helper',
-      nameSuffix: purpose ? word(lang, `${isActive ? 'helperDoing' : 'helperDid'}_${purpose}`) : hName,
-      ...(purpose ? { purpose } : {}),
-      threadTitle: task.title || task.id,
-      address: activeAddr,
-      status,
-      ended: !isActive,
-      kind,
-      programKey,
-      program,
-      model: shortModel(hEngine, kind),
-      modelShort: badge.model,
-      effort: badge.effort,
-      modelBadge: badge.label,
-      up: false,
-      contextTokens: ctx,
-      contextLabel: contextShort(ctx),
-      canSwitchMode: Boolean(isActive && activeAddr),
-      resultPath: String(h.result || ''),
-      summary: String(h.summary || ''),
-      prompt: String(h.prompt || ''),
-    };
-    entry.defaultMode = agentDefaultMode(entry);
-    pushAgent(entry, isActive);
+    add('helper', key, activeAddr, addr, isActive, displayName => {
+      const hEngine = (h.profile || h.kind || h.model || h.effort)
+        ? { profile: h.profile || '', kind: h.kind || '', model: h.model || '', effort: h.effort || '' }
+        : null;
+      const kind = String(h.kind || term?.program?.key || '');
+      const ctx = contextTokens(h.context_tokens || term?.context_tokens);
+      const programKey = String(term?.program?.key || kind || '').toLowerCase();
+      const program = resolveAgentProgram(term, liveOf(term), kind, programCatalog);
+      const rawLive = term ? liveStatus(term) : (['working', 'blocked', 'done', 'idle'].includes(h.live_state) ? h.live_state : 'working');
+      const purpose = helperPurpose(h);
+      const badge = formatAgentModelEffort(hEngine, kind);
+      const status = isActive ? rawLive : (h.status === 'done' ? 'done' : 'ended');
+      const action = inferAgentAction({ role: 'helper', purpose, helperName: hName, helperPrompt: h.prompt, task });
+      return {
+        key,
+        role: 'helper',
+        roleLabel: word(lang, 'agentRole_helper'),
+        displayName,
+        action,
+        actionLabel: agentActionLabel(lang, action, status, { ended: !isActive, taskStatus: h.status }),
+        taskId: task.id,
+        ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
+        targetId: hName || addr || task.id,
+        name: hName || addr || 'helper',
+        nameSuffix: purpose ? word(lang, `${isActive ? 'helperDoing' : 'helperDid'}_${purpose}`) : hName,
+        ...(purpose ? { purpose } : {}),
+        threadTitle: task.title || task.id,
+        address: activeAddr,
+        status,
+        ended: !isActive,
+        kind,
+        programKey,
+        program,
+        model: shortModel(hEngine, kind),
+        modelShort: badge.model,
+        effort: badge.effort,
+        modelBadge: badge.label,
+        up: false,
+        contextTokens: ctx,
+        contextLabel: contextShort(ctx),
+        canSwitchMode: Boolean(isActive && activeAddr),
+        resultPath: String(h.result || ''),
+        summary: String(h.summary || ''),
+        prompt: String(h.prompt || ''),
+      };
+    });
   });
 
-  for (const term of termList) {
-    if (term?.state !== 'live' || helperTaskOf(term) !== task.id) continue;
+  for (const term of helperTerms) {
     if (seenHelperAddrs.has(term.address)) continue;
     const hName = String(term.labels?.helper || term.address || '');
     if (hName && seenHelperNames.has(hName)) continue;
     seenHelperAddrs.add(term.address);
-    const kind = String(term.program?.key || '');
-    const ctx = contextTokens(term.context_tokens);
-    const program = resolveAgentProgram(term, liveOf(term), kind, programCatalog);
-    const purpose = helperPurpose({ name: term.labels?.helper });
-    const badge = formatAgentModelEffort(null, kind);
     const key = `helper:${task.id}:${term.address}`;
-    const status = liveStatus(term);
-    const action = inferAgentAction({ role: 'helper', purpose, helperName: String(term.labels?.helper || ''), task });
-    const entry = {
-      key,
-      role: 'helper',
-      roleLabel: word(lang, 'agentRole_helper'),
-      displayName: agentDisplayName(key, usedNames),
-      action,
-      actionLabel: agentActionLabel(lang, action, status, { ended: false }),
-      taskId: task.id,
-      ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
-      targetId: hName,
-      name: hName,
-      nameSuffix: purpose ? word(lang, `helperDoing_${purpose}`) : String(term.labels?.helper || ''),
-      ...(purpose ? { purpose } : {}),
-      threadTitle: task.title || task.id,
-      address: term.address,
-      status,
-      ended: false,
-      kind,
-      programKey: kind.toLowerCase(),
-      program,
-      model: kind ? cap(kind) : '',
-      modelShort: badge.model,
-      effort: badge.effort,
-      modelBadge: badge.label,
-      up: false,
-      contextTokens: ctx,
-      contextLabel: contextShort(ctx),
-      canSwitchMode: true,
-      resultPath: '',
-      summary: '',
-      prompt: '',
-    };
-    entry.defaultMode = agentDefaultMode(entry);
-    pushAgent(entry, true);
+    add('helper', key, term.address, term.address, true, displayName => {
+      const kind = String(term.program?.key || '');
+      const ctx = contextTokens(term.context_tokens);
+      const program = resolveAgentProgram(term, liveOf(term), kind, programCatalog);
+      const purpose = helperPurpose({ name: term.labels?.helper });
+      const badge = formatAgentModelEffort(null, kind);
+      const status = liveStatus(term);
+      const action = inferAgentAction({ role: 'helper', purpose, helperName: String(term.labels?.helper || ''), task });
+      return {
+        key,
+        role: 'helper',
+        roleLabel: word(lang, 'agentRole_helper'),
+        displayName,
+        action,
+        actionLabel: agentActionLabel(lang, action, status, { ended: false }),
+        taskId: task.id,
+        ...(taskNumber(task) ? { threadNumber: taskNumber(task) } : {}),
+        targetId: hName,
+        name: hName,
+        nameSuffix: purpose ? word(lang, `helperDoing_${purpose}`) : String(term.labels?.helper || ''),
+        ...(purpose ? { purpose } : {}),
+        threadTitle: task.title || task.id,
+        address: term.address,
+        status,
+        ended: false,
+        kind,
+        programKey: kind.toLowerCase(),
+        program,
+        model: kind ? cap(kind) : '',
+        modelShort: badge.model,
+        effort: badge.effort,
+        modelBadge: badge.label,
+        up: false,
+        contextTokens: ctx,
+        contextLabel: contextShort(ctx),
+        canSwitchMode: true,
+        resultPath: '',
+        summary: '',
+        prompt: '',
+      };
+    });
   }
+}
 
+export function threadAgents(task, { terms = [], live = [], pmHelpers = [], lookup, ...options } = {}) {
+  const active = [], ended = [];
+  if (task?.id) {
+    lookup ??= threadAgentLookup(Array.isArray(terms) ? terms : [], Array.isArray(live) ? live : [], pmHelpers);
+    visitThreadAgents(task, { ...options, lookup }, (_addr, _alias, isActive, _role, describe) => {
+      (isActive ? active : ended).push(describe());
+    });
+  }
+  const lang = options.lang || 'en';
   let endedSummary = '';
   if (ended.length) {
     const primary = ended.find(a => a.model || a.contextLabel) || ended[0];
@@ -11347,10 +11510,15 @@ export function taskTree(pm, tasks, events = [], { terms = [], live = [], tabs =
   const pmName = pm?.name || '';
   const pmPane = pm?.pane || '';
   const mine = folded.filter(t => t && (t.pm || '') === pmName);
-  const openTasks = mine.filter(t => !CLOSED.includes(t.status));
+  const archive = projectArchiveIndex(pm, tasks);
+  const archived = [...archive.values()].slice(0, 50).map(t => ({
+    task: t.id, title: t.title || t.id, number: t.number, status: t.status, archived_at: t.archived_at,
+  }));
+  const archivedIds = new Set(archive.keys());
+  const openTasks = mine.filter(t => taskBucket(t, archivedIds) === 'open');
   const openById = new Map(openTasks.map(t => [t.id, t]));
   const openIds = new Set([...openTasks.map(t => t.id), ...mine.filter(t => t.review?.id).map(t => t.review.id)]);
-  const base = threadSessionsAndFinished(pm, mine, openIds, events, terms, live, tabs);
+  const base = threadSessionsAndFinished(pm, mine, archivedIds, openIds, events, terms, live, tabs);
   const atWork = workingTasks(terms, live);
   const newest = (a, b) => String(b.updated || '').localeCompare(String(a.updated || ''));
 
@@ -11388,7 +11556,7 @@ export function taskTree(pm, tasks, events = [], { terms = [], live = [], tabs =
   const retiredList = Array.isArray(retiredParts) ? retiredParts.filter(t => !pmName || !t?.pm || t.pm === pmName) : [];
   for (const t of [...mine, ...retiredList]) {
     if (!t?.id || !t.parent || t.parent === t.id || t.review_of) continue;
-    if (!CLOSED.includes(t.status) || t.status === GIVEN_UP) continue;
+    if (taskBucket(t, archivedIds) !== 'finished') continue;
     if (!openById.has(t.parent)) continue;
     if (seenFinished.has(t.id)) continue;
     seenFinished.add(t.id);
@@ -11413,6 +11581,7 @@ export function taskTree(pm, tasks, events = [], { terms = [], live = [], tabs =
   for (const list of finishedByParent.values()) list.sort(newest);
 
   const allTasksForDeps = retiredList.length ? [...folded, ...retiredList] : folded;
+  const lookup = threadAgentLookup(terms, live, pm?.helpers);
   const buildNode = task => {
     const rawChildren = childrenById.get(task.id) || [];
     const children = sortChildTasks(rawChildren.map(buildNode), allTasksForDeps, node => ({
@@ -11422,7 +11591,7 @@ export function taskTree(pm, tasks, events = [], { terms = [], live = [], tabs =
     }));
     const finishedChildren = finishedByParent.get(task.id) || [];
     const hasChildren = children.length > 0 || finishedChildren.length > 0;
-    const ownLiveTerm = terminalFor(taskRow(task), terms);
+    const ownLiveTerm = lookup.worker(task);
     const hasOwnWorker = Boolean(ownLiveTerm) || Boolean(task.branch) || Boolean(taskEngine(task)) ||
       (Boolean(task.pane) && (!pmPane || task.pane !== pmPane) && !hasChildren);
     const container = hasChildren && !hasOwnWorker;
@@ -11471,7 +11640,7 @@ export function taskTree(pm, tasks, events = [], { terms = [], live = [], tabs =
       }
     }
 
-    const agents = threadAgents(task, { terms, live, pmPane, lang, container, pmHelpers: pm?.helpers });
+    const agents = threadAgents(task, { lookup, pmPane, lang, container });
     return {
       ...row,
       group: effectiveGroup,
@@ -11515,7 +11684,7 @@ export function taskTree(pm, tasks, events = [], { terms = [], live = [], tabs =
   for (const g of groups) collectFlat(g.nodes);
 
   const finished = base.finished.filter(row => !seenFinished.has(row.task));
-  return { groups, flatOpen, sessions: base.sessions, finished };
+  return { groups, flatOpen, sessions: base.sessions, finished, archived, archivedIds };
 }
 
 // ---- In-Project floating agent small windows (toggle, cap 2, LRU eviction, mode & size) ---
@@ -11555,7 +11724,7 @@ export function agentWindowTerminalAddresses(windows, machine = '') {
   for (const w of list) {
     if (w?.mode !== 'terminal' || !w.address) continue;
     const raw = String(w.address);
-    const addr = (prefix && raw.startsWith(prefix)) ? raw : onMachine(raw, machine);
+    const addr = raw.includes('/') ? raw : ((prefix && raw.startsWith(prefix)) ? raw : onMachine(raw, machine));
     if (addr) seen.add(addr);
   }
   return [...seen].sort();
@@ -11588,10 +11757,12 @@ export function toggleAgentWindow(windows, spec, { max = AGENT_WINDOW_MAX } = {}
     action: String(spec.action || ''),
     actionLabel: String(spec.actionLabel || ''),
     taskId: String(spec.taskId || ''),
+    ...(Number(spec.threadNumber) > 0 ? { threadNumber: Number(spec.threadNumber) } : {}),
     targetId: String(spec.targetId || ''),
     name: String(spec.name || ''),
     threadTitle: String(spec.threadTitle || ''),
     address,
+    remoteMachine: String(spec.remoteMachine || ''),
     mode: spec.mode || spec.defaultMode || 'chat',
     size: normalizeAgentWindowSize(spec.size),
     canSwitchMode: Boolean(spec.canSwitchMode ?? address),
@@ -11601,6 +11772,7 @@ export function toggleAgentWindow(windows, spec, { max = AGENT_WINDOW_MAX } = {}
     contextLabel: String(spec.contextLabel || ''),
     ended: Boolean(spec.ended),
     kind: String(spec.kind || ''),
+    ...(spec.program ? { program: spec.program } : {}),
     resultPath: String(spec.resultPath || ''),
     summary: String(spec.summary || ''),
     prompt: String(spec.prompt || ''),
@@ -11618,7 +11790,8 @@ export function resolveHelperResultPath(resultPath, { ledgerHome = '', slug = ''
     return `${String(ledgerHome).replace(/[\\/]+$/, '')}/${ledgerMatch[1]}`;
   }
   if (norm.startsWith('~/')) {
-    return homeDir ? `${String(homeDir).replace(/[\\/]+$/, '')}/${norm.slice(2)}` : '';
+    const resolvedHome = homeDir || inferHomeDir({ ledgerHome });
+    return resolvedHome ? `${String(resolvedHome).replace(/[\\/]+$/, '')}/${norm.slice(2)}` : '';
   }
   if (raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw)) return raw;
   if (ledgerHome && slug) {
@@ -11717,9 +11890,18 @@ export function diffLineNumWidth(lines) {
 export function projectChangeArgv(
   slug,
   taskId,
-  { commit = '', file = '', offset = 0, limit = CHANGE_DIFF_LIMIT, commitsLimit = CHANGE_COMMITS_LIMIT } = {},
+  { view, snapshot, repoId, fileId, stage, cursor, scope, attribution, list,
+    commit = '', file = '', offset = 0, limit, commitsLimit = CHANGE_COMMITS_LIMIT } = {},
 ) {
   const args = ['project', 'change', String(slug), String(taskId)];
+  if (view || repoId || fileId) {
+    args.push('--format', 'task-diff-v1', '--view', view || (fileId ? 'patch' : 'files'));
+    for (const [key, value] of Object.entries({ snapshot, 'repo-id': repoId, 'file-id': fileId,
+      stage, cursor, scope, attribution, list, commit, limit })) {
+      if (value) args.push('--' + key, String(value));
+    }
+    return args;
+  }
   if (commit) args.push('--commit', String(commit));
   if (file) {
     args.push('--file', String(file));
@@ -11731,6 +11913,46 @@ export function projectChangeArgv(
     args.push('--commits-limit', String(Math.floor(Number(commitsLimit))));
   }
   return args;
+}
+
+function unsupportedChangeOption(result, option) {
+  if (result.code !== 2) return false;
+  const diagnostic = String(result.stderr || '').trim().split('\n').pop();
+  return diagnostic.includes('unrecognized arguments: --' + option + ' ')
+    || (option === 'format' && diagnostic.includes("argument --format: invalid choice: 'task-diff-v1'"));
+}
+
+export async function readChangePage(run, project, task, options, legacy = false) {
+  const query = args => run(projectChangeArgv(project, task, args));
+  const { view, commit, file, offset, limit } = options;
+  const oldArgs = { commit, file, offset, limit };
+  let result = await query(legacy ? oldArgs : options);
+  if (!legacy && options.view === 'summary' && !options.snapshot && unsupportedChangeOption(result, 'format')) {
+    legacy = true;
+    result = await query(oldArgs);
+  } else if (options.stage && unsupportedChangeOption(result, 'stage')) {
+    result = await query({ ...options, stage: undefined });
+  }
+  if (result.code !== 0) {
+    let code;
+    try {
+      const envelope = JSON.parse(result.stdout);
+      if (envelope.schema === 'task-diff/v1') code = envelope.error?.code;
+    } catch {}
+    const missing = /invalid choice:\s*['"](?:change|project)['"]/.test(result.stderr || '');
+    throw new Error(code || (missing ? 'unsupported_change' : String(result.stderr || result.stdout || result.code).trim().split('\n').pop()));
+  }
+  let data;
+  try { data = JSON.parse(result.stdout); }
+  catch { throw new Error('invalid_diff_response'); }
+  const normalize = { summary: normalizeChangeSummary, files: normalizeChangeFiles, patch: normalizeChangePatch }[view];
+  const expected = { project, task, snapshot: options.snapshot, repo_id: options.repoId,
+    file_id: options.fileId, stage: options.stage, list: options.list };
+  if (legacy) {
+    if (!data || data.schema || data.project !== project || data.task !== task) throw new Error('invalid_diff_response');
+    return normalize(data);
+  }
+  return normalize(data, expected);
 }
 
 export function changeDiffKey(scope, commitHash, filePath) {
@@ -11760,7 +11982,16 @@ export function createChangeState(taskId = '') {
     diffCache: {},
     foldedHunks: {},
     showBaseMerges: false,
-    reqSeq: 0,
+    manifest: null,
+    summaryReadAt: null,
+    repoId: '',
+    filesPage: null,
+    filter: '',
+    observed: false,
+    commitIndex: null,
+    request: null,
+    pageError: '',
+    busy: false,
   };
 }
 
@@ -11771,6 +12002,7 @@ export function openChangeView(state, taskId) {
       ...state,
       open: true,
       level: 'commits',
+      repoId: '', request: null, busy: false, pageError: '', summaryLoading: false,
       summaryError: '',
       commitError: '',
       diffError: '',
@@ -11784,7 +12016,7 @@ export function openChangeView(state, taskId) {
 }
 
 export function closeChangeView(state) {
-  return { ...(state || createChangeState()), open: false };
+  return { ...(state || createChangeState()), open: false, request: null, busy: false, summaryLoading: false };
 }
 
 export function enterChangeFiles(state, { scope = 'all', commitHash = '', commitMeta = null } = {}) {
@@ -11797,6 +12029,7 @@ export function enterChangeFiles(state, { scope = 'all', commitHash = '', commit
     : cached;
   return {
     ...base,
+    request: null, summaryLoading: false,
     open: true,
     level: 'files',
     scope: isCommit ? 'commit' : 'all',
@@ -11814,6 +12047,7 @@ export function enterChangeFileDiff(state, fileMeta) {
   const cached = base.diffCache?.[key] || null;
   return {
     ...base,
+    request: null, summaryLoading: false,
     open: true,
     level: 'diff',
     filePath: path,
@@ -11828,13 +12062,19 @@ export function enterChangeFileDiff(state, fileMeta) {
 
 export function stepBackChangeView(state) {
   if (!state?.open) return { state: state || createChangeState(), handled: false };
+  const previous = { ...state, request: null, summaryLoading: false, busy: false, pageError: '' };
   if (state.level === 'diff') {
-    return { state: { ...state, level: 'files', diffError: '', diffLoadingMore: false }, handled: true };
+    return { state: { ...previous, level: 'files', diffError: '', diffLoadingMore: false }, handled: true };
+  }
+  if (state.repoId && state.level === 'files') {
+    if (state.commitHash) return { state: { ...previous, commitHash: '', filesPage: state.commitIndex,
+      filter: 'commits' }, handled: true };
+    return { state: { ...previous, repoId: '', level: 'commits' }, handled: true };
   }
   if (state.level === 'files') {
-    return { state: { ...state, level: 'commits', commitError: '' }, handled: true };
+    return { state: { ...previous, level: 'commits', commitError: '' }, handled: true };
   }
-  return { state: { ...state, open: false }, handled: true };
+  return { state: closeChangeView(state), handled: true };
 }
 
 export function appendDiffPage(prev, page) {
@@ -11858,11 +12098,22 @@ export function appendDiffPage(prev, page) {
 }
 
 export function groupDiffHunks(lines) {
+  const complete = [];
+  for (const fragment of Array.isArray(lines) ? lines : []) {
+    if (!fragment || typeof fragment !== 'object') continue;
+    if (fragment.part_index > 0 && complete.length && complete[complete.length - 1].continued) {
+      const last = complete[complete.length - 1];
+      last.text += fragment.text;
+      last.continued = fragment.continued;
+      last.eol = fragment.eol;
+    } else {
+      complete.push(fragment.continued ? { ...fragment } : fragment);
+    }
+  }
   const meta = [];
   const hunks = [];
   let current = null;
-  for (const line of Array.isArray(lines) ? lines : []) {
-    if (!line || typeof line !== 'object') continue;
+  for (const line of complete) {
     if (line.kind === 'hunk') {
       current = {
         id: `hunk-${hunks.length}`,
@@ -11944,216 +12195,6 @@ export function formatCommitDate(iso, today = '') {
   return s.slice(0, 16).replace('T', ' ');
 }
 
-// ---- Bounded hover tooltips (max width, CJK/word wrapping, line cap, panel/window clamping) ----
-
-export const TOOLTIP_MAX_WIDTH = 420;
-export const TOOLTIP_MIN_WIDTH = 56;
-export const TOOLTIP_MAX_LINES = 5;
-export const TOOLTIP_FONT_SIZE = 11.5;
-export const TOOLTIP_LINE_HEIGHT = 16.5;
-export const TOOLTIP_PAD_X = 18;
-export const TOOLTIP_PAD_Y = 12;
-export const TOOLTIP_MARGIN = 16;
-export const TOOLTIP_GAP = 6;
-
-function isWideCodePoint(code) {
-  return code > 0xFFFF
-    || (code >= 0x1100 && code <= 0x115F)
-    || (code >= 0x2E80 && code <= 0xA4CF)
-    || (code >= 0xAC00 && code <= 0xD7A3)
-    || (code >= 0xF900 && code <= 0xFAFF)
-    || (code >= 0xFE10 && code <= 0xFE19)
-    || (code >= 0xFE30 && code <= 0xFE6F)
-    || (code >= 0xFF00 && code <= 0xFF60)
-    || (code >= 0xFFE0 && code <= 0xFFE6);
-}
-
-function charEmWidth(ch) {
-  const code = ch.codePointAt(0) || 0;
-  if (isWideCodePoint(code)) return 1.0;
-  if (' ilI1.,:;\'!|()[]/-·tfjr'.includes(ch)) return 0.38;
-  if ('WMmw@%#GOQ'.includes(ch)) return 0.78;
-  return 0.58;
-}
-
-function measureEm(str) {
-  let w = 0;
-  for (const ch of str) w += charEmWidth(ch);
-  return w;
-}
-
-function isBreakAfter(ch) {
-  const code = ch.codePointAt(0) || 0;
-  return ch === ' ' || ch === '\t' || isWideCodePoint(code)
-    || '/-·,;。，、：；）】」'.includes(ch);
-}
-
-export function tooltipMaxWidth({
-  panelWidth: panelW = 0,
-  viewWidth = 0,
-  maxWidth = TOOLTIP_MAX_WIDTH,
-  margin = TOOLTIP_MARGIN,
-} = {}) {
-  const base = Number.isFinite(maxWidth) && maxWidth > 0 ? maxWidth : TOOLTIP_MAX_WIDTH;
-  let cap = Math.max(80, Math.min(TOOLTIP_MAX_WIDTH, base));
-  if (Number.isFinite(panelW) && panelW > 0) {
-    cap = Math.min(cap, Math.max(80, Math.floor(panelW - margin * 2)));
-  }
-  if (Number.isFinite(viewWidth) && viewWidth > 0) {
-    cap = Math.min(cap, Math.max(80, Math.floor(viewWidth - margin * 2)));
-  }
-  return Math.round(cap);
-}
-
-export function wrapTooltipText(text, maxWidthPx, {
-  maxLines = TOOLTIP_MAX_LINES,
-  fontSize = TOOLTIP_FONT_SIZE,
-  padX = TOOLTIP_PAD_X,
-} = {}) {
-  const clean = String(text ?? '').replace(/\r\n?/g, '\n').trim();
-  if (!clean) return { lines: [], text: '', truncated: false, longestEm: 0 };
-  const innerW = Math.max(40, (Number.isFinite(maxWidthPx) && maxWidthPx > 0 ? maxWidthPx : TOOLTIP_MAX_WIDTH) - padX);
-  const budgetEm = Math.max(4, innerW / fontSize);
-  const limit = Math.max(1, Math.floor(maxLines || TOOLTIP_MAX_LINES));
-  const rawLines = [];
-  for (const para of clean.split('\n')) {
-    const trimmed = para.replace(/\s+$/g, '');
-    if (!trimmed) {
-      if (rawLines.length && rawLines[rawLines.length - 1] !== '') rawLines.push('');
-      continue;
-    }
-    const chars = Array.from(trimmed);
-    let buf = [];
-    let w = 0;
-    let lastBreakIdx = -1;
-    let lastBreakW = 0;
-    for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i];
-      if (!buf.length && (ch === ' ' || ch === '\t')) continue;
-      const cw = charEmWidth(ch);
-      if (buf.length > 0 && w + cw > budgetEm) {
-        if (lastBreakIdx > 0 && lastBreakW >= budgetEm * 0.35) {
-          const head = buf.slice(0, lastBreakIdx).join('').replace(/\s+$/g, '');
-          const tail = buf.slice(lastBreakIdx);
-          while (tail.length && (tail[0] === ' ' || tail[0] === '\t')) tail.shift();
-          rawLines.push(head);
-          buf = tail;
-          w = measureEm(buf.join(''));
-          lastBreakIdx = -1;
-          lastBreakW = 0;
-          for (let j = 0; j < buf.length; j++) {
-            if (isBreakAfter(buf[j])) {
-              lastBreakIdx = j + 1;
-              lastBreakW = measureEm(buf.slice(0, j + 1).join(''));
-            }
-          }
-          if (buf.length > 0 && w + cw > budgetEm) {
-            rawLines.push(buf.join('').replace(/\s+$/g, ''));
-            buf = [];
-            w = 0;
-            lastBreakIdx = -1;
-            lastBreakW = 0;
-          }
-        } else {
-          rawLines.push(buf.join('').replace(/\s+$/g, ''));
-          buf = [];
-          w = 0;
-          lastBreakIdx = -1;
-          lastBreakW = 0;
-        }
-        if (!buf.length && (ch === ' ' || ch === '\t')) continue;
-      }
-      buf.push(ch);
-      w += cw;
-      if (isBreakAfter(ch)) {
-        lastBreakIdx = buf.length;
-        lastBreakW = w;
-      }
-    }
-    if (buf.length) rawLines.push(buf.join('').replace(/\s+$/g, ''));
-  }
-  while (rawLines.length && rawLines[rawLines.length - 1] === '') rawLines.pop();
-  let truncated = false;
-  let lines = rawLines;
-  if (rawLines.length > limit) {
-    truncated = true;
-    lines = rawLines.slice(0, limit);
-    const ellBudget = Math.max(2, budgetEm - 1.0);
-    const chars = Array.from(lines[limit - 1]);
-    while (chars.length > 0 && measureEm(chars.join('')) > ellBudget) chars.pop();
-    lines[limit - 1] = `${chars.join('').replace(/\s+$/g, '')}…`;
-  }
-  const longestEm = lines.reduce((m, l) => Math.max(m, measureEm(l)), 0);
-  return { lines, text: lines.join('\n'), truncated, longestEm };
-}
-
-export function clampTooltipRect(triggerRect, cardSize, boundsRect, {
-  placement = 'above-left',
-  gap = TOOLTIP_GAP,
-  margin = TOOLTIP_MARGIN,
-} = {}) {
-  const wantBelow = String(placement || '').startsWith('below');
-  const wantRight = String(placement || '').endsWith('right');
-  const minX = boundsRect.x + margin;
-  const maxX = Math.max(minX, boundsRect.x + boundsRect.w - cardSize.w - margin);
-  const minY = boundsRect.y + margin;
-  const maxY = Math.max(minY, boundsRect.y + boundsRect.h - cardSize.h - margin);
-  const yAbove = triggerRect.y - gap - cardSize.h;
-  const yBelow = triggerRect.y + triggerRect.h + gap;
-  const fitsAbove = yAbove >= minY;
-  const fitsBelow = yBelow <= maxY;
-  const roomAbove = triggerRect.y - gap - minY;
-  const roomBelow = (boundsRect.y + boundsRect.h - margin) - (triggerRect.y + triggerRect.h + gap);
-  let vert = wantBelow ? 'below' : 'above';
-  if (vert === 'above' && !fitsAbove && (fitsBelow || roomBelow > roomAbove)) vert = 'below';
-  else if (vert === 'below' && !fitsBelow && (fitsAbove || roomAbove > roomBelow)) vert = 'above';
-  const rawY = vert === 'below' ? yBelow : yAbove;
-  const rawX = wantRight ? triggerRect.x + triggerRect.w - cardSize.w : triggerRect.x;
-  const x = Math.round(Math.max(minX, Math.min(maxX, rawX)));
-  const y = Math.round(Math.max(minY, Math.min(maxY, rawY)));
-  return { x, y, w: cardSize.w, h: cardSize.h, placement: `${vert}-${wantRight ? 'right' : 'left'}` };
-}
-
-export function tooltipLayout(text, opts = {}) {
-  const fontSize = opts.fontSize || TOOLTIP_FONT_SIZE;
-  const lineHeight = opts.lineHeight || TOOLTIP_LINE_HEIGHT;
-  const padX = opts.padX ?? TOOLTIP_PAD_X;
-  const padY = opts.padY ?? TOOLTIP_PAD_Y;
-  const maxLines = opts.maxLines || TOOLTIP_MAX_LINES;
-  const gap = opts.gap ?? TOOLTIP_GAP;
-  const margin = opts.margin ?? TOOLTIP_MARGIN;
-  const maxWidth = tooltipMaxWidth(opts);
-  const wrapped = wrapTooltipText(text, maxWidth, { maxLines, fontSize, padX });
-  if (!wrapped.lines.length) return null;
-  const width = Math.min(maxWidth, Math.max(TOOLTIP_MIN_WIDTH, Math.ceil(wrapped.longestEm * fontSize + padX + 10)));
-  const height = Math.ceil(wrapped.lines.length * lineHeight + padY);
-  const maxHeight = Math.ceil(maxLines * lineHeight + padY + 4);
-  const placement = opts.placement || 'above-left';
-  let anchor = 'bottom_left';
-  let pos = { left: 0, top: -gap };
-  if (placement === 'above-right') { anchor = 'bottom_right'; pos = { right: 0, top: -gap }; }
-  else if (placement === 'below-left') { anchor = 'top_left'; pos = { left: 0, bottom: -gap }; }
-  else if (placement === 'below-right') { anchor = 'top_right'; pos = { right: 0, bottom: -gap }; }
-  const rect = opts.triggerRect && opts.boundsRect
-    ? clampTooltipRect(opts.triggerRect, { w: width, h: height }, opts.boundsRect, { placement, gap, margin })
-    : null;
-  return {
-    lines: wrapped.lines,
-    text: wrapped.text,
-    truncated: wrapped.truncated,
-    width,
-    maxWidth,
-    height,
-    maxHeight,
-    fontSize,
-    lineHeight,
-    placement: rect ? rect.placement : placement,
-    anchor,
-    pos,
-    rect,
-  };
-}
-
 // ---- Render-cache invalidation signatures (pure, lossless for render memoization) ----------
 
 export function pendingSignature(pending) {
@@ -12200,41 +12241,6 @@ export function hostLiveSignature(terms = [], live = [], tabs = []) {
     }
   }
   return sig;
-}
-
-export function windowControlButtons(win, { overlay = false } = {}) {
-  if (overlay || win?.buttons !== true) return [];
-  const isWindows = win.platform === 'windows';
-  const maximized = win.maximized === true;
-  return [
-    {
-      id: 'win-minimize',
-      command: 'window.minimize',
-      icon: isWindows ? 'mods/tabs/win-min.svg' : null,
-      glyph: isWindows ? '' : '−',
-      iconSize: 16,
-      danger: false,
-      labelKey: 'windowMinimize',
-    },
-    {
-      id: 'win-maximize',
-      command: 'window.maximize',
-      icon: isWindows ? (maximized ? 'mods/tabs/win-restore.svg' : 'mods/tabs/win-max.svg') : null,
-      glyph: isWindows ? '' : '□',
-      iconSize: 16,
-      danger: false,
-      labelKey: maximized ? 'windowRestore' : 'windowMaximize',
-    },
-    {
-      id: 'win-close',
-      command: 'window.close',
-      icon: isWindows ? 'mods/tabs/win-close.svg' : 'mods/pane/close.svg',
-      glyph: '',
-      iconSize: isWindows ? 16 : 13,
-      danger: true,
-      labelKey: 'windowClose',
-    },
-  ];
 }
 
 // ---- Right Sidebar Multi-Tab Workspace (docs/design/sidebar-multi-tabs.md) ---------------
@@ -12401,7 +12407,7 @@ export function openSideTab(rawState, spec, {
     newTab = {
       ...baseTab,
       taskId: String(spec.taskId || ''),
-      threadTab: spec.threadTab === 'session' ? 'session' : 'log',
+      threadTab: spec.threadTab === 'log' ? 'log' : 'session',
       change: spec.change || createChangeState(),
       logExpanded: Boolean(spec.logExpanded),
     };
@@ -12636,6 +12642,58 @@ export function updateSideTab(rawState, tabId, patch) {
   };
 }
 
+export function healSideDocTab(rawState, tabId, { tab, root, path, title } = {}) {
+  const state = normalizeTabState(rawState);
+  const idx = state.tabs.findIndex(t => t.id === tabId);
+  if (idx < 0 || !root || !path) {
+    return { state, tab: null, changed: false, removedTabId: null };
+  }
+  const prev = state.tabs[idx];
+  if (prev.kind !== 'doc') {
+    return { state, tab: prev, changed: false, removedTabId: null };
+  }
+  const nextTab = tab || (root === 'memory' || root === 'personal' ? 'memory' : 'library');
+  const nextKey = sideTabKey({ kind: 'doc', root, path });
+  const nextTitle = title || fileName(path);
+  if (prev.tab === nextTab && prev.root === root && prev.path === path && prev.key === nextKey && prev.title === nextTitle) {
+    return { state, tab: prev, changed: false, removedTabId: null };
+  }
+  const dupIdx = state.tabs.findIndex(t => t.id !== tabId && t.key === nextKey);
+  if (dupIdx >= 0) {
+    const existing = state.tabs[dupIdx];
+    const nextTabs = state.tabs.filter(t => t.id !== tabId);
+    const nextActiveId = state.activeId === tabId ? existing.id : state.activeId;
+    const nextLastActiveId = state.lastActiveId === tabId ? existing.id : state.lastActiveId;
+    return {
+      state: {
+        ...state,
+        tabs: nextTabs,
+        activeId: nextActiveId,
+        lastActiveId: nextLastActiveId,
+      },
+      tab: existing,
+      changed: true,
+      removedTabId: tabId,
+    };
+  }
+  const updated = {
+    ...prev,
+    key: nextKey,
+    tab: nextTab,
+    root,
+    path,
+    title: nextTitle,
+  };
+  const nextTabs = state.tabs.slice();
+  nextTabs[idx] = updated;
+  return {
+    state: { ...state, tabs: nextTabs },
+    tab: updated,
+    changed: true,
+    removedTabId: null,
+  };
+}
+
 export function upgradeDraftTab(rawState, draftTabId, { root, path, tab, title, now = Date.now() } = {}) {
   const state = normalizeTabState(rawState);
   const draftIdx = state.tabs.findIndex(t => t.id === draftTabId);
@@ -12757,7 +12815,7 @@ export function hydrateProjectTabs(store, pmName, { maxTabs = SIDE_TABS_MAX, now
         kind: 'thread',
         taskId: String(raw.taskId || ''),
         title: String(raw.title || raw.taskId || ''),
-        threadTab: raw.threadTab === 'session' ? 'session' : 'log',
+        threadTab: raw.threadTab === 'log' ? 'log' : 'session',
         change: createChangeState(),
         logExpanded: false,
         dirty: false,
@@ -12815,7 +12873,7 @@ export function serializeProjectTabs(store, pmName, rawState, {
           kind: 'thread',
           taskId: t.taskId,
           title: t.title || t.taskId,
-          threadTab: t.threadTab === 'session' ? 'session' : 'log',
+          threadTab: t.threadTab === 'log' ? 'log' : 'session',
           ...(t.missing ? { missing: true } : {}),
         });
       } else if (t.kind === 'doc') {
@@ -12911,3 +12969,1278 @@ export function computeSideTabOverflow({ tabs = [], activeId = null, stripWidth 
   const hiddenCount = Math.max(0, list.length - visibleIds.length);
   return { visibleIds, hiddenCount, overflow: hiddenCount > 0 };
 }
+
+// ---- Inline chat Agent chips (`hc:t<alnum>` / `hc:<machine>/t<alnum>`) -----------------------
+
+const HC_REF_EXACT_RE = /^hc:(?:([a-z0-9][a-z0-9._-]*)\/)?(t[a-z0-9]+)$/i;
+const HC_REF_HEAD_RE = /^hc:(?:([a-z0-9][a-z0-9._-]*)\/)?(t[a-z0-9]+)/i;
+const HC_BOUNDARY_BEFORE_RE = /[A-Za-z0-9_/:.-]/;
+const HC_BOUNDARY_AFTER_RE = /[A-Za-z0-9_/-]/;
+const HC_EVENT_TEXT_RE = /\b(?:removed terminal|delegated to worker|worker)\s+(hc:(?:[a-z0-9][a-z0-9._-]*\/)?t[a-z0-9]+)\b/gi;
+const HC_TABLE_LINE_RE = /^\s*\|.*\|\s*$/;
+
+export function parseHcRef(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const m = HC_REF_EXACT_RE.exec(s);
+  if (!m) return null;
+  const machine = (m[1] || '').toLowerCase();
+  const localAddr = m[2].toLowerCase();
+  const addr = machine ? `${machine}/${localAddr}` : localAddr;
+  return { raw: s, machine, localAddr, addr };
+}
+
+export function hasHcRef(text) {
+  return typeof text === 'string' && text.length >= 5 && /hc:/i.test(text);
+}
+
+// Scan a Markdown link or image starting at `pos` (`[` or `![`). Returns `{ end, label, url, isImage }` or null.
+function scanMarkdownLinkAt(line, pos) {
+  const isImage = line[pos] === '!' && line[pos + 1] === '[';
+  const openBracket = isImage ? pos + 1 : pos;
+  if (line[openBracket] !== '[') return null;
+  let i = openBracket + 1;
+  let depth = 1;
+  while (i < line.length && depth > 0) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length) { i += 2; continue; }
+    if (ch === '`') {
+      let ticks = 1;
+      while (line[i + ticks] === '`') ticks++;
+      const close = line.indexOf('`'.repeat(ticks), i + ticks);
+      if (close >= 0) { i = close + ticks; continue; }
+      i += ticks;
+      continue;
+    }
+    if (ch === '[') depth++;
+    else if (ch === ']') depth--;
+    i++;
+  }
+  if (depth !== 0) return null;
+  const closeBracket = i - 1;
+  if (line[closeBracket + 1] !== '(') return null;
+  let j = closeBracket + 2;
+  let parenDepth = 1;
+  while (j < line.length && parenDepth > 0) {
+    const ch = line[j];
+    if (ch === '\\' && j + 1 < line.length) { j += 2; continue; }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth--;
+    j++;
+  }
+  if (parenDepth !== 0) return null;
+  const label = line.slice(openBracket + 1, closeBracket);
+  const rawUrl = line.slice(closeBracket + 2, j - 1).trim();
+  if (!rawUrl || /\s/.test(rawUrl)) return null;
+  return { end: j, label, url: rawUrl, isImage };
+}
+
+// Find all `hc:t<alnum>` / `hc:<machine>/t<alnum>` occurrences in a single non-fenced line,
+// matching both bare prose and single-token inline code spans (e.g. `` `hc:t1sp` ``), while
+// skipping markdown links/images `[...](...)` and multi-token inline code commands.
+export function findAgentRefSpans(line) {
+  const s = String(line || '');
+  if (!hasHcRef(s)) return [];
+  const spans = [];
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if ((ch === '!' && s[i + 1] === '[') || ch === '[') {
+      const link = scanMarkdownLinkAt(s, i);
+      if (link) { i = link.end; continue; }
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (s[i + ticks] === '`') ticks++;
+      const needle = '`'.repeat(ticks);
+      let close = s.indexOf(needle, i + ticks);
+      while (close >= 0 && (s[close - 1] === '`' || s[close + ticks] === '`')) {
+        close = s.indexOf(needle, close + 1);
+      }
+      if (close >= 0) {
+        const inner = s.slice(i + ticks, close).trim();
+        const parsed = parseHcRef(inner);
+        if (parsed) {
+          spans.push({
+            start: i,
+            end: close + ticks,
+            inCode: true,
+            ...parsed,
+          });
+        }
+        i = close + ticks;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+    if ((ch === 'h' || ch === 'H') && (s[i + 1] === 'c' || s[i + 1] === 'C') && s[i + 2] === ':') {
+      const prev = i > 0 ? s[i - 1] : '';
+      if (!prev || !HC_BOUNDARY_BEFORE_RE.test(prev)) {
+        const m = HC_REF_HEAD_RE.exec(s.slice(i));
+        if (m) {
+          const end = i + m[0].length;
+          const next = s[end] || '';
+          if (!next || !HC_BOUNDARY_AFTER_RE.test(next)) {
+            const machine = (m[1] || '').toLowerCase();
+            const localAddr = m[2].toLowerCase();
+            spans.push({
+              start: i,
+              end,
+              inCode: false,
+              raw: m[0],
+              machine,
+              localAddr,
+              addr: machine ? `${machine}/${localAddr}` : localAddr,
+            });
+            i = end;
+            continue;
+          }
+        }
+      }
+    }
+    i++;
+  }
+  return spans;
+}
+
+function cleanHcAddr(raw, machine = '') {
+  let s = String(raw || '').trim().toLowerCase();
+  if (s.startsWith('hc:')) s = s.slice(3);
+  if (machine && s.startsWith(machine + '/')) s = s.slice(machine.length + 1);
+  return s;
+}
+
+// Build a deterministic lookup index mapping `hc:<addr>` -> agent descriptor that shares the exact
+// short nickname (`agentDisplayName`), program icon (`resolveAgentProgram`), and small-window spec
+// (`threadAgents`) with the right-hand Threads panel, including retired tasks reconstructed from
+// `events` + `retiredParts` + `endedEngines` + `taskNumbers` and standalone PM helpers.
+export function buildAgentRefIndex(inputs) {
+  return finishSteps(agentRefIndexSteps(inputs));
+}
+
+export function* agentRefIndexSteps({
+  pm = null,
+  tasks = [],
+  retiredParts = [],
+  taskNumbers = null,
+  endedEngines = null,
+  events = [],
+  terms = [],
+  live = [],
+  allTerms = null,
+  allLive = null,
+  machine = '',
+  lang = 'en',
+} = {}) {
+  const byLocal = new Map();
+  const byFull = new Map();
+  const termList = Array.isArray(terms) ? terms : [];
+  const liveList = Array.isArray(live) ? live : [];
+  const fullTermList = Array.isArray(allTerms) ? allTerms : termList;
+  const fullLiveList = Array.isArray(allLive) ? allLive : liveList;
+  const normMachine = String(machine || '').trim().toLowerCase();
+  const pmPane = cleanHcAddr(pm?.pane, normMachine);
+  const pmHelpers = Array.isArray(pm?.helpers) ? pm.helpers : [];
+
+  let processed = 0;
+  const lookup = yield* threadAgentLookupSteps(termList, liveList, pmHelpers, normMachine);
+  const fullSessions = !normMachine && fullLiveList === liveList ? lookup.sessions : yield* sessionAddressSteps(fullLiveList, '');
+  const programCatalog = (fullTermList === termList && fullLiveList === liveList) ? lookup.programCatalog
+    : yield* agentProgramCatalogSteps([...fullLiveList, ...liveList], [...fullTermList, ...termList]);
+
+  const liveOf = term => lookup.sessions.get(lookup.addr(term?.address));
+  const statusOf = (term, session = liveOf(term)) => {
+    if (!term) return 'idle';
+    const s = session?.status || term.status;
+    return ['working', 'blocked', 'done', 'idle'].includes(s) ? s : 'idle';
+  };
+  const shortModelOf = (engineObj, fallbackKind) => {
+    const chip = engineObj ? engineChip(lang, { engine: engineObj }) : null;
+    if (chip?.name) return chip.name;
+    const lbl = engineObj ? engineLabel({ engine: engineObj }) : '';
+    if (lbl) return lbl;
+    return fallbackKind ? cap(String(fallbackKind)) : '';
+  };
+
+  const registerLocal = (key, ended, describe, force = false) => {
+    if (!key) return;
+    const prev = byLocal.get(key);
+    // Live entries always beat ended ones. Ties retain the first matching record.
+    if (!force && prev && (!prev.ended || ended)) return;
+    byLocal.set(key, { ended, describe });
+  };
+
+  // 1. Fold tasks and index every task's worker / review / helpers via `threadAgents` so short
+  //    nicknames and icons stay 100% identical to the Threads panel.
+  const rawTasks = Array.isArray(tasks) ? tasks.filter(Boolean) : [];
+  const foldedTasks = foldReviews(rawTasks);
+  yield;
+  const retiredList = Array.isArray(retiredParts) ? retiredParts.filter(Boolean) : [];
+  const childParents = new Set();
+  for (const t of foldedTasks) { if (t?.parent) childParents.add(t.parent); }
+  for (const t of retiredList) { if (t?.parent) childParents.add(t.parent); }
+
+  const foldedIds = new Set(foldedTasks.map(t => t.id));
+  const retiredById = new Map();
+  for (const t of retiredList) keepFirst(retiredById, t.id, t);
+  const indexedHelperAddrs = new Set();
+  for (const task of foldedTasks) {
+    if (++processed % 16 === 0) yield;
+    if (!task?.id) continue;
+    const hasChildren = childParents.has(task.id);
+    const container = hasChildren && !lookup.worker(task) && !task.branch && !taskEngine(task);
+    visitThreadAgents(task, { lookup, pmPane: pm?.pane || '', lang, container }, (address, alias, active, role, describe) => {
+      const liveKey = lookup.addr(address);
+      const pane = lookup.addr(alias);
+      const ref = raw => {
+        const ag = describe();
+        ag.clickAction = active ? 'window' : 'thread';
+        ag.openTaskId = task.id;
+        ag.remoteMachine = '';
+        ag.rawHc = 'hc:' + raw;
+        return ag;
+      };
+      if (liveKey) registerLocal(liveKey, !active, () => ref(address));
+      if (pane && pane !== pmPane && pane !== liveKey) registerLocal(pane, !active, () => ref(pane));
+      if (role === 'helper') {
+        if (liveKey) indexedHelperAddrs.add(liveKey);
+        if (pane) indexedHelperAddrs.add(pane);
+      }
+    });
+  }
+
+  // 2. Standalone PM-owned helpers (`pm.helpers` not already attached to a task in `foldedTasks`).
+  for (const h of pmHelpers) {
+    if (++processed % 16 === 0) yield;
+    if (!h || typeof h !== 'object') continue;
+    const hAddr = cleanHcAddr(h.terminal || h.pane, normMachine);
+    if (!hAddr || hAddr === pmPane || indexedHelperAddrs.has(hAddr)) continue;
+    const hName = String(h.name || '');
+    const term = lookup.liveByAddress.get(hAddr);
+    const isActive = Boolean(term) && h.status === 'running' && !h.offline && h.live_state !== 'offline';
+    registerLocal(hAddr, !isActive, () => {
+      const forTask = lookup.ownerByHelper.get(h);
+      const hEngine = (h.profile || h.kind || h.model || h.effort)
+        ? { profile: h.profile || '', kind: h.kind || '', model: h.model || '', effort: h.effort || '' }
+        : null;
+      const kind = String(h.kind || term?.program?.key || '');
+      const program = resolveAgentProgram(term, liveOf(term), kind, programCatalog);
+      const purpose = helperPurpose(h);
+      const badge = formatAgentModelEffort(hEngine, kind);
+      const key = forTask ? `helper:${forTask}:${hAddr}` : `helper:pm:${hAddr}`;
+      const status = isActive ? statusOf(term) : (h.status === 'done' ? 'done' : 'ended');
+      const action = inferAgentAction({ role: 'helper', purpose, helperName: hName, helperPrompt: h.prompt });
+      const num = forTask && taskNumbers ? taskNumber(taskNumbers[forTask]) : 0;
+      const retiredTask = retiredById.get(forTask);
+      const entry = {
+        key,
+        role: 'helper',
+        roleLabel: word(lang, 'agentRole_helper'),
+        displayName: agentDisplayName(key),
+        action,
+        actionLabel: agentActionLabel(lang, action, status, { ended: !isActive, taskStatus: h.status }),
+        taskId: forTask || '',
+        ...(num ? { threadNumber: num } : {}),
+        targetId: hName || hAddr,
+        name: hName || hAddr,
+        nameSuffix: purpose ? word(lang, `${isActive ? 'helperDoing' : 'helperDid'}_${purpose}`) : hName,
+        ...(purpose ? { purpose } : {}),
+        threadTitle: retiredTask?.title || hName || forTask || hAddr,
+        address: isActive ? (term?.address || hAddr) : '',
+        status,
+        ended: !isActive,
+        kind,
+        programKey: String(term?.program?.key || kind || '').toLowerCase(),
+        program,
+        model: shortModelOf(hEngine, kind),
+        modelShort: badge.model,
+        effort: badge.effort,
+        modelBadge: badge.label,
+        up: false,
+        contextTokens: contextTokens(h.context_tokens || term?.context_tokens),
+        contextLabel: contextShort(contextTokens(h.context_tokens || term?.context_tokens)),
+        canSwitchMode: Boolean(isActive),
+        resultPath: String(h.result || ''),
+        summary: String(h.summary || ''),
+        prompt: String(h.prompt || ''),
+        rawHc: `hc:${hAddr}`,
+        clickAction: isActive ? 'window' : (forTask ? 'thread' : ((h.result || h.summary) ? 'window' : 'none')),
+        openTaskId: forTask || '',
+        remoteMachine: '',
+      };
+      entry.defaultMode = agentDefaultMode(entry);
+      return entry;
+    });
+  }
+
+  // 3. Retired / archived tasks reconstructed from conversation `events`, `retiredParts`,
+  //    `endedEngines`, and `taskNumbers` so historical messages (`hc:t1sp`, `hc:t1sz`) still resolve.
+  const taskMeta = new Map();
+  for (const rt of retiredList) {
+    if (++processed % 16 === 0) yield;
+    if (!rt?.id) continue;
+    taskMeta.set(rt.id, {
+      id: rt.id,
+      title: String(rt.title || rt.id),
+      number: taskNumber(rt) || (taskNumbers ? taskNumber(taskNumbers[rt.id]) : 0),
+      status: String(rt.status || 'done'),
+    });
+  }
+  const eventAddrToTask = new Map();
+  const evList = Array.isArray(events) ? events : [];
+  for (const ev of evList) {
+    if (++processed % 16 === 0) yield;
+    if (!ev || typeof ev !== 'object' || !ev.task) continue;
+    const tid = String(ev.task);
+    const prev = taskMeta.get(tid) || { id: tid, title: tid, number: 0, status: 'done' };
+    if (ev.title && (prev.title === tid || !prev.title)) prev.title = String(ev.title);
+    const evNum = taskNumber(ev) || (taskNumbers ? taskNumber(taskNumbers[tid]) : 0);
+    if (evNum) prev.number = evNum;
+    if (ev.status) prev.status = String(ev.status);
+    taskMeta.set(tid, prev);
+
+    const text = String(ev.text || '');
+    const isReviewTask = tid.endsWith('-review');
+    const byAddr = cleanHcAddr(ev.by, normMachine);
+    // Skip `review started` / `retired with` events on `-review` tasks because those carry the
+    // worker's or PM's `by` address, not the reviewer's own terminal.
+    const skipBy = !byAddr || byAddr === pmPane ||
+      (isReviewTask && (/^(?:review started|retired with)\b/i.test(text)));
+    if (!skipBy) {
+      const existing = eventAddrToTask.get(byAddr);
+      // Prefer the primary task over a `-review` task if the same terminal emitted events for both.
+      if (!existing || (existing.endsWith('-review') && !isReviewTask)) {
+        eventAddrToTask.set(byAddr, tid);
+      }
+    }
+    if (text && /hc:/i.test(text)) {
+      HC_EVENT_TEXT_RE.lastIndex = 0;
+      let m;
+      while ((m = HC_EVENT_TEXT_RE.exec(text)) !== null) {
+        const refAddr = cleanHcAddr(m[1], normMachine);
+        if (refAddr && refAddr !== pmPane && !eventAddrToTask.has(refAddr)) {
+          eventAddrToTask.set(refAddr, tid);
+        }
+      }
+    }
+  }
+  for (const [addr, tid] of eventAddrToTask.entries()) {
+    if (++processed % 16 === 0) yield;
+    if (byLocal.has(addr)) continue;
+    registerLocal(addr, true, () => {
+      const isReview = tid.endsWith('-review');
+      const parentId = isReview ? tid.slice(0, -7) : tid;
+      const meta = taskMeta.get(tid) || { id: tid, title: tid, number: taskNumbers ? taskNumber(taskNumbers[tid]) : 0, status: 'done' };
+      const parentMeta = isReview ? (taskMeta.get(parentId) || null) : null;
+      const key = isReview ? `review:${tid}` : `worker:${tid}`;
+      const usedNames = isReview ? new Set([agentDisplayName(`worker:${parentId}`)]) : null;
+      const displayName = agentDisplayName(key, usedNames);
+      const eng = (endedEngines && typeof endedEngines === 'object') ? (endedEngines[tid] || null) : null;
+      const kind = String(eng?.kind || '');
+      const program = resolveAgentProgram(null, null, kind, programCatalog);
+      const badge = formatAgentModelEffort(eng, kind);
+      const status = (meta.status === 'merged' || meta.status === 'done') ? 'done' : 'ended';
+      const action = inferAgentAction({ role: isReview ? 'review' : 'worker', task: { id: tid, title: meta.title } });
+      const num = meta.number || parentMeta?.number || (taskNumbers ? taskNumber(taskNumbers[parentId]) : 0);
+      const openTaskId = (isReview && (parentMeta || foldedIds.has(parentId))) ? parentId : tid;
+      const entry = {
+        key,
+        role: isReview ? 'review' : 'worker',
+        roleLabel: word(lang, isReview ? 'agentRole_review' : 'agentRole_worker'),
+        displayName,
+        action,
+        actionLabel: agentActionLabel(lang, action, status, { ended: true, taskStatus: meta.status }),
+        taskId: openTaskId,
+        ...(num ? { threadNumber: num } : {}),
+        targetId: tid,
+        name: tid,
+        nameSuffix: '',
+        threadTitle: (isReview && parentMeta?.title) ? parentMeta.title : meta.title,
+        address: '',
+        status,
+        ended: true,
+        kind,
+        programKey: kind.toLowerCase(),
+        program,
+        model: shortModelOf(eng, kind),
+        modelShort: badge.model,
+        effort: badge.effort,
+        modelBadge: badge.label,
+        up: false,
+        contextTokens: 0,
+        contextLabel: '',
+        canSwitchMode: false,
+        resultPath: '',
+        summary: '',
+        prompt: '',
+        rawHc: `hc:${addr}`,
+        clickAction: 'thread',
+        openTaskId,
+        remoteMachine: '',
+      };
+      entry.defaultMode = agentDefaultMode(entry);
+      return entry;
+    });
+  }
+
+  // 4. Live terminals not yet matched to a ledger task (e.g. just-dispatched or live sub-agent).
+  const makeLiveFallback = (term, liveAg, { remoteMachine = '', fullAddr = '' } = {}) => {
+    const lb = term.labels || {};
+    const taskId = String(lb.task || '');
+    const helperTask = String(lb['helper.task'] || lb['helper.of'] || '');
+    const helperName = String(lb.helper || '');
+    const isAgentTerm = Boolean(liveAg || term.program?.agent || taskId || helperTask || helperName);
+    if (!isAgentTerm) return null;
+    const describe = () => {
+      const bareAddr = remoteMachine && fullAddr.startsWith(`${remoteMachine}/`) ? fullAddr.slice(remoteMachine.length + 1) : fullAddr;
+      let role = 'worker';
+      let key = `term:${fullAddr}`;
+      if (taskId) {
+        role = taskId.endsWith('-review') ? 'review' : 'worker';
+        key = `${role}:${taskId}`;
+      } else if (helperTask || helperName) {
+        role = 'helper';
+        key = helperTask ? `helper:${helperTask}:${bareAddr}` : `helper:pm:${bareAddr}`;
+      }
+      const kind = String(term.program?.key || liveAg?.app || '');
+      const program = resolveAgentProgram(term, liveAg, kind, programCatalog);
+      const status = statusOf(term, liveAg);
+      const purpose = helperPurpose({ name: helperName });
+      const action = inferAgentAction({ role, purpose, helperName, task: taskId ? { id: taskId } : null });
+      const badge = formatAgentModelEffort(null, kind);
+      const num = taskId && taskNumbers ? taskNumber(taskNumbers[taskId]) : (helperTask && taskNumbers ? taskNumber(taskNumbers[helperTask]) : 0);
+      const entry = {
+        key,
+        role,
+        roleLabel: word(lang, `agentRole_${role}`),
+        displayName: agentDisplayName(key),
+        action,
+        actionLabel: agentActionLabel(lang, action, status, { ended: false }),
+        taskId: taskId || helperTask || '',
+        ...(num ? { threadNumber: num } : {}),
+        targetId: helperName || taskId || fullAddr,
+        name: helperName || taskId || fullAddr,
+        nameSuffix: purpose ? word(lang, `helperDoing_${purpose}`) : helperName,
+        ...(purpose ? { purpose } : {}),
+        threadTitle: taskId || helperTask || helperName || fullAddr,
+        address: term.address,
+        status,
+        ended: false,
+        kind,
+        programKey: kind.toLowerCase(),
+        program,
+        model: kind ? cap(kind) : '',
+        modelShort: badge.model,
+        effort: badge.effort,
+        modelBadge: badge.label,
+        up: false,
+        contextTokens: contextTokens(term.context_tokens),
+        contextLabel: contextShort(contextTokens(term.context_tokens)),
+        canSwitchMode: true,
+        resultPath: '',
+        summary: '',
+        prompt: '',
+        rawHc: `hc:${fullAddr}`,
+        clickAction: 'window',
+        openTaskId: taskId || helperTask || '',
+        remoteMachine,
+      };
+      entry.defaultMode = agentDefaultMode(entry);
+      return entry;
+    };
+    return { ended: false, describe };
+  };
+
+  for (const term of termList) {
+    if (++processed % 16 === 0) yield;
+    if (!term || term.state !== 'live' || !term.address) continue;
+    const addr = cleanHcAddr(term.address, normMachine);
+    if (!addr || addr === pmPane || byLocal.has(addr)) continue;
+    const entry = makeLiveFallback(term, lookup.sessions.get(addr), { fullAddr: addr });
+    if (entry) byLocal.set(addr, entry);
+  }
+
+  for (const term of fullTermList) {
+    if (++processed % 16 === 0) yield;
+    if (!term || term.state !== 'live' || !term.address) continue;
+    const rawAddr = String(term.address).trim();
+    const slash = rawAddr.indexOf('/');
+    if (slash <= 0) continue;
+    const fullLower = rawAddr.toLowerCase();
+    const mName = fullLower.slice(0, slash);
+    const localAddr = fullLower.slice(slash + 1);
+    if (mName === normMachine && byLocal.has(localAddr)) {
+      byFull.set(fullLower, byLocal.get(localAddr));
+      continue;
+    }
+    if (byFull.has(fullLower)) continue;
+    const entry = makeLiveFallback(term, fullSessions.get(fullLower), { remoteMachine: mName, fullAddr: fullLower });
+    if (entry) byFull.set(fullLower, entry);
+  }
+
+  // 5. Current PM's own terminal (`pm.pane`), registered with priority so tasks sharing pmPane
+  //    never claim it.
+  if (pmPane) {
+    const pmTerm = lookup.liveByAddress.get(pmPane);
+    const pmKind = String(pmTerm?.program?.key || pm?.agent || '');
+    const pmProg = resolveAgentProgram(pmTerm, liveOf(pmTerm), pmKind, programCatalog);
+    const pmStatus = pmTerm ? statusOf(pmTerm) : 'ended';
+    registerLocal(pmPane, !pmTerm, () => ({
+      key: `pm:${pm?.name || pmPane}`,
+      role: 'pm',
+      roleLabel: word(lang, 'agentChipPmLabel'),
+      displayName: word(lang, 'agentChipPmLabel'),
+      action: '',
+      actionLabel: '',
+      taskId: '',
+      targetId: pm?.name || pmPane,
+      name: pm?.name || pmPane,
+      nameSuffix: '',
+      threadTitle: projectName(pm),
+      address: pmTerm ? pmTerm.address : '',
+      status: pmStatus,
+      ended: !pmTerm,
+      kind: pmKind,
+      programKey: pmKind.toLowerCase(),
+      program: pmProg,
+      model: pmKind ? cap(pmKind) : '',
+      modelShort: '',
+      effort: '',
+      modelBadge: '',
+      up: false,
+      contextTokens: 0,
+      contextLabel: '',
+      canSwitchMode: false,
+      resultPath: '',
+      summary: '',
+      prompt: '',
+      rawHc: `hc:${pmPane}`,
+      clickAction: pmTerm ? 'focus_pm' : 'none',
+      openTaskId: '',
+      remoteMachine: '',
+      defaultMode: 'terminal',
+    }), true);
+  }
+
+  // Normal chip lookup materializes one selected record. Preserve the public Map
+  // snapshots for callers that explicitly enumerate the whole index.
+  const read = record => record && (record.value ??= record.describe());
+  const materialize = refs => new Map(Array.from(refs, ([key, record]) => [key, read(record)]));
+  let localMap, fullMap;
+  const local = key => localMap ? localMap.get(key) : read(byLocal.get(key));
+  const full = key => fullMap ? fullMap.get(key) : read(byFull.get(key));
+  return {
+    machine: normMachine, lang,
+    get byLocal() { return localMap ??= materialize(byLocal); },
+    get byFull() { return fullMap ??= materialize(byFull); },
+    lookup(parsed) {
+      if (!parsed.machine) return local(parsed.localAddr);
+      return (parsed.machine === normMachine && local(parsed.localAddr)) || full(parsed.addr);
+    },
+  };
+}
+
+export function resolveAgentRef(rawOrParsed, index) {
+  if (!index) return null;
+  const parsed = typeof rawOrParsed === 'string' ? parseHcRef(rawOrParsed) : rawOrParsed;
+  if (!parsed?.localAddr) return null;
+  let hit;
+  if (index.lookup) hit = index.lookup(parsed);
+  else if (!parsed.machine) hit = index.byLocal?.get(parsed.localAddr);
+  else hit = (parsed.machine === index.machine && index.byLocal?.get(parsed.localAddr)) || index.byFull?.get(parsed.addr);
+  if (!hit) return null;
+  return { ...hit, rawHc: parsed.raw || hit.rawHc };
+}
+
+export function agentChipClickTarget(agent) {
+  if (!agent || typeof agent !== 'object') return { kind: 'none' };
+  if (agent.clickAction === 'window') return { kind: 'window', spec: agent };
+  if (agent.clickAction === 'thread' && (agent.openTaskId || agent.taskId)) {
+    return { kind: 'thread', taskId: agent.openTaskId || agent.taskId };
+  }
+  if (agent.clickAction === 'focus_pm' && agent.address) {
+    return { kind: 'focus_pm', address: agent.address };
+  }
+  return { kind: 'none' };
+}
+
+export function agentChipTooltip(lang, agent, { isOpen = false } = {}) {
+  if (!agent || typeof agent !== 'object') return '';
+  const name = agent.displayName || agent.roleLabel || agent.name || '';
+  const modelText = (agent.modelBadge && agent.model && !agent.modelBadge.toLowerCase().includes(agent.model.toLowerCase()))
+    ? `${agent.model} · ${agent.modelBadge}`
+    : (agent.modelBadge || agent.model || '');
+  const head = [name, agent.actionLabel || (agent.role === 'pm' ? '' : agent.roleLabel), modelText].filter(Boolean).join(' · ');
+  const numTag = formatTaskNumber(agent.threadNumber);
+  const taskLine = agent.threadTitle && agent.threadTitle !== name
+    ? [numTag, agent.threadTitle].filter(Boolean).join(' ')
+    : numTag;
+  const stateLabel = agent.ended
+    ? (agent.status === 'done' || agent.status === 'merged' ? word(lang, 'agentState_done') : word(lang, 'agentState_ended'))
+    : word(lang, `agentState_${agent.status || 'idle'}`);
+  let actionHint = '';
+  if (agent.clickAction === 'window') actionHint = word(lang, isOpen ? 'agentChipCloseWindow' : 'agentChipOpenWindow');
+  else if (agent.clickAction === 'thread') actionHint = word(lang, 'agentChipOpenThread');
+  else if (agent.clickAction === 'focus_pm') actionHint = word(lang, 'agentChipOpenPm');
+  const foot = [stateLabel, agent.rawHc, actionHint].filter(Boolean).join(' · ');
+  return [head, taskLine, foot].filter(Boolean).join('\n');
+}
+
+// Scan active inline markdown emphasis delimiters (`**`, `__`, `~~`, `*`, `_`) outside inline code
+// and markdown links so splitting a line around an Agent chip never leaves unclosed delimiters.
+function updateEmphasisStack(mdChunk, stack, { followedByChip = false } = {}) {
+  const s = String(mdChunk || '');
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '\\' && i + 1 < s.length) { i += 2; continue; }
+    if ((ch === '!' && s[i + 1] === '[') || ch === '[') {
+      const link = scanMarkdownLinkAt(s, i);
+      if (link) { i = link.end; continue; }
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (s[i + ticks] === '`') ticks++;
+      const needle = '`'.repeat(ticks);
+      let close = s.indexOf(needle, i + ticks);
+      while (close >= 0 && (s[close - 1] === '`' || s[close + ticks] === '`')) {
+        close = s.indexOf(needle, close + 1);
+      }
+      i = close >= 0 ? close + ticks : i + ticks;
+      continue;
+    }
+    let delim = '';
+    if (s.startsWith('**', i)) delim = '**';
+    else if (s.startsWith('__', i)) delim = '__';
+    else if (s.startsWith('~~', i)) delim = '~~';
+    else if (ch === '*' && s[i + 1] !== '*') delim = '*';
+    else if (ch === '_' && s[i + 1] !== '_') {
+      const prev = i > 0 ? s[i - 1] : '';
+      const next = s[i + 1] || '';
+      // Avoid intraword underscores like `export_pmlib.py` (CommonMark rule).
+      if (!(/[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next))) delim = '_';
+    }
+    if (delim) {
+      const topIdx = stack.lastIndexOf(delim);
+      if (topIdx >= 0) {
+        stack.splice(topIdx, 1);
+      } else {
+        const atEndBeforeChip = followedByChip && i + delim.length === s.length;
+        const next = s[i + delim.length] || '';
+        if (atEndBeforeChip || (next && !/\s/.test(next))) stack.push(delim);
+      }
+      i += delim.length;
+      continue;
+    }
+    i++;
+  }
+}
+
+// Escape CommonMark block-level markers at the start of a non-first Markdown slice (after an inline
+// Agent chip) so fragments like `- 正在跑门禁`, `* note`, `+ add`, `# tag`, `1. step`, `> next`,
+// or `---` are rendered inline by `TextView.markdown` instead of starting a list, heading, quote,
+// or thematic break. Inline syntax (`*italic*`, `**bold**`, `_italic_`, `#396`) is left untouched.
+function escapeLeadingMarkdownBlockMarker(text) {
+  const s = String(text || '');
+  if (!s) return s;
+  if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(s)) {
+    return s.replace(/^(\s*)([-*_])/, '$1\\$2');
+  }
+  if (/^\s*[-*+](?:\s|$)/.test(s)) {
+    return s.replace(/^(\s*)([-*+])/, '$1\\$2');
+  }
+  if (/^\s*#{1,6}(?:\s|$)/.test(s)) {
+    return s.replace(/^(\s*)(#{1,6})/, '$1\\$2');
+  }
+  if (/^\s*\d{1,9}[.)](?:\s|$)/.test(s)) {
+    return s.replace(/^(\s*\d{1,9})([.)])/, '$1\\$2');
+  }
+  if (/^\s*>/.test(s)) {
+    return s.replace(/^(\s*)(>)/, '$1\\$2');
+  }
+  return s;
+}
+
+function splitMarkdownLineWithAgents(body, spans) {
+  // Raw interleaved segments: md0, agent0, md1, agent1, ...
+  const rawParts = [];
+  let pos = 0;
+  for (const sp of spans) {
+    rawParts.push({ type: 'markdown', text: body.slice(pos, sp.start) });
+    rawParts.push({ type: 'agent', raw: sp.raw, inCode: sp.inCode, addr: sp.addr, agent: sp.agent });
+    pos = sp.end;
+  }
+  rawParts.push({ type: 'markdown', text: body.slice(pos) });
+
+  // Balance open emphasis delimiters across chip boundaries and strip empty wrappers like `**\`hc:t1sp\`**`.
+  const stack = [];
+  for (let idx = 0; idx < rawParts.length; idx++) {
+    const part = rawParts[idx];
+    if (part.type !== 'markdown') continue;
+    let text = part.text;
+    const prevIsAgent = idx > 0 && rawParts[idx - 1]?.type === 'agent';
+    const nextIsAgent = rawParts[idx + 1]?.type === 'agent';
+    const nextMd = nextIsAgent ? rawParts[idx + 2] : null;
+    const reopen = stack.join('');
+    updateEmphasisStack(text, stack, { followedByChip: nextIsAgent });
+    if (nextIsAgent && stack.length) {
+      // Unwrap delimiters that wrap ONLY the chip (e.g. `**` right before chip and `**` right after).
+      while (stack.length) {
+        const d = stack[stack.length - 1];
+        if (text.endsWith(d) && nextMd?.text?.startsWith(d)) {
+          text = text.slice(0, -d.length);
+          nextMd.text = nextMd.text.slice(d.length);
+          stack.pop();
+        } else {
+          break;
+        }
+      }
+    }
+    // Trim a single redundant ASCII space beside an Agent chip BEFORE wrapping with reopen/close
+    // so CommonMark flanking rules (`**word**`, never `** word **`) stay valid.
+    if (prevIsAgent && text.startsWith(' ')) text = text.slice(1);
+    if (nextIsAgent && text.endsWith(' ')) text = text.slice(0, -1);
+    if (prevIsAgent && !reopen && text) text = escapeLeadingMarkdownBlockMarker(text);
+    const close = nextIsAgent && stack.length ? [...stack].reverse().join('') : '';
+    part.text = text ? (reopen + text + close) : '';
+  }
+
+  return rawParts.filter(p => p.type === 'agent' || Boolean(p.text));
+}
+
+function splitPlainLineWithAgents(body, agentSpans, { allowMentions = false } = {}) {
+  const mentionSpans = allowMentions
+    ? parseMentionSpans(body).map(sp => ({ kind: 'mention', ...sp }))
+    : [];
+  const all = [...agentSpans, ...mentionSpans].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  let lastEnd = 0;
+  for (const sp of all) {
+    if (sp.start < lastEnd) continue;
+    merged.push(sp);
+    lastEnd = sp.end;
+  }
+  const tokens = [];
+  let pos = 0;
+  for (const sp of merged) {
+    if (sp.start > pos) {
+      let chunk = body.slice(pos, sp.start);
+      if (tokens.length && tokens[tokens.length - 1].type === 'agent' && chunk.startsWith(' ')) chunk = chunk.slice(1);
+      if (sp.kind === 'agent' && chunk.endsWith(' ')) chunk = chunk.slice(0, -1);
+      if (chunk) tokens.push({ type: 'text', text: chunk });
+    }
+    if (sp.kind === 'agent') {
+      tokens.push({ type: 'agent', raw: sp.raw, inCode: sp.inCode, addr: sp.addr, agent: sp.agent });
+    } else {
+      const { kind: _k, ...rest } = sp;
+      tokens.push({ type: 'mention', ...rest });
+    }
+    pos = sp.end;
+  }
+  if (pos < body.length) {
+    let tail = body.slice(pos);
+    if (tokens.length && tokens[tokens.length - 1].type === 'agent' && tail.startsWith(' ')) tail = tail.slice(1);
+    if (tail) tokens.push({ type: 'text', text: tail });
+  }
+  return tokens;
+}
+
+function parseLinePrefix(line, isMarkdown) {
+  if (!isMarkdown) return { prefixKind: 'plain', indent: 0, marker: '', body: line };
+  const hMatch = /^(#{1,4})\s+(.*)$/.exec(line);
+  if (hMatch) return { prefixKind: 'heading', level: hMatch[1].length, indent: 0, marker: '', body: hMatch[2] };
+  const qMatch = /^(\s*)>\s?(.*)$/.exec(line);
+  if (qMatch) return { prefixKind: 'blockquote', indent: qMatch[1].length, marker: '', body: qMatch[2] };
+  const ulMatch = /^(\s*)([-*+])\s+(.*)$/.exec(line);
+  if (ulMatch) return { prefixKind: 'bullet', indent: ulMatch[1].length, marker: '•', body: ulMatch[3] };
+  const olMatch = /^(\s*)(\d{1,9})([.)])\s+(.*)$/.exec(line);
+  if (olMatch) {
+    return {
+      prefixKind: 'ordered',
+      indent: olMatch[1].length,
+      startNum: Number(olMatch[2]),
+      delim: olMatch[3],
+      marker: `${olMatch[2]}${olMatch[3]}`,
+      body: olMatch[4],
+    };
+  }
+  return { prefixKind: 'plain', indent: 0, marker: '', body: line };
+}
+
+function rewriteTableLineAgents(line, spans) {
+  let out = '', pos = 0;
+  for (const sp of spans) {
+    out += line.slice(pos, sp.start) + `[${sp.agent.displayName}](agent:${sp.addr})`;
+    pos = sp.end;
+  }
+  return out + line.slice(pos);
+}
+
+// Segment a markdown or plain-text message into raw blocks (fenced code, non-chip lines, tables)
+// and rich inline-chip lines when at least one resolved `hc:<addr>` reference is present.
+// Non-chip text on chip lines stays intact Markdown/plain segments so the view renders them with
+// native `TextView.markdown` / `selectableText` + `bindSelectableText` (preserving selection, copy,
+// quote, emphasis, autolinks, and ordered list numbering).
+export function splitInlineAgentBlocks(text, index, { isMarkdown = true, allowMentions = false } = {}) {
+  const src = String(text ?? '');
+  if (!hasHcRef(src) || !index) return { hasChips: false, hasTableLinks: false, blocks: [] };
+  const lines = src.split('\n');
+  const blocks = [];
+  let rawBuf = [];
+  let inFence = false, fence = '';
+  let hasChips = false;
+  let hasTableLinks = false;
+  // Track ordered-list counters per indent level so splitting a list around a chip line preserves
+  // CommonMark sequential numbering (including auto-numbered `1. / 1. / 1.` lists).
+  const olCounters = new Map();
+  let splitOccurredInList = false;
+
+  const flushRaw = () => {
+    if (!rawBuf.length) return;
+    blocks.push({ type: 'raw', text: rawBuf.join('\n') });
+    rawBuf = [];
+  };
+
+  for (const line of lines) {
+    if (isMarkdown) {
+      const fMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (fMatch) {
+        if (!inFence) { inFence = true; fence = fMatch[1][0]; }
+        else if (fMatch[1][0] === fence) { inFence = false; fence = ''; }
+        rawBuf.push(line);
+        continue;
+      }
+      if (inFence) {
+        rawBuf.push(line);
+        continue;
+      }
+    }
+
+    const pref = parseLinePrefix(line, isMarkdown);
+    let orderedMarker = pref.marker;
+    if (isMarkdown) {
+      if (pref.prefixKind === 'ordered') {
+        const key = pref.indent;
+        const nextNum = olCounters.has(key) ? olCounters.get(key) + 1 : pref.startNum;
+        olCounters.set(key, nextNum);
+        for (const k of [...olCounters.keys()]) { if (k > key) olCounters.delete(k); }
+        orderedMarker = `${nextNum}${pref.delim}`;
+      } else if (!line.trim()) {
+        // Blank line alone doesn't reset loose lists immediately; non-indented non-list resets below.
+      } else if (pref.prefixKind === 'plain' && !/^\s+/.test(line)) {
+        olCounters.clear();
+        splitOccurredInList = false;
+      } else if (pref.prefixKind !== 'bullet' && pref.prefixKind !== 'ordered') {
+        olCounters.clear();
+        splitOccurredInList = false;
+      }
+    }
+
+    const spans = [];
+    for (const span of findAgentRefSpans(pref.body)) {
+      const agent = resolveAgentRef(span, index);
+      if (agent) spans.push({ ...span, kind: 'agent', agent });
+    }
+    if (!spans.length) {
+      if (isMarkdown && pref.prefixKind === 'ordered' && splitOccurredInList && orderedMarker !== pref.marker) {
+        rawBuf.push(`${' '.repeat(pref.indent)}${orderedMarker} ${pref.body}`);
+      } else {
+        rawBuf.push(line);
+      }
+      continue;
+    }
+    if (isMarkdown && HC_TABLE_LINE_RE.test(line)) {
+      hasTableLinks = true;
+      rawBuf.push(rewriteTableLineAgents(line, spans));
+      continue;
+    }
+    flushRaw();
+    hasChips = true;
+    if (pref.prefixKind === 'ordered') splitOccurredInList = true;
+    const tokens = isMarkdown
+      ? splitMarkdownLineWithAgents(pref.body, spans)
+      : splitPlainLineWithAgents(pref.body, spans, { allowMentions });
+    blocks.push({
+      type: 'line',
+      prefixKind: pref.prefixKind,
+      level: pref.level || 0,
+      indent: pref.indent,
+      marker: pref.prefixKind === 'ordered' ? orderedMarker : pref.marker,
+      tokens,
+    });
+  }
+  flushRaw();
+  if (!hasChips && !hasTableLinks) return { hasChips: false, hasTableLinks: false, blocks: [] };
+  return { hasChips, hasTableLinks, blocks };
+}
+
+// ---- Advisor configuration state, CLI argv builders & extensible `/` slash command registry ----
+
+export function normalizeAdvisorGlobal(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { profile: '', max_calls: DEFAULT_ADVISOR_MAX_CALLS };
+  }
+  return {
+    profile: normalizeAdvisorProfileValue(raw.profile),
+    max_calls: strictPositiveInt(raw.max_calls) ?? DEFAULT_ADVISOR_MAX_CALLS,
+  };
+}
+
+export function normalizeAdvisorProfiles(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const name = String(item.name ?? '').trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push({
+      name,
+      kind: String(item.kind ?? '').trim(),
+      model: String(item.model ?? '').trim(),
+      effort: String(item.effort ?? '').trim(),
+    });
+  }
+  return out;
+}
+
+export function normalizeAdvisorOverride(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const hasProfile = Object.prototype.hasOwnProperty.call(raw, 'profile') && raw.profile !== null && raw.profile !== undefined;
+  const maxCalls = Object.prototype.hasOwnProperty.call(raw, 'max_calls') ? strictPositiveInt(raw.max_calls) : null;
+  if (!hasProfile && maxCalls === null) return null;
+  return {
+    profile: hasProfile ? normalizeAdvisorProfileValue(raw.profile) : null,
+    max_calls: maxCalls,
+  };
+}
+
+export function normalizePmAdvisorState(pm, stateOrGlobal = null) {
+  const hasGlobal = Boolean(stateOrGlobal && typeof stateOrGlobal === 'object' && stateOrGlobal.advisor && typeof stateOrGlobal.advisor === 'object');
+  const glob = normalizeAdvisorGlobal(hasGlobal ? stateOrGlobal.advisor : stateOrGlobal);
+  const raw = pm && typeof pm === 'object' ? pm.advisor : null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && !('calls' in raw && 'helper' in raw)) {
+    const profile = normalizeAdvisorProfileValue(raw.profile);
+    const max_calls = strictPositiveInt(raw.max_calls) ?? glob.max_calls;
+    const override = normalizeAdvisorOverride(raw.override);
+    let source = raw.source === 'project' || raw.source === 'global' || raw.source === 'none'
+      ? raw.source
+      : (!profile ? 'none' : override ? 'project' : 'global');
+    if (!profile) source = 'none';
+    return { profile, max_calls, source, override, hasExplicitState: true };
+  }
+  return {
+    profile: glob.profile,
+    max_calls: glob.max_calls,
+    source: glob.profile ? 'global' : 'none',
+    override: null,
+    hasExplicitState: hasGlobal,
+  };
+}
+
+export function parseStateAdvisor(state, pm = null) {
+  const global = normalizeAdvisorGlobal(state?.advisor);
+  const profiles = normalizeAdvisorProfiles(state?.profiles);
+  const pmAdv = normalizePmAdvisorState(pm, state);
+  return {
+    global,
+    profiles,
+    effective: {
+      profile: pmAdv.profile,
+      max_calls: pmAdv.max_calls,
+      source: pmAdv.source,
+    },
+    override: pmAdv.override,
+    hasExplicitState: pmAdv.hasExplicitState,
+  };
+}
+
+export function parseAdviseConfigPayload(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (!text) return null;
+    try { obj = JSON.parse(text); } catch (_) { return null; }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  if (!obj.effective || typeof obj.effective !== 'object') return null;
+  const global = normalizeAdvisorGlobal(obj.global);
+  const override = normalizeAdvisorOverride(obj.project);
+  const effProfile = normalizeAdvisorProfileValue(obj.effective.profile);
+  const effMaxCalls = strictPositiveInt(obj.effective.max_calls) ?? global.max_calls;
+  const effSource = !effProfile
+    ? 'none'
+    : (obj.effective.source === 'project' || obj.effective.source === 'global' ? obj.effective.source : (override ? 'project' : 'global'));
+  const profiles = normalizeAdvisorProfiles(obj.available_profiles);
+  return {
+    global,
+    override,
+    effective: { profile: effProfile, max_calls: effMaxCalls, source: effSource },
+    profiles,
+  };
+}
+
+export function advisorSourceLabel(lang, source) {
+  if (source === 'project') return word(lang, 'advisorSourceProject');
+  if (source === 'global') return word(lang, 'advisorSourceGlobal');
+  return word(lang, 'advisorSourceNone');
+}
+
+export function advisorProfileMeta(prof) {
+  if (!prof || typeof prof !== 'object') return '';
+  const parts = [];
+  if (prof.kind) parts.push(prof.kind);
+  if (prof.model) parts.push(prof.model);
+  if (prof.effort) parts.push(prof.effort);
+  return parts.join(' · ');
+}
+
+export const ADVISOR_LIST_ROW_HEIGHT = 28;
+export const ADVISOR_LIST_ROW_GAP = 2;
+
+export function advisorProfileListLayout(viewHeight, optionCount = 0) {
+  const h = Number(viewHeight) > 0 ? Number(viewHeight) : 720;
+  const maxHeight = Math.min(340, Math.max(220, Math.round(h - 320)));
+  const count = Math.max(0, Math.floor(Number(optionCount) || 0));
+  const estimatedHeight = count > 0
+    ? count * ADVISOR_LIST_ROW_HEIGHT + (count - 1) * ADVISOR_LIST_ROW_GAP
+    : 0;
+  return {
+    rowHeight: ADVISOR_LIST_ROW_HEIGHT,
+    rowGap: ADVISOR_LIST_ROW_GAP,
+    maxHeight,
+    estimatedHeight,
+    overflows: estimatedHeight > maxHeight,
+  };
+}
+
+export function advisorHeaderView(advisorState, lang = 'en') {
+  const eff = advisorState?.effective || { profile: '', max_calls: DEFAULT_ADVISOR_MAX_CALLS, source: 'none' };
+  const active = Boolean(eff.profile);
+  const sourceLabel = advisorSourceLabel(lang, eff.source);
+  return {
+    active,
+    profile: eff.profile || '',
+    maxCalls: eff.max_calls || DEFAULT_ADVISOR_MAX_CALLS,
+    source: eff.source || 'none',
+    sourceLabel,
+    label: active ? eff.profile : word(lang, 'advisorOff'),
+    tooltip: active
+      ? word(lang, 'advisorHeaderTipActive', eff.profile, eff.max_calls || DEFAULT_ADVISOR_MAX_CALLS, sourceLabel)
+      : word(lang, 'advisorHeaderTipOff'),
+  };
+}
+
+export function advisorDraftForScope(advisorState, scope = 'project') {
+  const glob = advisorState?.global || { profile: '', max_calls: DEFAULT_ADVISOR_MAX_CALLS };
+  const eff = advisorState?.effective || { profile: glob.profile, max_calls: glob.max_calls, source: glob.profile ? 'global' : 'none' };
+  const ov = advisorState?.override ?? null;
+  if (scope === 'global') {
+    return {
+      scope: 'global',
+      profile: glob.profile || ADVISOR_PROFILE_OFF,
+      maxCalls: strictPositiveInt(glob.max_calls) ?? DEFAULT_ADVISOR_MAX_CALLS,
+    };
+  }
+  if (ov) {
+    const profile = ov.profile === ''
+      ? ADVISOR_PROFILE_OFF
+      : ov.profile
+        ? ov.profile
+        : ADVISOR_PROFILE_INHERIT;
+    const maxCalls = strictPositiveInt(ov.max_calls) ?? strictPositiveInt(eff.max_calls) ?? glob.max_calls ?? DEFAULT_ADVISOR_MAX_CALLS;
+    return { scope: 'project', profile, maxCalls };
+  }
+  return {
+    scope: 'project',
+    profile: ADVISOR_PROFILE_INHERIT,
+    maxCalls: strictPositiveInt(glob.max_calls) ?? DEFAULT_ADVISOR_MAX_CALLS,
+  };
+}
+
+export function isAdvisorDraftDirty(advisorState, draft) {
+  if (!draft || typeof draft !== 'object') return false;
+  const scope = draft.scope === 'global' ? 'global' : 'project';
+  const base = advisorDraftForScope(advisorState, scope);
+  if (draft.profile !== base.profile) return true;
+  if (scope === 'project' && (draft.profile === ADVISOR_PROFILE_INHERIT || draft.profile === ADVISOR_PROFILE_OFF)) {
+    return false;
+  }
+  const nextMc = strictPositiveInt(draft.maxCalls) ?? DEFAULT_ADVISOR_MAX_CALLS;
+  return nextMc !== base.maxCalls;
+}
+
+export function adviseConfigShowArgv(slug = '') {
+  return buildAdviseConfigArgv({ scope: String(slug ?? '').trim() ? 'project' : 'global', slug, show: true });
+}
+
+export function applyAdvisorConfigToState(state, pmName, payload, { scope = 'project' } = {}) {
+  if (!state || typeof state !== 'object' || !payload || typeof payload !== 'object') return state;
+  const global = normalizeAdvisorGlobal(payload.global);
+  const profiles = Array.isArray(payload.profiles) && payload.profiles.length
+    ? payload.profiles
+    : (Array.isArray(state.profiles) ? state.profiles : []);
+  const targetName = String(pmName || '').trim();
+  const nextPms = Array.isArray(state.pms)
+    ? state.pms.map(pm => {
+      if (!pm || typeof pm !== 'object') return pm;
+      const isTarget = targetName && pm.name === targetName;
+      if (isTarget) {
+        return {
+          ...pm,
+          advisor: {
+            profile: payload.effective?.profile ?? '',
+            max_calls: payload.effective?.max_calls ?? global.max_calls,
+            source: payload.effective?.source ?? 'none',
+            override: payload.override ?? null,
+          },
+        };
+      }
+      if (scope === 'global') {
+        const cur = normalizePmAdvisorState(pm, { advisor: global });
+        const ov = cur.override;
+        const effProfile = ov && ov.profile !== null ? ov.profile : global.profile;
+        const effMc = ov && ov.max_calls !== null ? ov.max_calls : global.max_calls;
+        const effSource = !effProfile ? 'none' : (ov ? 'project' : 'global');
+        return {
+          ...pm,
+          advisor: { profile: effProfile, max_calls: effMc, source: effSource, override: ov },
+        };
+      }
+      return pm;
+    })
+    : [];
+  return {
+    ...state,
+    advisor: global,
+    profiles,
+    pms: nextPms,
+  };
+}
+
+export function formatAdvisorSavedFeedback(lang, { scope = 'project', profile = '', maxCalls = DEFAULT_ADVISOR_MAX_CALLS, clear = false, effective = null } = {}) {
+  const isProject = scope === 'project';
+  const effProf = String(effective?.profile ?? '').trim();
+  const effMc = strictPositiveInt(effective?.max_calls) ?? strictPositiveInt(maxCalls) ?? DEFAULT_ADVISOR_MAX_CALLS;
+  if (isProject && (clear || profile === ADVISOR_PROFILE_INHERIT)) {
+    return word(lang, 'advisorClearedProject', effProf);
+  }
+  const rawProf = String(profile ?? '').trim();
+  const isOff = clear || rawProf === ADVISOR_PROFILE_OFF || !normalizeAdvisorProfileValue(rawProf);
+  if (isOff) {
+    return word(lang, isProject ? 'advisorDisabledProject' : 'advisorDisabledGlobal');
+  }
+  const shownProf = effProf || rawProf;
+  return word(lang, isProject ? 'advisorSavedProject' : 'advisorSavedGlobal', shownProf, effMc);
+}
+
+export function detectSlashCommandQuery(text, cursor, tokens = [], dismissed = false) {
+  return dismissed ? null : detectSlashTrigger(text, cursor, { tokens: Array.isArray(tokens) ? tokens : [] });
+}
+
+export function buildSlashCommandMenu({
+  lang = 'en',
+  query = '',
+  commands = SLASH_COMMANDS,
+  context = {},
+} = {}) {
+  const q = String(query ?? '').trim().toLowerCase();
+  const list = Array.isArray(commands) ? commands : SLASH_COMMANDS;
+  const scored = [];
+  for (const cmd of list) {
+    if (!cmd || !cmd.name) continue;
+    if (typeof cmd.available === 'function' && !cmd.available(context)) continue;
+    const name = String(cmd.name).toLowerCase();
+    const label = cmd.labelKey ? word(lang, cmd.labelKey) : (cmd.command || `/${name}`);
+    const descKey = cmd.descriptionKey || cmd.descKey;
+    const desc = descKey ? word(lang, descKey) : String(cmd.desc || '');
+    const aliases = Array.isArray(cmd.aliases) ? cmd.aliases.map(a => String(a).toLowerCase()) : [];
+    const asciiQuery = /^[a-z0-9_-]+$/.test(q);
+    let rank = -1;
+    if (!q) {
+      rank = 0;
+    } else if (name === q) {
+      rank = 0;
+    } else if (name.startsWith(q)) {
+      rank = 1;
+    } else if (aliases.some(a => a.startsWith(q))) {
+      rank = 2;
+    } else if (name.includes(q) || cmd.keywords?.some(k => k.toLowerCase().includes(q)) || (!asciiQuery && (desc.toLowerCase().includes(q) || label.toLowerCase().includes(q)))) {
+      rank = 3;
+    }
+    if (rank < 0) continue;
+    let badge = '';
+    if (name === 'advisor' && context?.advisor) {
+      const eff = context.advisor.effective || context.advisor;
+      badge = eff?.profile ? String(eff.profile) : word(lang, 'advisorOff');
+    }
+    scored.push({
+      rank,
+      item: {
+        key: `slash:${name}`,
+        name,
+        command: cmd.command || `/${name}`,
+        mode: (cmd.mode === 'argument' || cmd.mode === 'arg') ? 'arg' : 'action',
+        icon: cmd.icon || 'advisor',
+        label,
+        desc,
+        usage: (lang === 'zh' && cmd.usageZh) ? cmd.usageZh : (cmd.usage || cmd.command || `/${name}`),
+        badge,
+        insertText: (cmd.mode === 'argument' || cmd.mode === 'arg') ? `${cmd.command || `/${name}`} ` : (cmd.command || `/${name}`),
+      },
+    });
+  }
+  scored.sort((a, b) => a.rank - b.rank);
+  const items = scored.map(s => s.item);
+  return {
+    query: q,
+    items,
+    emptyText: items.length ? '' : word(lang, 'slashEmpty'),
+  };
+}
+
+export function parseSlashCommandSubmission(text, commands = SLASH_COMMANDS) {
+  const raw = String(text ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/')) return null;
+  const m = trimmed.match(/^\/([A-Za-z0-9_-]+)(?:[\s]+([\s\S]*))?$/);
+  if (!m) return null;
+  const token = m[1].toLowerCase();
+  const list = Array.isArray(commands) ? commands : SLASH_COMMANDS;
+  const cmd = list.find(c => c && (
+    String(c.name || '').toLowerCase() === token
+    || (Array.isArray(c.aliases) && c.aliases.some(a => String(a).toLowerCase() === token))
+  ));
+  if (!cmd) return null;
+  return {
+    command: cmd,
+    name: cmd.name,
+    mode: (cmd.mode === 'argument' || cmd.mode === 'arg') ? 'arg' : 'action',
+    rawArgs: String(m[2] ?? '').trim(),
+    rawText: trimmed,
+  };
+}
+
+export function formatAdvisePmMessage(lang, question, effective = null) {
+  const q = String(question ?? '').trim();
+  const prof = String(effective?.profile ?? '').trim();
+  if (lang === 'zh') {
+    const header = prof
+      ? `[顾问咨询] 请调用 \`pm.py advise --pm --ask "..."\`（当前顾问：${prof}）向顾问咨询以下问题，并把顾问建议清晰整理后回复给我：`
+      : '[顾问咨询] 请调用 `pm.py advise --pm --ask "..."` 向顾问咨询以下问题，并把顾问建议清晰整理后回复给我：';
+    return `${header}\n\n${q}`;
+  }
+  const header = prof
+    ? `[Advisor Consultation] Please run \`pm.py advise --pm --ask "..."\` (configured advisor: ${prof}) to consult the advisor on the following question and reply with the advice:`
+    : '[Advisor Consultation] Please run `pm.py advise --pm --ask "..."` to consult the advisor on the following question and reply with the advice:';
+  return `${header}\n\n${q}`;
+}
+
+export * from './quick.js';
+export * from './quick_view.js';

@@ -75,7 +75,7 @@ flowchart TB
 
 | 编号 | 根因设计稿原表述 | 本文中的一致性与泛化说明 |
 | --- | --- | --- |
-| **I1** | 轮次身份 `turn.id = <终端>:<前台进程号>:<hc turn + 1>` | **泛化**：多机下裸 `<终端>`（如 `t7`）会跨机重名。改为 `<endpoint_uid>:<session_epoch_or_pid>:<turn_seq>`（例如 `hc:local:t12:48291:455`、`hc:gpu-box:t7:19022:12`、`sh:node-1:ep3:8812:4`），第 1 期快照同步采用结构化 `Endpoint`（见第 3、9 节）。 |
+| **I1** | 轮次身份 `turn.id = <终端>:<前台进程号>:<hc turn + 1>` | **泛化**：多机下裸 `<终端>`（如 `t7`）会跨机重名。改为 `<endpoint_uid>:<session_epoch_or_pid>:<turn_seq>`（例如 `hc:local:t12:48291:455`、`hc:remote-a:t7:19022:12`、`sh:node-1:ep3:8812:4`），第 1 期快照同步采用结构化 `Endpoint`（见第 3、9 节）。 |
 | **I2、I3、I5** | 无正面证据不报卡死；单快照读取；纯函数归约器 | **原样保持**。远端与自托管端点的观察记录格式与本机完全相同，归约器无需感知机器位置。 |
 | **I4** | 快照新鲜度显式；监督器心跳过期时状态为 `unknown`，绝不外推 | **自然延伸至跨机分区**：当 `hc machine ls` 显示远端机器 `state != "connected"`、RPC 返回 `{"kind": "unavailable"}`，或自托管 worker 拉取/心跳租约超时时，端点状态一律归约为 `health: "unknown"`（附 `link_state: "disconnected"`），**绝不判为 `stalled` 或 `offline`/`gone`**，且挂起一切破坏性自动处置（如自动回收或改派）。 |
 | **I6** | 往协调者终端打字的只有一个进程 | **泛化为每端点唯一打字者**：第 3 期起不仅是协调者座位，任何受管端点（worker、reviewer、helper）的出站投递、确认框按键与打断都经由持有该端点 `typist.lock` 的唯一驱动者调用 `Transport`，废除无锁并发的后台 `pm.py _deliver-send`（`workers/send.py:170-193`）与前端直连 `hc send`。注：细粒度轮次阶段归约器（`turn_reducer`）与 W1–W5 自动恢复阶梯在第 1–4 期仍只管协调者座位，本机 worker 卡死巡检暂保留 `events/stalls.py`（改走信封与 `Transport` 接口），第 5 期再统一并入归约器（与根因设计稿 4.6 及文末范围说明对齐）。 |
@@ -133,7 +133,7 @@ class Endpoint:
 
     @property
     def uid(self) -> str:
-        """全局唯一端点键，如 'hc:local:t12'、'hc:gpu-box:t7'、'sh:node-01:slot-0'。"""
+        """全局唯一端点键，如 'hc:local:t12'、'hc:remote-a:t7'、'sh:node-01:slot-0'。"""
         host = self.machine or "local"
         return f"{self.runtime}:{host}:{self.terminal}"
 
@@ -541,7 +541,7 @@ stateDiagram-v2
 ```json
 {
   "runtime": "hc",
-  "machine": "gpu-box",
+  "machine": "remote-a",
   "terminal": "t7",
   "workspace": "ws_9a2",
   "session_id": "conv_81f2...",
@@ -552,14 +552,14 @@ stateDiagram-v2
 ```
 
 - **本机 `hc` 终端**：`runtime="hc", machine=None, terminal="t12"` → `hc` CLI 目标参数为 `"t12"`。
-- **远端 `hc` 终端**：`runtime="hc", machine="gpu-box", terminal="t7"` → `hc` CLI 目标参数为 `"gpu-box/t7"`（与 `hc run --on gpu-box` 返回的 `address: "gpu-box/t7"` 及 `hc schema` 中 `Machine.name` 定义严格一致）。
+- **远端 `hc` 终端**：`runtime="hc", machine="remote-a", terminal="t7"` → `hc` CLI 目标参数为 `"remote-a/t7"`（与 `hc run --on remote-a` 返回的 `address: "remote-a/t7"` 及 `hc schema` 中 `Machine.name` 定义严格一致）。
 - **自托管 worker**：`runtime="self_hosted", machine="node-east-1", terminal="slot-0"` → 走 `SelfHostedPullTransport`。
 - **Herdr TUI 窗格**：`runtime="tui", machine=None, terminal="w1:p2", workspace="main"` → 走 `LocalTuiTransport`。
 
 ### 3.3 存量台账裸字符串的兼容读取与历史矛盾清理
 
 盘点现有代码可见，当前 `pmlib` 对远端地址的假设存在内部自相矛盾：
-- `ledger/task.py:263-266` 的 `hc_terminal_of(task)` 只认 `pane.startswith("hc:")`，对裸 `"gpu-box/t7"` 返回 `""`；
+- `ledger/task.py:263-266` 的 `hc_terminal_of(task)` 只认 `pane.startswith("hc:")`，对裸 `"remote-a/t7"` 返回 `""`；
 - 而 `workers/lifecycle.py:47-48, 59-60`（`is_pane_live_for`）先判 `if "/" in pane: return True`（不管是不是 `hc:`，甚至包括 TUI 的 `"sess/w1:p1"` 都会命中！），导致远端或带斜杠窗格永远被盲判为「存活」；
 - 同时 `events/stalls.py:299`、`workers/send.py:274`、`workers/service.py:1134`、`landing.py:355, 503`、`workers/reattach.py:289`、`project/readmodel.py:110, 143, 193, 214` 又在 `hc:` 剥离之后用 `"/" in term` 跳过或直接抛 `Refused`！
 

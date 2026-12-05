@@ -236,7 +236,7 @@ def start_escalated_for(
         made = None
         try:
             reads = ctx.agents.outside_reads(raw["repo"], raw.get("brief") or "")
-            argv = worker_argv_for(ctx, spec, reads, raw["repo"], wrap=True)
+            argv = worker_argv_for(ctx, spec, reads, raw["repo"], wrap=True, local_cwd=worktree)
             made = ctx.hc.start_terminal(name, worktree, argv, worker_placement_for(ctx))
         finally:
             if pool_lock is not None:
@@ -265,7 +265,7 @@ def start_escalated_for(
     try:
         workspace = task_workspace_for(ctx, raw, fallback="")
         reads = ctx.agents.outside_reads(raw["repo"], raw.get("brief") or "")
-        argv = worker_argv_for(ctx, spec, reads, raw["repo"])
+        argv = worker_argv_for(ctx, spec, reads, raw["repo"], local_cwd=worktree)
         pane, failed = tui_tab_agent_for(ctx, workspace, worktree, name, spec.kind, argv)
     finally:
         if pool_lock is not None:

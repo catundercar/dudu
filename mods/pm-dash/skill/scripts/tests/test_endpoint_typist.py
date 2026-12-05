@@ -325,21 +325,23 @@ class EndpointTypistTest(unittest.TestCase):
 
     def test_prompt_keys_are_pressed_only_while_holding_the_lease(self) -> None:
         ft = FakeTransport(clock=self.clock)
+        self.hc.terminals["t20"]["screen"] = "fixture menu"
         self._hold_lease()
-        self.assertIsNone(unblock_endpoint(self.ctx, self.ep, ["enter"], transport=ft))  # not tried: busy
+        self.assertIsNone(unblock_endpoint(self.ctx, self.ep, ["enter"], expected_screen="fixture menu", transport=ft))  # not tried: busy
         self.assertEqual(ft.unblocks, [])
         self._release_lease()
-        self.assertTrue(unblock_endpoint(self.ctx, self.ep, ["enter"], transport=ft))
+        self.assertTrue(unblock_endpoint(self.ctx, self.ep, ["enter"], expected_screen="fixture menu", transport=ft))
         self.assertEqual(ft.unblocks, [(self.ep.uid, ("enter",))])
         self.assertIsNone(endpoint_mailbox(self.ctx, self.ep).typist_lease_holder(self.ep.uid))
 
     def test_the_stall_watcher_presses_known_prompt_keys_through_the_lease(self) -> None:
         stalls = StallWatcher(self.ctx)
+        self.hc.terminals["t20"]["screen"] = "fixture menu"
         self._hold_lease()
-        self.assertIsNone(stalls._unblock("t20", ["1", "enter"]))
+        self.assertIsNone(stalls._unblock("t20", ["1", "enter"], "fixture menu"))
         self.assertNotIn("keys", self.hc.terminals["t20"])
         self._release_lease()
-        self.assertTrue(stalls._unblock("t20", ["1", "enter"]))
+        self.assertTrue(stalls._unblock("t20", ["1", "enter"], "fixture menu"))
         self.assertEqual(self.hc.terminals["t20"]["keys"], [["1", "enter"]])
 
     def test_a_brief_typed_without_its_turn_starting_is_retyped_only_while_nothing_moved(self) -> None:

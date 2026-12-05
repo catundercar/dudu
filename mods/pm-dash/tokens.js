@@ -2,13 +2,14 @@
 import { div, svg } from 'gpui-kit';
 import { v_flex, h_flex, Popup } from 'gpui-base';
 import {
-  word, withAlpha, solidText, formatTokens, formatUsd, formatPct, formatCompactInt,
-  selectTokenScope, filterTokenSlice, selectBreakdownRows, sparklineBars,
+  dashWord as word, withAlpha, solidText, formatTokens, formatUsd, formatPct, formatCompactInt,
+  selectTokenScope, filterTokenSlice, selectBreakdownRows, sparklineBars, isAdhocTokenRow,
   TOKEN_RANGES, TOKEN_METRICS, TOKEN_DIMS, TOKEN_AGENTS, RUNTIME_ORDER,
 } from './model.js';
 import { openProject } from './projects.js';
 
 const ICON = name => `mods/pm-dash/${name}.svg`;
+const tipWrap = (v, key, el, tip, t, opts) => (v?.withTip ? v.withTip(key, el, tip, t, opts) : el);
 
 function agentColor(agent, t) {
   if (agent === 'claude') return t.ansi4 ?? t.accent;
@@ -176,9 +177,17 @@ function renderKpiCards(v, t, kpi, pm, width) {
   const card3 = v_flex().flex_1().min_w(0).p(14).gap(9).rounded(13).bg(t.surface)
     .child(h_flex().justify_between().items_center().gap(6)
       .child(div().text_size(12).text_color(t.muted).child(word(lang, 'tokKpiCost')))
-      .when(kpi.cache_savings_usd > 0, el => el.child(div().px(7).py(2).rounded(7)
-        .bg(withAlpha(t.ansi2, .16)).text_size(11).font_medium().text_color(t.ansi2)
-        .child(word(lang, 'tokKpiSaved', formatUsd(kpi.cache_savings_usd))))))
+      .when(kpi.cache_savings_usd > 0, el => el.child(tipWrap(
+        v,
+        'tok-kpi-saved',
+        h_flex().id('tok-kpi-saved').flex_none().items_center().px(7).py(2).rounded(7)
+          .bg(withAlpha(t.ansi2, .16)).hover(s => s.bg(withAlpha(t.ansi2, .24)))
+          .text_size(11).font_medium().text_color(t.ansi2)
+          .child(word(lang, 'tokKpiSaved', formatUsd(kpi.cache_savings_usd))),
+        word(lang, 'tokKpiSavedTip'),
+        t,
+        { placement: 'above-right', maxWidth: 320, maxLines: 6 },
+      ))))
     .child(div().text_size(24).font_bold().text_color(t.foreground).child(formatUsd(kpi.cost_usd)))
     .child(segBar([[t.ansi2, kpi.cost_usd]], Math.max(1, kpi.cost_usd), t))
     .child(div().truncate().text_size(11.5).text_color(t.dim).child(costSubText));
@@ -376,8 +385,9 @@ function renderBreakdownCard(v, t, view) {
     for (const row of list) {
       const val = v.tokensMetric === 'cost' ? row.cost_usd : v.tokensMetric === 'requests' ? row.requests : row.total_tokens;
       const isPm = row.role === 'pm';
+      const isAdhoc = !isPm && isAdhocTokenRow(row);
       const primaryColor = isPm ? (t.ansi6 ?? t.accent) : agentColor(row.agents?.[0] || 'claude', t);
-      const tag = row.number > 0 ? `#${row.number}` : isPm ? 'PM' : '';
+      const tag = row.number > 0 ? `#${row.number}` : isPm ? 'PM' : isAdhoc ? word(lang, 'tokAdhocTag') : '';
       const hasSplit = !isPm && v.tokensMetric === 'tokens' && row.review_tokens > 0 && row.work_tokens > 0;
       const hasCostSplit = !isPm && v.tokensMetric === 'cost' && row.review_cost_usd > 0 && row.work_cost_usd > 0;
       let barSegs;
@@ -395,7 +405,9 @@ function renderBreakdownCard(v, t, view) {
         barSegs = [[primaryColor, val]];
       }
       const barTotal = peakVal;
-      const subParts = [word(lang, 'tokReqs', formatCompactInt(row.requests))];
+      const subParts = [];
+      if (isAdhoc) subParts.push(word(lang, 'tokAdhocSub'));
+      subParts.push(word(lang, 'tokReqs', formatCompactInt(row.requests)));
       const hasIo = ((row.input_tokens || 0) + (row.output_tokens || 0) + (row.cache_read_tokens || 0) + (row.cache_write_tokens || 0)) > 0;
       if (isPm && hasIo) {
         subParts.push(word(
@@ -411,7 +423,7 @@ function renderBreakdownCard(v, t, view) {
       if (row.models?.length) subParts.push(row.models.slice(0, 2).join(' + '));
       subParts.push(word(lang, 'tokShare', formatPct(row.share)));
 
-      rowsEl.child(v_flex().id(`tok-task-${row.id}`).gap(4).p(4).mx(-4).rounded(7)
+      const rowEl = v_flex().id(`tok-task-${row.id}`).gap(4).p(4).mx(-4).rounded(7)
         .cursor_pointer().hover(s => s.bg(withAlpha(t.raised, .65)))
         .on_click((_e, cx) => { cx.stop_propagation(); jumpToTask(v, row); })
         .child(h_flex().justify_between().items_center().gap(8)
@@ -427,7 +439,11 @@ function renderBreakdownCard(v, t, view) {
           .child(div().flex_none().text_size(12.5).font_semibold().text_color(t.foreground)
             .child(`${formatTokens(row.total_tokens)} · ${formatUsd(row.cost_usd)}`)))
         .child(segBar(barSegs, barTotal, t))
-        .child(div().truncate().text_size(11).text_color(t.dim).child(subParts.join(' · '))));
+        .child(div().truncate().text_size(11).text_color(t.dim).child(subParts.join(' · ')));
+
+      rowsEl.child(isAdhoc
+        ? tipWrap(v, `tok-adhoc-${row.id}`, rowEl, word(lang, 'tokAdhocTip'), t, { placement: 'above-left', maxWidth: 320, maxLines: 6 })
+        : rowEl);
     }
   }
 
@@ -498,7 +514,17 @@ export function renderTokenShelf(v, g, t) {
       .child(rangeBar)
       .child(agentBar))
     .child(h_flex().items_center().gap(8).flex_none()
-      .when(wideControls, el => el.child(div().text_size(11.5).text_color(t.dim).child(word(lang, 'tokDedupHint'))))
+      .when(wideControls, el => el.child(tipWrap(
+        v,
+        'tok-dedup-hint',
+        h_flex().id('tok-dedup-hint').flex_none().items_center().px(6).py(2).rounded(6)
+          .text_size(11.5).text_color(t.dim)
+          .hover(s => s.bg(withAlpha(t.raised, .65)).text_color(t.muted))
+          .child(word(lang, 'tokDedupHint')),
+        word(lang, 'tokDedupTip'),
+        t,
+        { placement: 'above-right', maxWidth: 340, maxLines: 6 },
+      )))
       .child(iconBtn('tok-refresh', 'refresh', 'tokRefreshTip', Boolean(v.tokensLoading), cx => v.refreshTokens(cx, { force: true })))
       .child(iconBtn('tok-collapse', 'chevron-up', 'tokCollapseTip', false, cx => v.toggleTokens(cx))));
 

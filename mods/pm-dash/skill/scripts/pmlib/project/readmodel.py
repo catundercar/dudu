@@ -9,15 +9,17 @@ import datetime
 import os
 from pathlib import Path
 import re
-import subprocess
-import threading
 from typing import Mapping
 
 from ..errors import NotFound
 from ..home import project_slug
+from ..ledger.deps import evaluate_depends_on
 from ..messaging.mailbox import MailboxStore, merge_receipts_compat
 from ..store import REPO_FILES_MAX, Store, project_folders, registration_slug, valid_slug, valid_task_id, valid_task_number
+from .git_read import DIFF_READ_MAX_BYTES, _git_run, _plain_ref
 from .project import project_display_name
+from .task_diff import query
+from .task_repos import DiffError, legacy_fallback
 
 LOG_LIMIT_DEFAULT = 50
 LOG_LIMIT_MAX = 2000
@@ -29,26 +31,19 @@ COMMITS_MAX = 200
 COMMITS_LIMIT_MAX = 500
 DIFF_LINES_DEFAULT = 400
 DIFF_LINES_MAX = 2000
-DIFF_READ_MAX_BYTES = 2 * 1024 * 1024
 DIFF_LINE_MAX_CHARS = 2000
 STATUS_MAX_BYTES = 1 * 1024 * 1024
-GIT_TIMEOUT = 15
 
 ACTIVE_STATUSES = ("proposed", "in_progress", "review", "blocked", "paused")
 CLOSED_STATUSES = ("merged", "released", "done", "abandoned")
 ATTACHED_STATUSES = ("in_progress", "review", "blocked")
 
 IMAGE_MARK = re.compile(r"\[Image #\d+\][ \t]*")  # as pm-project's model.js IMAGE_MARK
-_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/+-]*$")
 _COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_HASH_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHORTSTAT_RE = re.compile(r"(\d+) (files? changed|insertions?\(\+\)|deletions?\(-\))")
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-_STRIP_GIT_ENV = frozenset({
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE", "GIT_PREFIX", "GIT_EXTERNAL_DIFF",
-})
+
 
 
 class NotFoundError(NotFound):
@@ -689,7 +684,7 @@ class Projects:
         raw_tasks = self.store.tasks(slug)
         q_only = question_only_tasks(self.store.all_events(slug))
         if status == "finished":
-            allowed = set(CLOSED_STATUSES) - {"abandoned"}
+            allowed = (set(CLOSED_STATUSES) | {"cancelled"}) - {"abandoned"}
         elif status == "open":
             allowed = set(ACTIVE_STATUSES)
         else:
@@ -703,6 +698,8 @@ class Projects:
             if not tid:
                 continue
             st = str(t.get("status") or "")
+            if status in ("open", "finished") and t.get("archived_at"):
+                continue
             if st == "abandoned" or st not in allowed:
                 continue
             if t.get("review_of"):
@@ -746,11 +743,21 @@ class Projects:
                 "by": str(entry.get("by") or ""),
                 "text": str(entry.get("text") or ""),
             })
-        return {
+        out = {
             "entries": entries,
             "earlier": start,
             "total": total,
         }
+        raw_deps = [x.strip() for x in (task.get("depends_on") or []) if isinstance(x, str) and x.strip()]
+        if raw_deps:
+            by_id = {}
+            for dep_id in raw_deps:
+                if dep_id not in by_id:
+                    dep_task = self.store.task(dep_id)
+                    if dep_task is not None:
+                        by_id[dep_id] = dep_task
+            out["deps"] = evaluate_depends_on(task, by_id)["items"]
+        return out
 
     def context(self, slug: str) -> list[dict]:
         if not valid_slug(slug) or not self._project_known(slug):
@@ -780,11 +787,21 @@ class Projects:
         offset: int = 0,
         limit: int = DIFF_LINES_DEFAULT,
         commits_limit: int = COMMITS_MAX,
+        format: str | None = None,
+        **selectors,
     ) -> dict:
         if not valid_slug(slug) or not self._project_known(slug):
             raise NotFoundError(f"no project {slug}")
         if not valid_task_id(task_id):
             raise ValueError(f"invalid task id: {task_id!r}")
+        if format or selectors:
+            if format != "task-diff-v1" or file is not None or offset:
+                raise DiffError("invalid_request")
+            task = self.store.task(task_id)
+            if not task or not any(t.get("id") == task_id for t in self.store.tasks(slug)):
+                raise DiffError("not_found")
+            return query(self.store, self.sessions, slug, task, self.store.registration(slug),
+                         commit=commit, limit=limit, **selectors)
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             raise ValueError("offset must be a non-negative integer")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0 or limit > DIFF_LINES_MAX:
@@ -835,6 +852,11 @@ class Projects:
                 branch=branch,
                 base=base_pref,
             )
+        if gd_rc != 0:
+            candidates = [task.get("worktree"), *(f["path"] for f in project_folders(reg))]
+            fallback = legacy_fallback(candidates, task, reg)
+            if fallback:
+                repo_path, gd_rc = fallback, 0
         if gd_rc != 0:
             if commit is not None or file is not None:
                 raise NotFoundError("the project folder is not a git repository")
@@ -977,108 +999,6 @@ class Projects:
             "uncommitted": uncommitted,
             "recorded_commit": recorded_commit,
         }
-
-
-def _plain_ref(name: object) -> bool:
-    return (
-        isinstance(name, str)
-        and bool(_REF_RE.match(name))
-        and ".." not in name
-        and "//" not in name
-        and not name.endswith("/")
-        and not name.endswith(".lock")
-        and len(name) <= 255
-    )
-
-
-def _git_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k.upper() not in _STRIP_GIT_ENV}
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["LC_ALL"] = "C"
-    return env
-
-
-def _git_run(
-    repo: Path,
-    args: list[str],
-    *,
-    max_bytes: int = DIFF_READ_MAX_BYTES,
-    timeout: float = GIT_TIMEOUT,
-    literal_pathspecs: bool = False,
-) -> tuple[bytes, bool, int | None]:
-    cmd = [
-        "git",
-        *(["--literal-pathspecs"] if literal_pathspecs else []),
-        "-C",
-        str(repo),
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.quotepath=false",
-        *args,
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        env=_git_env(),
-    )
-    assert proc.stdout is not None
-    timed_out = False
-
-    def _on_timeout() -> None:
-        nonlocal timed_out
-        timed_out = True
-        try:
-            proc.kill()
-        except OSError:
-            pass
-
-    timer = threading.Timer(timeout, _on_timeout)
-    timer.daemon = True
-    timer.start()
-    buf = bytearray()
-    truncated = False
-    try:
-        while True:
-            need = (max_bytes + 1) - len(buf)
-            if need <= 0:
-                truncated = True
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                break
-            chunk = proc.stdout.read(min(65536, need))
-            if not chunk:
-                break
-            buf.extend(chunk)
-        if len(buf) > max_bytes:
-            truncated = True
-            del buf[max_bytes:]
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-    finally:
-        try:
-            proc.stdout.close()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            proc.wait()
-        timer.cancel()
-    if timed_out:
-        return bytes(buf), truncated, None
-    return bytes(buf), truncated, (0 if truncated else proc.returncode)
 
 
 def _git_resolve(repo: Path, ref: str) -> str:

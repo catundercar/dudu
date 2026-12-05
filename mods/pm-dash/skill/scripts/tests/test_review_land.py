@@ -700,106 +700,29 @@ class LandAndReview(ReviewLandCase):
         repo = self.git.project_root(repo_dir)
         assert repo is not None
 
+        self._write_cfg({"pm": {"restricted_pm_projects": [project_slug(repo)]}})
         seen1 = self._start_pm(repo, "claude", "")
-        self.assertEqual(seen1[:5], ["claude", "--model", "opus", "--disallowedTools", "Edit,NotebookEdit"])
-        self.assertEqual(seen1[-2], "--")  # the prompt cannot be read as one more tool name
-        # A rotation carries the denial over once, and config can turn it off.
-        old = seen1[1:]
-        self.assertEqual(narrow_pm("claude", successor_argv("claude", old, "", "接手", ctx=self.ctx), ctx=self.ctx).count("--disallowedTools"), 1)
-        self._write_cfg({"pm": {"narrow_tools": False}})
-        seen2 = self._start_pm(repo, "claude", "")
-        self.assertNotIn("--disallowedTools", seen2)
-        self.assertNotIn("--disallowedTools", narrow_pm("claude", successor_argv("claude", old, "", "接手", ctx=self.ctx), ctx=self.ctx))
-        # The configured command of a kind is used, narrowed.
-        self._write_cfg({"agents": {"claude": {"argv": ["/opt/claude", "--x"]}}})
-        seen3 = self._start_pm(repo, "claude", "m")
-        self.assertEqual(seen3[:6], ["/opt/claude", "--x", "--model", "m", "--disallowedTools", "Edit,NotebookEdit"])
-        self._write_cfg(None)
-        seen4 = self._start_pm(repo, "codex", "")
-        self.assertNotIn("--disallowedTools", seen4)  # other agents are started as before
+        self.assertIn("foreground_host.py", " ".join(seen1))
+        self.assertEqual(seen1[-4:], ["--engine", "claude", "--model", "opus"])
+        self._write_cfg({"pm": {"narrow_tools": False, "lean": False, "restricted_pm_projects": [project_slug(repo)]},
+                         "agents": {"claude": {"argv": ["program-a", "--x"]}}})
+        configured = self._start_pm(repo, "claude", "model-a")
+        self.assertEqual(configured[-4:], ["--engine", "claude", "--model", "model-a"])
+        self.assertNotIn("program-a", configured)
+        self.assertNotIn("--x", configured)
 
-    def test_a_claude_pm_starts_lean_on_opus(self) -> None:
-        repo_dir = self.base / "plain-lean"
-        repo_dir.mkdir()
-        repo = self.git.project_root(repo_dir)
-        assert repo is not None
-        claude = self.ctx.claude_dir
-        for name in ("pm", "chat-bot", "other-skill"):
-            (claude / "skills" / name).mkdir(parents=True, exist_ok=True)
-            (claude / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
-        (claude / "skills" / "synced" / "b1").mkdir(parents=True, exist_ok=True)
-        (claude / "skills" / "synced" / "b1" / "manifest.json").write_text(json.dumps({"skills": [{"name": "docs"}]}))
-        (claude / "settings.json").write_text(json.dumps({"enabledPlugins": {"playwright@x": True, "off@x": False}}))
-        settings = str(self.ctx.home.root / "pm-settings.json")
-
-        argv = self._start_pm(repo, "claude", None)
-        head = argv[:argv.index("--")]
-        self.assertEqual(head, ["claude", "--model", "opus", "--disallowedTools", "Edit,NotebookEdit",
-                                "--strict-mcp-config", "--no-chrome", "--settings", settings])
-        # Plugins off, other skills hidden, plus guided compaction settings for Claude Code PM; pm stays listed.
-        self.assertEqual(json.loads(Path(settings).read_text()), {
-            "enabledPlugins": {"playwright@x": False},
-            "skillOverrides": {"anthropic-skills:docs": "user-invocable-only", "chat-bot": "user-invocable-only",
-                               "other-skill": "user-invocable-only"},
-            "autoCompactWindow": 200000,
-            "idleCompaction": True,
-            "env": {"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "150000"},
-        })
-        # A rotation: no flag twice, the outgoing model (Fable) is not carried over, an explicit one wins.
-        old = ["--model", "fable"] + argv[3:]
-        rotated = pm_argv("claude", successor_argv("claude", old, pm_model("claude", ctx=self.ctx), "接手", ctx=self.ctx), ctx=self.ctx)
-        self.assertEqual(rotated, head + ["--", "接手"])
-        self.assertNotIn("fable", rotated)
-        self.assertEqual(pm_model("claude", "sonnet", ctx=self.ctx), "sonnet")
-        self.assertEqual(self._start_pm(repo, "claude", "sonnet")[1:3], ["--model", "sonnet"])
-        # config.json's pm.model is the default; for another kind it is not used by a rotation.
-        self._write_cfg({"pm": {"model": "opus[1m]"}})
-        self.assertEqual(pm_model("claude", ctx=self.ctx), "opus[1m]")
-        self.assertEqual(self._start_pm(repo, "claude", None)[1:3], ["--model", "opus[1m]"])
-        self._write_cfg({"pm": {"kind": "codex", "model": "gpt"}})
+    def test_pm_model_defaults_are_scoped_to_the_configured_engine(self):
+        repo = str(self.base)
+        self._write_cfg({"pm": {"kind": "codex", "model": "model-a"}})
+        command = self._start_pm(repo, None, None)
+        self.assertEqual(command[0], "codex")
+        self.assertEqual(command[command.index("-m") + 1], "model-a")
         self.assertEqual(pm_model("claude", ctx=self.ctx), "opus")
-        codex_default = self._start_pm(repo, None, None)
-        self.assertEqual(codex_default[codex_default.index("-m") + 1], "gpt")  # pm.kind's own model
-        self.assertEqual(self._start_pm(repo, "claude", None)[1:3], ["--model", "opus"])  # not codex's
-        # The README's example: pm.model belongs to claude, so `start --kind codex` (and restore) runs codex's own.
-        self._write_cfg({"pm": {"kind": "claude", "model": "opus"}})
-        codex_own = self._start_pm(repo, "codex", None)
-        self.assertNotIn("opus", codex_own)
-        self.assertNotIn("-m", codex_own[:-1])
-        self.assertEqual(pm_model("codex", ctx=self.ctx), "")  # a rotated codex PM: the program's own model, as before
-        # A --settings of the user's own is kept, and not doubled.
-        mine = pm_argv("claude", ["claude", "--settings", "/me.json", "--", "p"], ctx=self.ctx)
-        self.assertEqual(mine.count("--settings"), 1)
-        self.assertIn("/me.json", mine)
-        # {"pm": {"lean": false}} drops lean flags/plugins/skillOverrides while retaining compaction settings.
-        self._write_cfg({"pm": {"lean": False}})
-        plain = pm_argv("claude", successor_argv("claude", old, "", "接手", ctx=self.ctx), ctx=self.ctx)
-        for flag in ("--strict-mcp-config", "--no-chrome"):
-            self.assertNotIn(flag, plain)
-        self.assertIn("--disallowedTools", plain)
-        self.assertIn("--settings", plain)
-        plain_settings = json.loads(Path(settings).read_text())
-        self.assertNotIn("enabledPlugins", plain_settings)
-        self.assertEqual(plain_settings["autoCompactWindow"], 200000)
-        # {"pm": {"lean": false, "compact": false}} drops --settings too.
-        self._write_cfg({"pm": {"lean": False, "compact": False}})
-        bare = pm_argv("claude", successor_argv("claude", old, "", "接手", ctx=self.ctx), ctx=self.ctx)
-        self.assertNotIn("--settings", bare)
-        # Codex and pi PMs carry their compaction configs (idempotently), without Claude flags; workers stay unaffected.
-        self._write_cfg(None)
-        codex_argv = self._start_pm(repo, "codex", None)
-        self.assertFalse({"--strict-mcp-config", "--no-chrome", "--settings", "--model"} & set(codex_argv))
-        self.assertIn("model_auto_compact_token_limit=220000", codex_argv)
-        self.assertIn("model_post_turn_compact_threshold_percent=80", codex_argv)
-        self.assertTrue(any(str(x).startswith("compact_prompt=") for x in codex_argv))
-        self.assertEqual(pm_argv("codex", codex_argv, ctx=self.ctx), codex_argv)
-        codex_worker = worker_argv_for(self.ctx, argparse.Namespace(kind="codex", model=None, effort=None, name="w"), [], repo)
-        self.assertNotIn("model_auto_compact_token_limit=220000", codex_worker)
-        pi_argv = pm_argv("pi", ["pi", "x"], ctx=self.ctx)
-        self.assertEqual(pi_argv, ["pi", "-e", str(PI_COMPACT_EXT), "x"])
-        self.assertEqual(pm_argv("pi", pi_argv, ctx=self.ctx), pi_argv)
-        self._write_cfg({"pm": {"compact": False}})
-        self.assertEqual(pm_argv("pi", ["pi", "x"], ctx=self.ctx), ["pi", "x"])
+        self.assertEqual(pm_model("claude", "model-b", ctx=self.ctx), "model-b")
+        self.assertIn("fixture.json", pm_argv("claude", ["claude", "--settings", "fixture.json"], ctx=self.ctx))
+        codex_worker = worker_argv_for(self.ctx, argparse.Namespace(kind="codex", model=None, effort=None, name="w"),
+                                     [], repo)
+        self.assertNotIn("foreground_host.py", " ".join(codex_worker))
 
 
 class ResearchCollectionTests(ReviewLandCase):
@@ -1350,7 +1273,7 @@ class ReviewChainAndStateHelpers(ReviewLandCase):
 AGY_TRUST = """\
 Workspace Trust Required
 Do you trust this workspace?
-/Users/dev/.herdr/worktrees/dudu/dev-x
+/project-a/task-1
 
   ▸ 1. Trust this workspace
     2. Cancel
@@ -1558,7 +1481,7 @@ class DelegatedMergeTests(DelegateBase):
             {"text": "实现", "state": "done", "anchor": "work"},
             {"text": "合进 main", "state": "todo", "anchor": "merge"},
             {"text": "装到本机", "state": "todo", "anchor": "custom"},
-            {"text": "同步装到 MBP", "state": "todo", "anchor": "custom"},
+            {"text": "同步装到远端机", "state": "todo", "anchor": "custom"},
         ])
         self.be("hc:t7")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1567,7 +1490,7 @@ class DelegatedMergeTests(DelegateBase):
         self.assertIn(".claude/coordination.md", sent_msg)
         self.assertIn("recall", sent_msg)
         self.assertIn("--step-done", sent_msg)
-        self.assertNotIn("mbp-over-tailscale", sent_msg)
+        self.assertNotIn("remote-over-tailscale", sent_msg)
         self.assertNotIn("dev-update-on-request", sent_msg)
 
         # Worker lands -> stays in_progress, keeps worker & worktree alive, watches worker during post-merge steps
@@ -1592,7 +1515,7 @@ class DelegatedMergeTests(DelegateBase):
         # Worker finishes remaining install step -> status=done, wakes PM, schedules deferred close+retire
         self.procs.spawned.clear()
         with contextlib.redirect_stdout(io.StringIO()):
-            ledger_cmds.cmd_update(argparse.Namespace(id=tid, status="done", note="已装到本机和 MBP"), ctx=self.ctx)
+            ledger_cmds.cmd_update(argparse.Namespace(id=tid, status="done", note="已装到本机和远端机"), ctx=self.ctx)
         t = self.load_raw(tid)
         self.assertEqual(t["status"], "done")
         self.assertTrue(all(s["state"] == "done" for s in t["plan"]))
@@ -1758,7 +1681,7 @@ class StuckPromptAndTriageTests(DelegateBase):
         self.assertEqual(update_keys(CODEX_UPDATE), ["down", "enter"])
         self.assertEqual(known_prompt_action(CODEX_UPDATE, allow_trust=False), ("update", ["down", "enter"]))
         self.assertEqual(known_prompt_action(AGY_TRUST, allow_trust=False), (None, None))
-        self.assertEqual(known_prompt_action(AGY_TRUST, allow_trust=True), ("trust", ["enter"]))
+        self.assertEqual(known_prompt_action(AGY_TRUST, allow_trust=True, trust_dir="/project-a/task-1"), ("trust", ["enter"]))
 
     def test_scrollback_trust_or_update_never_auto_answers_destructive_or_permission_dialogs(self) -> None:
         # 1. Scrollback has earlier 'trust this folder', current bottom dialog asks to run rm -rf -> MUST NOT auto-press!
@@ -1817,7 +1740,7 @@ class StuckPromptAndTriageTests(DelegateBase):
             "worktree": str(wt_root), "pane": "hc:t31", "dispatched": True, "created": self.clock.now(), "log": [],
             "worker": {"kind": "agy"}, "round": {"terminal": "t31", "at": self.clock.now(), "turn": 0},
         })
-        self.hc.terminals["t30"] = {"state": "live", "status": {"state": "blocked"}, "turn": 0, "screen": AGY_TRUST}
+        self.hc.terminals["t30"] = {"state": "live", "status": {"state": "blocked"}, "turn": 0, "screen": AGY_TRUST.replace("/project-a/task-1", str(wt_root))}
         self.hc.terminals["t31"] = {"state": "live", "status": {"state": "idle"}, "turn": 1, "screen": QUOTA_SCREEN}
 
         stops: dict = {}

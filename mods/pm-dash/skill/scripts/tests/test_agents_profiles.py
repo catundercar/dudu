@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -53,11 +54,12 @@ from pmlib.manager import launch as launch_mod  # noqa: E402
 from pmlib.manager.launch import claude_compact_settings, codex_pm_compact  # noqa: E402
 from pmlib.manager.rotate import build_fallback_spec  # noqa: E402
 from pmlib.project.project import pm_name  # noqa: E402
+from pmlib.review.review import Reviews  # noqa: E402
 from pmlib.terminals.hc import HcHost  # noqa: E402
 from pmlib.views import project as project_view, state as state_view  # noqa: E402
 from pmlib.workers import codex_pool as codex_pool_mod  # noqa: E402
 from pmlib.workers.service import Workers  # noqa: E402
-from pmlib.workers.sessions import session_places_for  # noqa: E402
+from pmlib.workers.sessions import codex_sessions_for, find_session_for, session_places_for  # noqa: E402
 from tests.fakes import FakeClock, FakeHc, FakeTui, StubGit, make_ctx  # noqa: E402
 
 SCRIPTS_DIR = SCRIPTS
@@ -156,6 +158,21 @@ class LaunchArgs(Policy):
         self.assertEqual(host.bin(), "/opt/hc/bin/hc")
         self.config({})
         self.assertEqual(host.bin(), "hc")
+
+    @unittest.skipIf(os.name == "nt", "POSIX per-user hc installation")
+    def test_hc_noninteractive_path_uses_user_install(self):
+        local_bin = self.base / ".local/bin"
+        local_bin.mkdir(parents=True)
+        stub = local_bin / "hc"
+        stub.write_text("""#!/bin/sh\necho '{"state":"live"}'\n""")
+        stub.chmod(0o755)
+        host = HcHost()
+        env = {"HOME": str(self.base), "PATH": str(self.base / "empty")}
+        self.assertEqual(host.call("get", "t11d", env=env), {"state": "live"})
+        self.assertEqual(host.bin({**env, "PATH": str(local_bin)}), "hc")
+        self.assertEqual(HcHost({"hc": "/chosen/hc"}).bin(env), "/chosen/hc")
+        stub.chmod(0o644)
+        self.assertEqual(host.bin(env), "hc")
 
 
 class Pool(Policy):
@@ -341,6 +358,8 @@ class ClaudeSessionsTests(unittest.TestCase):
             projects_dir=self.claude_projects,
             home=str(self.tmp / "home"),
             cache_path=self.tmp / "cache" / "context-tokens.json",
+            agy_dir=self.tmp / ".agy",
+            codex_sessions=self.tmp / ".codex" / "sessions",
         )
 
     def tearDown(self):
@@ -606,18 +625,19 @@ class ClaudeSessionsTests(unittest.TestCase):
         self.assertEqual(second.context_tokens({"kind": "claude", "id": self.SID}), 180100)
 
     def test_unsupported_agent_kinds_do_not_guess(self):
-        for kind in ("codex", "pi"):
+        for kind in ("gemini", "opencode"):
             s = {"kind": kind, "id": self.SID}
             self.assertIsNone(self.sessions.transcript(s))
             self.assertEqual(self.sessions.context_tokens(s), 0)
             with self.assertRaises(pm_sessions.UnsupportedSessionError):
                 self.sessions.turns(s)
-        # agy is supported: a missing transcript reports SessionNotFoundError rather than UnsupportedSessionError.
-        agy_missing = {"kind": "agy", "id": self.SID}
-        self.assertIsNone(self.sessions.transcript(agy_missing))
-        self.assertEqual(self.sessions.context_tokens(agy_missing), 0)
-        with self.assertRaises(pm_sessions.SessionNotFoundError):
-            self.sessions.turns(agy_missing)
+        # agy, codex, and pi are supported: missing transcripts report SessionNotFoundError rather than UnsupportedSessionError.
+        for kind in ("agy", "codex", "pi"):
+            missing = {"kind": kind, "id": self.SID}
+            self.assertIsNone(self.sessions.transcript(missing))
+            self.assertEqual(self.sessions.context_tokens(missing), 0)
+            with self.assertRaises(pm_sessions.SessionNotFoundError):
+                self.sessions.turns(missing)
 
     def test_compact_summary_rows_skipped_and_session_started_skips_summary(self):
         rows = [
@@ -973,11 +993,72 @@ class PmStateAndCliTests(unittest.TestCase):
             "id": "proj-t2", "title": "T2", "project": "proj", "repo": self.repo, "worktree": str(worktree),
             "status": "in_progress", "created": "2026-11-16 10:50",
         }))
-        # Task 3: Codex session -> refused cleanly, never guessed.
-        (sub_ledger / "tasks" / "proj-codex.json").write_text(json.dumps({
-            "id": "proj-codex", "title": "Codex", "project": "proj", "repo": self.repo,
+        # Task 3: pi session -> refused cleanly, never guessed.
+        (sub_ledger / "tasks" / "proj-pi.json").write_text(json.dumps({
+            "id": "proj-pi", "title": "Pi", "project": "proj", "repo": self.repo,
             "status": "in_progress", "created": "2026-11-16 10:50",
-            "session": {"kind": "codex", "id": "codex-abc"},
+            "session": {"kind": "pi", "id": "pi-abc"},
+        }))
+        # Task 3b: Codex --here worker without recorded session -> discovered under ~/.codex/sessions/YYYY/MM/DD/.
+        codex_sid = "01a221a8-adfd-7273-9467-5616a075eeb9"
+        codex_day = sub_home / ".codex" / "sessions" / "2026" / "11" / "28"
+        codex_day.mkdir(parents=True)
+        in_place_dir = self.tmp / "here-issues"
+        in_place_dir.mkdir(parents=True)
+        (codex_day / f"rollout-2026-11-28T18-17-12-{codex_sid}.jsonl").write_text("\n".join([
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:12.465Z", "type": "session_meta",
+                "payload": {"id": codex_sid, "session_id": codex_sid, "cwd": str(in_place_dir)},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:23.431Z", "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "# AGENTS.md instructions for /repo\n<INSTRUCTIONS>ignore</INSTRUCTIONS>"},
+                ]},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:25.161Z", "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "<hc from=\"t10z\">分析现场负载高，完成后运行 pm.py update proj-codex-here --status review</hc>"},
+                ]},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:25.164Z", "type": "event_msg",
+                "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "dup"}]}},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:26.000Z", "type": "response_item",
+                "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Checking xdiag samples"}]},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:27.573Z", "type": "response_item",
+                "payload": {"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "我会核对采样与备份。"},
+                ]},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:29.837Z", "type": "response_item",
+                "payload": {"type": "custom_tool_call", "call_id": "call_1", "name": "exec", "input": "ls -la"},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:30.273Z", "type": "response_item",
+                "payload": {"type": "custom_tool_call_output", "call_id": "call_1", "output": [
+                    {"type": "input_text", "text": "Script completed\nOutput:\n"},
+                    {"type": "input_text", "text": "xdiag.tar.gz"},
+                ]},
+            }),
+            json.dumps({
+                "timestamp": "2026-11-28T10:17:30.275Z", "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "last_token_usage": {"input_tokens": 24745, "cached_input_tokens": 7168, "output_tokens": 225},
+                }},
+            }),
+        ]) + "\n", encoding="utf-8")
+        (sub_ledger / "tasks" / "proj-codex-here.json").write_text(json.dumps({
+            "id": "proj-codex-here", "title": "Codex Here", "project": "proj", "repo": self.repo,
+            "worktree": "", "in_place": str(in_place_dir),
+            "status": "review", "created": "2026-11-16 10:50",
+            "worker": {"kind": "codex", "model": "", "started_at": "2026-11-28T10:17:10Z"},
         }))
         # Task 4: agy worker without recorded session -> discovered via AGY_DATA_DIR & read with tool pairing.
         agy_dir = self.tmp / "fake-agy"
@@ -1050,10 +1131,27 @@ class PmStateAndCliTests(unittest.TestCase):
         self.assertTrue(any(i["type"] == "tool" and i["name"] == "run_command" and i["input"] == "pytest -q" and i["output"] == "3 passed" for i in agy_page["items"]))
         self.assertTrue(any(i["type"] == "text" and i["text"] == "全部完成。" for i in agy_page["items"]))
 
-        # Codex session and missing/invalid task exit non-zero with clear error.
-        r_codex = run("project", "session", "proj-codex")
-        self.assertNotEqual(r_codex.returncode, 0)
-        self.assertIn("codex", r_codex.stderr.lower())
+        # Codex --here task without recorded session is discovered & parsed cleanly.
+        r_codex = run("project", "session", "proj-codex-here", "--limit", "20")
+        self.assertEqual(r_codex.returncode, 0, r_codex.stderr)
+        codex_page = json.loads(r_codex.stdout)
+        self.assertEqual(codex_page["kind"], "codex")
+        self.assertEqual(codex_page["id"], codex_sid)
+        self.assertEqual(codex_page["context"], 24745)
+        self.assertEqual(codex_page["started"], "2026-11-28T10:17:25.161Z")
+        self.assertEqual([i["type"] for i in codex_page["items"]], ["user", "thinking", "text", "tool"])
+        self.assertIn("分析现场负载高", codex_page["items"][0]["text"])
+        self.assertEqual(codex_page["items"][1]["text"], "Checking xdiag samples")
+        self.assertEqual(codex_page["items"][2]["text"], "我会核对采样与备份。")
+        self.assertEqual(codex_page["items"][3]["name"], "exec")
+        self.assertEqual(codex_page["items"][3]["input"], "ls -la")
+        self.assertIn("xdiag.tar.gz", codex_page["items"][3]["output"])
+        self.assertFalse(codex_page["items"][3]["error"])
+
+        # pi session and missing/invalid task exit non-zero with clear error.
+        r_pi = run("project", "session", "proj-pi")
+        self.assertNotEqual(r_pi.returncode, 0)
+        self.assertIn("pi", r_pi.stderr.lower())
 
         self.assertNotEqual(run("project", "session", "../escape").returncode, 0)
         self.assertNotEqual(run("project", "session", "no-such-task").returncode, 0)
@@ -1343,6 +1441,7 @@ class PmStateAndCliTests(unittest.TestCase):
         # AND does not fall back to stale taken-in.json. No herdr agent is the PM (find_pm finds none).
         self.hc.server_running = True
         self.hc.terminals["t1"] = {"state": "live", "labels": {}}
+        (mark_dir / "seat.json").write_text(json.dumps({"terminal": "t1", "agent_pid": 1, "foreground_host": True}))
         self.be("hc:other")
         with contextlib.redirect_stdout(io.StringIO()):
             manager_cmds.cmd_claim(argparse.Namespace(repo=self.repo, pane="hc:t1", kind="claude",
@@ -1363,13 +1462,599 @@ class PmStateAndCliTests(unittest.TestCase):
         spec = build_fallback_spec(self.repo, {"kind": "claude", "previous": json.loads(rec_path.read_text())["previous"]},
                                    "exited with code 1", ctx=self.ctx)
         self.assertTrue(spec["is_fallback"])
-        self.assertIn("--resume", spec["argv"])
-        self.assertIn(self.SID_PM, spec["argv"])
+        self.assertNotIn("--resume", spec["argv"])
+        self.assertEqual(spec["argv"][0], "claude")
         rolled = json.loads(rec_path.read_text())
         self.assertEqual(rolled["pane"], "hc:t1")
-        self.assertEqual(rolled["agent_session"]["id"], self.SID_PM)
-        self.assertNotIn("retired_sessions", rolled)
-        self.assertEqual(self.dash_state()["pms"][0]["context_tokens"], 64000)
+        self.assertIsNone(rolled["agent_session"])
+        self.assertIn(self.SID_PM, rolled["retired_sessions"])
+
+
+class CodexSessionsTests(unittest.TestCase):
+    SID = "01a221a8-adfd-7273-9467-5616a075eeb9"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pm-codex-sessions-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.codex_dir = self.tmp / ".codex" / "sessions"
+        self.codex_dir.mkdir(parents=True)
+        self.sessions = pm_sessions.default_sessions(
+            projects_dir=self.tmp / ".claude" / "projects",
+            agy_dir=self.tmp / ".agy",
+            codex_sessions=self.codex_dir,
+            home=str(self.tmp / "home"),
+            cache_path=self.tmp / "cache" / "context-tokens.json",
+        )
+
+    def write_rollout(self, rel_path, rows):
+        p = self.codex_dir / rel_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        return p
+
+    def test_parse_codex_messages_reasoning_tools_questions_and_dedup(self):
+        long_desc = "参数说明" * 35
+        self.write_rollout(f"2026/11/28/rollout-2026-11-28T10-00-00-{self.SID}.jsonl", [
+            {"timestamp": "2026-11-28T10:00:00Z", "type": "session_meta",
+             "payload": {"id": self.SID, "session_id": self.SID, "cwd": "/tmp/work"}},
+            {"timestamp": "2026-11-28T10:00:01Z", "type": "response_item",
+             "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "system rules"}]}},
+            {"timestamp": "2026-11-28T10:00:02Z", "type": "response_item",
+             "payload": {"type": "message", "role": "user", "content": [
+                 {"type": "input_text", "text": "# AGENTS.md instructions for /tmp/work\n<INSTRUCTIONS>rules</INSTRUCTIONS>"},
+                 {"type": "input_text", "text": "<environment_context><cwd>/tmp/work</cwd></environment_context>"},
+             ]}},
+            {"timestamp": "2026-11-28T10:00:03Z", "type": "response_item",
+             "payload": {"type": "message", "role": "user", "content": [
+                 {"type": "input_text", "text": "<environment_context><cwd>/tmp/work</cwd></environment_context>"},
+                 {"type": "input_text", "text": f"Check {self.tmp / 'home' / 'file.py'} please"},
+             ]}},
+            # Mirror event_msg must not duplicate user/assistant messages.
+            {"timestamp": "2026-11-28T10:00:03Z", "type": "event_msg",
+             "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "dup"}]}}},
+            # Encrypted-only reasoning (empty summary) produces no item.
+            {"timestamp": "2026-11-28T10:00:04Z", "type": "response_item",
+             "payload": {"type": "reasoning", "summary": [], "encrypted_content": "gAAAA..."}},
+            # Reasoning with summary emits thinking item.
+            {"timestamp": "2026-11-28T10:00:05Z", "type": "response_item",
+             "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "**Inspecting tests**"}]}},
+            {"timestamp": "2026-11-28T10:00:06Z", "type": "response_item",
+             "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Running checks now."}]}},
+            {"timestamp": "2026-11-28T10:00:07Z", "type": "response_item",
+             "payload": {"type": "function_call", "call_id": "fc1", "name": "exec_command",
+                         "arguments": json.dumps({"cmd": "pytest -q"})}},
+            {"timestamp": "2026-11-28T10:00:08Z", "type": "response_item",
+             "payload": {"type": "function_call_output", "call_id": "fc1",
+                         "output": json.dumps({"output": "1 failed", "metadata": {"exit_code": 1}})}},
+            {"timestamp": "2026-11-28T10:00:09Z", "type": "response_item",
+             "payload": {"type": "custom_tool_call", "call_id": "ct1", "name": "exec", "input": "git status"}},
+            {"timestamp": "2026-11-28T10:00:10Z", "type": "response_item",
+             "payload": {"type": "custom_tool_call_output", "call_id": "ct1",
+                         "output": [{"type": "input_text", "text": "clean"}]}},
+            {"timestamp": "2026-11-28T10:00:11Z", "type": "response_item",
+             "payload": {"type": "local_shell_call", "call_id": "ls1",
+                         "action": {"type": "exec", "command": ["bash", "-lc", "echo hi"]}}},
+            {"timestamp": "2026-11-28T10:00:12Z", "type": "response_item",
+             "payload": {"type": "local_shell_call_output", "call_id": "ls1", "output": "hi"}},
+            {"timestamp": "2026-11-28T10:00:13Z", "type": "response_item",
+             "payload": {"type": "web_search_call", "call_id": "ws1", "action": {"query": "codex rollout schema"}}},
+            {"timestamp": "2026-11-28T10:00:14Z", "type": "response_item",
+             "payload": {"type": "function_call", "call_id": "q1", "name": "request_user_input",
+                         "arguments": json.dumps({
+                             "questions": [{
+                                 "header": "部署范围",
+                                 "question": "是否同步更新 dev 机？",
+                                 "options": [{"label": "更新", "description": long_desc}, {"label": "暂不", "description": "仅本机"}],
+                             }]
+                         })}},
+            {"timestamp": "2026-11-28T10:00:15Z", "type": "event_msg",
+             "payload": {"type": "token_count", "info": {
+                 "total_token_usage": {"input_tokens": 90000, "cached_input_tokens": 50000, "output_tokens": 400},
+                 "last_token_usage": {"input_tokens": 31200, "cached_input_tokens": 18000, "output_tokens": 120},
+             }}},
+        ])
+        got = self.sessions.turns({"kind": "codex", "id": self.SID}).to_dict()
+        self.assertEqual(got["kind"], "codex")
+        self.assertEqual(got["id"], self.SID)
+        self.assertEqual(got["started"], "2026-11-28T10:00:03Z")
+        self.assertEqual(got["ended"], "2026-11-28T10:00:14Z")
+        self.assertEqual(got["context"], 31200)  # last_token_usage.input_tokens (does NOT double-count cached)
+        self.assertNotIn("unknown", got)
+        types = [i["type"] for i in got["items"]]
+        self.assertEqual(types, ["user", "thinking", "text", "tool", "tool", "tool", "tool", "tool"])
+        self.assertEqual(got["items"][0]["text"], "Check ~/file.py please")
+        self.assertEqual(got["items"][1]["text"], "**Inspecting tests**")
+        self.assertEqual(got["items"][2]["text"], "Running checks now.")
+        # Paired tool calls
+        t_fc, t_ct, t_ls, t_ws, t_q = got["items"][3:]
+        self.assertEqual((t_fc["name"], t_fc["input"], t_fc["output"], t_fc["error"]),
+                         ("exec_command", "pytest -q", "1 failed", True))
+        self.assertEqual((t_ct["name"], t_ct["input"], t_ct["output"], t_ct["error"]),
+                         ("exec", "git status", "clean", False))
+        self.assertEqual((t_ls["name"], t_ls["input"], t_ls["output"], t_ls["error"]),
+                         ("shell", "echo hi", "hi", False))
+        self.assertEqual((t_ws["name"], t_ws["input"]), ("web_search", "codex rollout schema"))
+        self.assertEqual(t_q["name"], "request_user_input")
+        self.assertEqual(t_q["questions"][0]["options"][0]["description"], long_desc)
+
+    def test_codex_context_tokens_compacted_cache_and_pagination(self):
+        p = self.write_rollout(f"2026/11/28/rollout-2026-11-28T11-00-00-{self.SID}.jsonl", [
+            {"timestamp": "2026-11-28T11:00:00Z", "type": "session_meta", "payload": {"id": self.SID, "cwd": "/tmp/w"}},
+            {"timestamp": "2026-11-28T11:00:01Z", "type": "response_item",
+             "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn 1"}]}},
+            {"timestamp": "2026-11-28T11:00:02Z", "type": "response_item",
+             "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "reply 1"}]}},
+            {"timestamp": "2026-11-28T11:00:03Z", "type": "token_usage_record",
+             "payload": {"usage": {"input_tokens": 120000, "cached_input_tokens": 80000, "output_tokens": 500}}},
+            {"timestamp": "2026-11-28T11:01:00Z", "type": "compacted", "payload": {"message": "summary"}},
+            {"timestamp": "2026-11-28T11:01:01Z", "type": "response_item",
+             "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn 2"}]}},
+            {"timestamp": "2026-11-28T11:01:02Z", "type": "response_item",
+             "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "reply 2"}]}},
+        ])
+        # Compacted boundary stops stale pre-compaction context tokens.
+        self.assertEqual(self.sessions.context_tokens({"kind": "codex", "id": self.SID}), 0)
+
+        # Append post-compaction usage -> cache invalidates and returns new context tokens.
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "timestamp": "2026-11-28T11:01:03Z", "type": "token_usage_record",
+                "payload": {"usage": {"input_tokens": 14500, "cached_input_tokens": 4000}},
+            }) + "\n")
+        self.assertEqual(self.sessions.context_tokens({"kind": "codex", "id": self.SID}), 14500)
+        self.sessions.flush()
+
+        # Reloaded instance hits stat-keyed disk cache without rescanning.
+        reloaded = pm_sessions.default_sessions(
+            codex_sessions=self.codex_dir,
+            cache_path=self.tmp / "cache" / "context-tokens.json",
+        )
+        with mock.patch.object(pm_sessions, "codex_context_tokens_file", side_effect=AssertionError("should hit cache")):
+            self.assertEqual(reloaded.context_tokens({"kind": "codex", "id": self.SID}), 14500)
+
+        # Pagination: --limit 2 -> --before -> --after
+        page1 = self.sessions.turns({"kind": "codex", "id": self.SID}, limit=2)
+        self.assertEqual([i["text"] for i in page1.items], ["turn 2", "reply 2"])
+        self.assertTrue(page1.earlier)
+        self.assertEqual(page1.context, 14500)
+
+        page2 = self.sessions.turns({"kind": "codex", "id": self.SID}, before=page1.from_, limit=2)
+        self.assertEqual([i["text"] for i in page2.items], ["turn 1", "reply 1"])
+        # Byte 0 holds session_meta, so paging before page2 reaches byte 0 cleanly with earlier=False.
+        self.assertTrue(page2.earlier)
+        page3 = self.sessions.turns({"kind": "codex", "id": self.SID}, before=page2.from_, limit=2)
+        self.assertEqual(page3.items, [])
+        self.assertEqual(page3.from_, 0)
+        self.assertFalse(page3.earlier)
+
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "timestamp": "2026-11-28T11:02:00Z", "type": "response_item",
+                "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "reply 3"}]},
+            }) + "\n")
+        delta = self.sessions.turns({"kind": "codex", "id": self.SID}, after=page1.offset)
+        self.assertEqual([i["text"] for i in delta.items], ["reply 3"])
+        self.assertFalse(delta.reset)
+
+    def test_codex_security_and_fallback_head_lookup(self):
+        outside = self.tmp / "escape.jsonl"
+        outside.write_text(json.dumps({"type": "session_meta", "payload": {"id": self.SID}}) + "\n", encoding="utf-8")
+        self.assertIsNone(self.sessions.transcript({"kind": "codex", "id": self.SID, "path": str(outside)}))
+        for bad in ("../escape", "a/b", "*", ".hidden"):
+            self.assertIsNone(self.sessions.transcript({"kind": "codex", "id": bad}))
+
+        # Fallback head scan finds rollout file whose filename omits sid, even when session_meta > 32 KiB
+        # (real Codex rollouts embed ~28+ KiB of base_instructions in line 0).
+        non_suffix_sid = "custom-meta-sid-99"
+        p = self.write_rollout("2026/11/28/rollout-opaque.jsonl", [
+            {"timestamp": "2026-11-28T12:00:00Z", "type": "session_meta",
+             "payload": {"session_id": non_suffix_sid, "cwd": "/tmp/x", "base_instructions": "x" * 35_000}},
+        ])
+        self.assertEqual(self.sessions.transcript({"kind": "codex", "id": non_suffix_sid}), p.resolve())
+
+        # Oversized (> 256 KiB) session_meta still extracts id via prefix fallback.
+        huge_sid = "huge-meta-sid-300k"
+        p_huge = self.write_rollout("2026/11/28/rollout-huge.jsonl", [
+            {"timestamp": "2026-11-28T12:00:01Z", "type": "session_meta",
+             "payload": {"id": huge_sid, "cwd": "/tmp/huge", "base_instructions": "y" * 300_000}},
+        ])
+        self.assertEqual(self.sessions.transcript({"kind": "codex", "id": huge_sid}), p_huge.resolve())
+
+    def test_codex_sessions_for_restart_prior_sessions_here_and_non_ascii_id(self):
+        clock = FakeClock()
+        ctx = make_ctx(self.tmp / "ctx", clock=clock, hc=FakeHc(clock=clock, server_running=False), tui=FakeTui())
+        here_dir = self.tmp / "issues-dir"
+        here_dir.mkdir()
+        link_dir = self.tmp / "issues-link"
+        link_dir.symlink_to(here_dir)
+
+        cdir = ctx.codex_sessions
+        day = cdir / "2026" / "11" / "28"
+        day.mkdir(parents=True)
+
+        old_sid = "01a22100-old0-7000-8000-000000000001"
+        new_sid = "01a22100-new0-7000-8000-000000000002"
+        pm_sid = "01a22100-pm00-7000-8000-000000000003"
+        task_id = "任务-a.2"
+
+        def write_cx(sid, cwd, user_text, mtime, *, ensure_ascii=True, big_meta=False):
+            fp = day / f"rollout-2026-11-28T18-00-00-{sid}.jsonl"
+            meta_payload = {"id": sid, "cwd": cwd}
+            if big_meta:
+                meta_payload["base_instructions"] = "b" * 35_000
+            fp.write_text("\n".join([
+                json.dumps({"timestamp": "2026-11-28T10:00:00Z", "type": "session_meta", "payload": meta_payload}),
+                json.dumps({"timestamp": "2026-11-28T10:00:01Z", "type": "response_item",
+                            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": user_text}]}},
+                           ensure_ascii=ensure_ascii),
+                json.dumps({"timestamp": "2026-11-28T10:00:02Z", "type": "token_usage_record",
+                            "payload": {"usage": {"input_tokens": 19500}}}),
+            ]) + "\n", encoding="utf-8")
+            os.utime(fp, (mtime, mtime))
+            return fp
+
+        now = datetime.datetime.fromisoformat("2026-11-28T10:00:00+00:00").timestamp()
+        # Old retired rollout (before session_since and in prior_sessions)
+        write_cx(old_sid, str(here_dir), f"pm.py update {task_id} --status review", now - 200, big_meta=True)
+        # PM rollout in same dir (must be excluded by pm_session)
+        write_cx(pm_sid, str(here_dir), f"You are {PM_SESSION_MARK}. update {task_id}", now, big_meta=True)
+        # Current rollout started via symlinked path, with 35 KiB session_meta & JSON \uXXXX escaped Chinese task id!
+        write_cx(new_sid, str(link_dir), f"任务书：完成后运行 pm.py update {task_id} --status review", now, ensure_ascii=True, big_meta=True)
+
+        task = {
+            "id": task_id, "title": "Codex 非ASCII", "project": "issues", "repo": str(here_dir),
+            "worktree": "", "in_place": str(here_dir), "status": "in_progress",
+            "worker": {"kind": "codex", "model": ""},
+            "created": "2026-11-28 17:50",
+            "session_since": now - 60,
+            "prior_sessions": [old_sid],
+        }
+        matches = list(codex_sessions_for(ctx, task, session_places_for(ctx, task)))
+        self.assertEqual([m["id"] for m in matches], [new_sid])
+        self.assertEqual(matches[0]["score"], 2)
+
+        found = find_session_for(ctx, task)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], new_sid)
+
+        # Recorded codex session resolves via find_session_for AND surfaces context_tokens in dash_state.
+        task_with_rec = {**task, "session": {"kind": "codex", "id": new_sid}}
+        found_rec = find_session_for(ctx, task_with_rec)
+        self.assertIsNotNone(found_rec)
+        self.assertEqual(found_rec["id"], new_sid)
+
+        Ledger(ctx).save(task_with_rec)
+        slug = project_slug(str(here_dir))
+        ctx.home.registrations.mkdir(parents=True, exist_ok=True)
+        (ctx.home.registrations / f"{slug}.json").write_text(json.dumps({
+            "name": pm_name(str(here_dir)), "project": "issues", "repo": str(here_dir),
+            "pane": "hc:tpm", "runtime": "hc", "terminal": "tpm", "agent": "codex",
+            "agent_session": {"kind": "codex", "id": pm_sid},
+        }))
+        st = state_view.dash_state(ctx=ctx)
+        self.assertEqual({t["id"]: t for t in st["tasks"]}[task_id]["context_tokens"], 19500)
+        self.assertEqual(st["pms"][0]["context_tokens"], 19500)
+
+
+class CodexWorkerConversationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ctx = make_ctx(tmp.name, pane="hc:t1")
+        self.repo = str(Path(tmp.name) / "project-a")
+        self.task = {"id": "task-a", "repo": self.repo, "status": "in_progress", "pane": "hc:t1",
+                     "worker": {"kind": "codex", "started_at": self.ctx.clock.time()}}
+        self.ctx.hc.terminals["t1"] = {"labels": {"task": "task-a"}, "cwd": self.repo}
+        self.ctx.codex_sessions.mkdir(parents=True)
+
+    def rollout(self, sid, prompt, offset=0, *, developer="startup", activity_offset=None, dated=True, **meta):
+        stamp = self.ctx.clock.time() + offset
+        ts = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).isoformat()
+        rows = [
+            {"type": "session_meta", "timestamp": ts, "payload": {"id": sid, "cwd": self.repo, **meta}},
+            {"type": "response_item", "payload": {"type": "message", "role": "developer",
+                                                   "content": developer}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": prompt}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": sid}},
+        ]
+        if not dated:
+            del rows[0]["timestamp"]
+        path = self.ctx.codex_sessions / f"rollout-{sid}.jsonl"
+        path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+        mtime = stamp if activity_offset is None else self.ctx.clock.time() + activity_offset
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def view(self):
+        Ledger(self.ctx).save(self.task)
+        self.ctx.out.clear()
+        project_view.cmd_project_session(argparse.Namespace(id=self.task["id"], before=None, after=None, limit=10), ctx=self.ctx)
+        return json.loads(self.ctx.out.stdout)
+
+    def test_task_id_in_opening_disambiguates_same_directory(self):
+        self.rollout("session-a", "Task ID: task-a")
+        self.rollout("session-b", "Task ID: task-a-review")
+        self.assertEqual(self.view()["items"][-1]["text"], "session-a")
+
+    def test_report_header_beats_quoted_id_and_newer_file(self):
+        self.rollout("session-a", "任务简报\n汇报（任务 #1 task-a）：")
+        self.rollout("session-b", "pm.py update task-a\nReporting (task #2 task-b):", activity_offset=10)
+        self.assertEqual(self.view()["id"], "session-a")
+
+    def test_registered_coordinator_and_claimed_worker_cannot_supply_task_transcript(self):
+        self.rollout("session-pm", "Task ID: task-a")
+        self.rollout("session-b", "Task ID: task-a")
+        self.ctx.store.change_registration("project-a", lambda _: {
+            "agent_session": {"kind": "codex", "id": "session-pm"}})
+        Ledger(self.ctx).save({**self.task, "id": "task-b", "session": {"kind": "codex", "id": "session-b"}})
+        with self.assertRaises(SystemExit):
+            self.view()
+
+    def test_unbound_task_rejects_quoted_commands_and_late_starts(self):
+        for prompt, offset in (("Example: pm.py update task-a --status review", 2),
+                               ("See pm.py update task-a", 86400),
+                               ("Task ID: task-a", 86400),
+                               ("pm.py update task-a --status review", 86400)):
+            with self.subTest(prompt=prompt, offset=offset):
+                path = self.rollout("session-b", prompt, offset)
+                with self.assertRaises(SystemExit):
+                    self.view()
+                self.assertIsNone(find_session_for(self.ctx, self.task))
+                path.unlink()
+
+    def test_legacy_escalation_before_registration_requires_exact_escalated_brief(self):
+        now = self.task["worker"].pop("started_at")
+        self.task.update(session_since=now, escalations=[{"at": self.ctx.clock.now()}])
+        prompt = "[from pm.py escalate] You take over task task-a (example)."
+        self.ctx.home.sent_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.home.sent_dir / "task-a.escalated.md").write_text(prompt)
+        self.rollout("session-old", "Task ID: task-a", -7)
+        with self.assertRaises(SystemExit):
+            self.view()
+        self.rollout("session-a", prompt, -6)
+        self.assertEqual(self.view()["items"][-1]["text"], "session-a")
+
+    def test_exact_dispatched_brief_outranks_embedded_report_sections(self):
+        sent = Workers(self.ctx).keep_sent("task-a", "[Task: example]\nReporting (task task-b):")
+        self.rollout("session-a", sent.read_text(), 2)
+        self.rollout("session-b", "Reporting (task task-a):")
+        self.assertEqual(self.view()["items"][-1]["text"], "session-a")
+
+    def test_exact_review_brief_outranks_memory_command_examples(self):
+        parent = {**self.task, "title": "Example", "branch": "branch-a", "base": "main"}
+        self.task.update(id="task-a-review", review_of="task-a")
+        prompt = Reviews(self.ctx).brief(parent, self.task["id"], self.repo)
+        prompt += "\n## Memory\nExample: pm.py update task-b --status review"
+        sent = self.ctx.home.sent(self.task["id"])
+        sent.parent.mkdir(parents=True, exist_ok=True)
+        sent.write_text(prompt)
+        self.rollout("session-a", prompt, 2)
+        self.rollout("session-b", "Reporting (task task-a-review):")
+        self.assertEqual(self.view()["items"][-1]["text"], "session-a")
+
+    def test_binding_rejects_current_and_retired_pm_and_other_worker_sessions(self):
+        self.ctx.store.change_registration("project-a", lambda _: {
+            "agent_session": {"kind": "codex", "id": "session-pm"}, "retired_sessions": ["session-retired"]})
+        Ledger(self.ctx).save({**self.task, "id": "task-b", "session": {"kind": "codex", "id": "session-b"}})
+        Ledger(self.ctx).save(self.task)
+        workers = Workers(self.ctx)
+        for sid in ("session-pm", "session-retired", "session-b"):
+            with self.subTest(sid=sid):
+                path = self.rollout(sid, "task-a")
+                self.ctx.env["CODEX_THREAD_ID"] = sid
+                workers.remember_session(self.task)
+                self.assertNotIn("session", self.task)
+                workers.remember_worker_session(str(path), sid, self.repo)
+                self.assertNotIn("session", self.ctx.store.task("task-a"))
+
+    def test_bound_id_can_read_legacy_canonical_filename_without_header(self):
+        path = self.rollout("session-a", "Task ID: task-a")
+        rows = path.read_text().splitlines()
+        path.unlink()
+        renamed = path.with_name("rollout-2000-01-01T00-00-00-session-a.jsonl")
+        renamed.write_text("\n".join(rows[1:]) + "\n")
+        self.task["session"] = {"kind": "codex", "id": "session-a"}
+        self.assertEqual(self.view()["items"][-1]["text"], "session-a")
+
+    def test_nearest_matching_brief_uses_creation_time_and_rejects_a_tie(self):
+        brief = Path(self.repo).with_suffix(".md")
+        brief.write_text("Check example input")
+        self.task["brief"] = str(brief)
+        self.rollout("session-a", '<hc from="t1">Check example input</hc>', 3, activity_offset=50)
+        self.rollout("session-b", "Check example input", 35)
+        self.rollout("session-e", "Check example input", 90)
+        self.rollout("session-c", "Check example input", 0, source={"subagent": {}})
+        self.assertEqual(self.view()["items"][-1]["text"], "session-a")
+        self.rollout("session-d", "Check example input", 3)
+        with self.assertRaises(SystemExit):
+            self.view()
+        self.assertIsNone(find_session_for(self.ctx, self.task))
+
+    def test_later_mentions_and_unrelated_openings_do_not_match(self):
+        path = self.rollout("session-b", "Discuss task-a and task-a-review", developer="pm.py update task-a")
+        with path.open("a") as stream:
+            stream.write(json.dumps({"type": "event_msg", "payload": {"type": "user_message",
+                                                                      "message": "Reporting (task task-a):"}}))
+        stamp = self.ctx.clock.time() + 1
+        os.utime(path, (stamp, stamp))
+        self.assertIsNone(find_session_for(self.ctx, self.task))
+
+    def test_shared_prompt_requires_unique_task_as_well_as_unique_rollout(self):
+        self.task["prompt"] = "Check example input"
+        self.rollout("session-a", self.task["prompt"], 1)
+        peer = {**self.task, "id": "task-b"}
+        Ledger(self.ctx).save(peer)
+        with self.assertRaises(SystemExit):
+            self.view()
+        peer["worker"] = {"kind": "codex", "started_at": self.ctx.clock.time() + 90}
+        Ledger(self.ctx).save(peer)
+        self.assertEqual(self.view()["id"], "session-a")
+
+    def test_missing_opening_time_cannot_break_ties_and_old_session_cannot_reenter(self):
+        self.task["session_since"] = self.task["worker"].pop("started_at")
+        self.rollout("session-old", "Task ID: task-a", -120, activity_offset=1)
+        with self.assertRaises(SystemExit):
+            self.view()
+        self.rollout("session-a", "Task ID: task-a", 2)
+        self.rollout("session-b", "Task ID: task-a", 30, dated=False)
+        with self.assertRaises(SystemExit):
+            self.view()
+        self.task["prior_sessions"] = ["session-b"]
+        self.assertEqual(self.view()["id"], "session-a")
+
+    def test_ledger_write_binds_only_own_verified_root_thread(self):
+        self.rollout("session-a", "task-a")
+        self.rollout("session-child", "task-a", source={"subagent": {}})
+        workers = Workers(self.ctx)
+        Ledger(self.ctx).save(self.task)
+        self.ctx.env["CODEX_THREAD_ID"] = "session-child"
+        workers.remember_session(self.task)
+        self.assertNotIn("session", self.task)
+        self.ctx.env["CODEX_THREAD_ID"] = "session-a"
+        self.ctx.hc.terminals["t1"]["labels"] = {"task": "task-b"}
+        workers.remember_session(self.task)
+        self.assertNotIn("session", self.task)
+        self.ctx.hc.terminals["t1"]["labels"] = {"task": "task-a"}
+        workers.remember_session(self.task)
+        self.assertEqual(self.task["session"]["id"], "session-a")
+
+    def test_hook_binds_verified_id_and_reader_ignores_stale_path(self):
+        right = self.rollout("session-a", "task-a")
+        wrong = self.rollout("session-b", "task-b")
+        Ledger(self.ctx).save(self.task)
+        workers = Workers(self.ctx)
+        workers.remember_worker_session(str(wrong), "session-a", self.repo)
+        self.assertNotIn("session", self.ctx.store.task("task-a"))
+        payload = {"session_id": "session-a", "transcript_path": str(right), "cwd": self.repo}
+        with mock.patch.object(hooks, "read_hook_stdin", return_value=payload):
+            hooks.cmd_hook_session_start(argparse.Namespace(), ctx=self.ctx)
+        self.task = self.ctx.store.task("task-a")
+        self.assertEqual(self.task["session"]["id"], "session-a")
+        self.task["session"]["path"] = str(wrong)
+        self.assertEqual(self.view()["items"][-1]["text"], "session-a")
+        right.unlink()
+        with self.assertRaisesRegex(SystemExit, "transcript not found"):
+            self.view()
+
+
+class PiSessionsTests(unittest.TestCase):
+    SID = "01a2263a-ecec-727c-a073-efc72e0622dc"
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.pi_sessions = self.tmp / ".pi" / "agent" / "sessions"
+        self.pi_sessions.mkdir(parents=True)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.work = self.home / ".dudu" / "quick" / "q-20261129-9042" / "work"
+        self.work.mkdir(parents=True)
+        self.sessions = pm_sessions.default_sessions(
+            pi_sessions=self.pi_sessions,
+            home=str(self.home),
+            cache_path=self.tmp / "cache.json",
+        )
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _write_pi(self, rows, *, sid=None, cwd=None, folder=None, fname=None):
+        eff_sid = sid or self.SID
+        eff_cwd = str(cwd or self.work)
+        eff_folder = folder or pm_sessions.pi_folder(eff_cwd)
+        eff_name = fname or f"2026-11-29T07-35-25-677Z_{eff_sid}.jsonl"
+        dest = self.pi_sessions / eff_folder / eff_name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        return dest
+
+    def test_pi_folder_encoding_preserves_dots_and_replaces_slashes(self):
+        self.assertEqual(
+            pm_sessions.pi_folder("/Users/alice/.dudu/quick/q-20261129-9042/work"),
+            "--Users-alice-.dudu-quick-q-20261129-9042-work--",
+        )
+        self.assertEqual(pm_sessions.pi_folder("/Users/alice"), "--Users-alice--")
+        self.assertEqual(pm_sessions.pi_folder(r"C:\Users\alice\.dudu"), "--C--Users-alice-.dudu--")
+
+    def test_pi_turns_tool_pairing_thinking_context_and_pagination(self):
+        path = self._write_pi([
+            {"type": "session", "version": 3, "id": self.SID, "timestamp": "2026-11-29T07:35:25.677Z", "cwd": str(self.work)},
+            {"type": "model_change", "id": "m1", "timestamp": "2026-11-29T07:35:25.700Z", "modelId": "grok/grok-4.6"},
+            {"type": "message", "id": "sys1", "timestamp": "2026-11-29T07:35:25.800Z", "message": {"role": "system", "content": "sys"}},
+            {"type": "message", "id": "u1", "timestamp": "2026-11-29T07:35:26.000Z",
+             "message": {"role": "user", "content": [{"type": "text", "text": "Check files"}]}},
+            {"type": "message", "id": "a1", "timestamp": "2026-11-29T07:35:27.000Z",
+             "message": {
+                 "role": "assistant",
+                 "content": [
+                     {"type": "thinking", "thinking": "Inspect workspace first."},
+                     {"type": "toolCall", "id": "call_1", "name": "bash", "arguments": {"command": "ls -la"}},
+                 ],
+                 "usage": {"input": 16000, "cacheRead": 500, "cacheWrite": 230, "output": 40},
+             }},
+            {"type": "message", "id": "tr1", "timestamp": "2026-11-29T07:35:28.000Z",
+             "message": {
+                 "role": "toolResult",
+                 "toolCallId": "call_1",
+                 "toolName": "bash",
+                 "content": [{"type": "text", "text": "total 0"}],
+                 "isError": False,
+             }},
+            {"type": "message", "id": "a2", "timestamp": "2026-11-29T07:35:29.000Z",
+             "message": {
+                 "role": "assistant",
+                 "content": [{"type": "text", "text": "The directory is empty."}],
+                 "usage": {"input": 17000, "cacheRead": 1000, "cacheWrite": 0, "output": 20},
+             }},
+        ])
+
+        lookup = {"kind": "pi", "id": self.SID, "hints": [str(self.work)]}
+        self.assertEqual(self.sessions.transcript(lookup), path.resolve())
+        self.assertEqual(self.sessions.context_tokens(lookup), 18000)
+
+        turns = self.sessions.turns(lookup, limit=20)
+        self.assertEqual(turns.kind, "pi")
+        self.assertEqual(turns.id, self.SID)
+        self.assertEqual(turns.started, "2026-11-29T07:35:26.000Z")
+        self.assertEqual(turns.ended, "2026-11-29T07:35:29.000Z")
+        self.assertEqual(turns.context, 18000)
+        self.assertEqual([it["type"] for it in turns.items], ["user", "thinking", "tool", "text"])
+        self.assertEqual(turns.items[0]["text"], "Check files")
+        self.assertEqual(turns.items[1]["text"], "Inspect workspace first.")
+        self.assertEqual(turns.items[2]["name"], "bash")
+        self.assertEqual(turns.items[2]["input"], "ls -la")
+        self.assertEqual(turns.items[2]["output"], "total 0")
+        self.assertFalse(turns.items[2]["error"])
+        self.assertEqual(turns.items[3]["text"], "The directory is empty.")
+
+        # Pagination: before & after
+        tail = self.sessions.turns(lookup, limit=1)
+        self.assertTrue(tail.earlier)
+        self.assertEqual([it["text"] for it in tail.items], ["The directory is empty."])
+        older = self.sessions.turns(lookup, before=tail.from_, limit=10)
+        self.assertTrue(any(it["type"] == "user" and it["text"] == "Check files" for it in older.items))
+
+        # Appending a new turn is returned cleanly by `after`
+        with open(path, "ab") as f:
+            f.write((json.dumps({
+                "type": "message", "id": "u2", "timestamp": "2026-11-29T07:36:00.000Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "Thanks!"}]},
+            }) + "\n").encode("utf-8"))
+        since = self.sessions.turns(lookup, after=turns.offset)
+        self.assertEqual([it["text"] for it in since.items], ["Thanks!"])
+        self.assertFalse(since.reset)
+
+        # Compaction resets context_tokens when no subsequent assistant usage follows
+        with open(path, "ab") as f:
+            f.write((json.dumps({"type": "compaction", "id": "cmp1", "timestamp": "2026-11-29T07:37:00.000Z"}) + "\n").encode("utf-8"))
+        self.assertEqual(self.sessions.context_tokens(lookup), 0)
+
+        # Outside root / cross-kind rejected
+        outside = self.tmp / "escape.jsonl"
+        outside.write_text("{}\n", encoding="utf-8")
+        self.assertIsNone(self.sessions.transcript({"kind": "pi", "id": "missing-sid", "path": str(outside)}))
+        self.assertIsNone(self.sessions.transcript({"kind": "pi", "path": str(outside)}))
+        self.assertIsNone(self.sessions.transcript({"kind": "agy", "id": self.SID, "path": str(path)}))
 
 
 if __name__ == "__main__":

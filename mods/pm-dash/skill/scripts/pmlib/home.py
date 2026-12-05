@@ -17,6 +17,9 @@ def project_slug(repo: str | Path) -> str:
     return re.sub(r"[^a-z0-9_-]+", "-", Path(repo).resolve().name.lower()).strip("-")[:28] or "project"
 
 
+QUICK_ID_RE = re.compile(r"^q-[a-z0-9][a-z0-9-]{2,60}$")
+
+
 from . import context  # noqa: E402 - import after project_slug so store <- home <- context <- procs <- store has no cycle
 
 
@@ -204,6 +207,57 @@ class ProjectFiles:
         return self.helpers / owner_dir
 
 
+class QuickSessionFiles:
+    """Every path inside one `quick/<id>/` folder. Paths only: properties do not touch disk."""
+
+    def __init__(self, root: Path | str) -> None:
+        self.root = Path(root)
+
+    def __fspath__(self) -> str:
+        return str(self.root)
+
+    def __truediv__(self, other: str | Path) -> Path:
+        return self.root / other
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, QuickSessionFiles):
+            return self.root == other.root
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"QuickSessionFiles({str(self.root)!r})"
+
+    def ensure(self) -> Path:
+        """Create the quick session directory and its exclusive `work/` sandbox, returning `self.root`."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.work.mkdir(parents=True, exist_ok=True)
+        return self.root
+
+    @property
+    def session(self) -> Path:
+        return self.root / "session.json"
+
+    @property
+    def session_lock(self) -> Path:
+        return self.root / "session.lock"
+
+    @property
+    def prompts(self) -> Path:
+        return self.root / "prompts.jsonl"
+
+    @property
+    def settings(self) -> Path:
+        return self.root / "settings.json"
+
+    @property
+    def attachments(self) -> Path:
+        return self.root / "attachments"
+
+    @property
+    def work(self) -> Path:
+        return self.root / "work"
+
+
 class Home:
     """Where things are in a ledger home. Paths only: nothing here reads or writes the disk.
 
@@ -314,6 +368,10 @@ class Home:
         return self.root / "mcp"
 
     @property
+    def quick(self) -> Path:
+        return self.root / "quick"
+
+    @property
     def tokens(self) -> Path:
         return self.root / "tokens"
 
@@ -347,6 +405,43 @@ class Home:
         """A project's `ProjectFiles` resolved from its repository path."""
         return self.project(project_slug(repo))
 
+    def quick_session(self, qid: str) -> QuickSessionFiles:
+        """A quick session's `QuickSessionFiles`: `quick/<id>/`."""
+        return QuickSessionFiles(self.quick / qid)
+
+    def is_owned_quick_work(self, path: str | Path | None, *, remote: bool = False) -> bool:
+        """True only when `path` is a managed QuickSession sandbox `<quick_root>/<valid_qid>/work`.
+
+        For local paths (`remote=False`), resolves symlinks and strictly requires `path` to be
+        `<self.quick.resolve()>/<valid_qid>/work`. For remote paths (`remote=True`), validates the
+        canonical remote POSIX layout `.../.dudu/quick/<valid_qid>/work` (or `.claude/pm/quick/...`)
+        with no `..` traversal segments.
+        """
+        if not path:
+            return False
+        raw = str(path).strip()
+        if not raw or "\x00" in raw:
+            return False
+        if remote:
+            if not raw.startswith("/"):
+                return False
+            parts = [p for p in raw.rstrip("/").split("/") if p]
+            if ".." in parts:
+                return False
+            if len(parts) >= 4 and parts[-4] == ".dudu" and parts[-3] == "quick" and parts[-1] == "work":
+                return bool(QUICK_ID_RE.match(parts[-2]))
+            if (len(parts) >= 5 and parts[-5] == ".claude" and parts[-4] == "pm"
+                    and parts[-3] == "quick" and parts[-1] == "work"):
+                return bool(QUICK_ID_RE.match(parts[-2]))
+            return False
+        try:
+            target = Path(raw).resolve()
+            quick_root = self.quick.resolve()
+            rel = target.relative_to(quick_root)
+        except (OSError, ValueError):
+            return False
+        return len(rel.parts) == 2 and bool(QUICK_ID_RE.match(rel.parts[0])) and rel.parts[1] == "work"
+
     def memory_dir(self, repo: str | Path | None = None) -> Path:
         """The project's memory folder, or the personal one (`repo` is None)."""
         return self.project_for(repo).memory if repo else self.memory
@@ -359,6 +454,9 @@ class Home:
 
     def wait_file(self, task_id: str) -> Path:
         return self.waits / f"{task_id}.json"
+
+    def deliver_wake(self, slug: str) -> Path:
+        return self.locks / f"deliver-{slug}.wake"
 
     def lock(self, name: str) -> Path:
         return self.locks / f"{name}.lock"

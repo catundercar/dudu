@@ -135,15 +135,15 @@ test('an exited PM terminal is not matched as live; a live PM terminal takes ove
 test('archived projects leave the list for the fold, newest first; waiting comes from counts', () => {
   const state = { pms: [
     { name: 'pm-dudu', project: 'dudu', status: 'working', archived: null, counts: { waiting: 0 } },
-    { name: 'pm-homenet', project: 'homenet', archived: '2026-10-31' },
+    { name: 'pm-proj-b', project: 'proj-b', archived: '2026-10-31' },
     { name: 'pm-dsh-dudu', project: 'dsh-dudu', archived: '2026-11-04 10:12' },
     { name: 'pm-liquid', project: 'appkit', counts: { waiting: 2 } },
     { name: 'pm-hub', project: 'hub' },
-  ], tasks: [{ id: 'x', pm: 'pm-hub', status: 'blocked' }, { id: 'y', pm: 'pm-homenet', status: 'paused' }] };
+  ], tasks: [{ id: 'x', pm: 'pm-hub', status: 'blocked' }, { id: 'y', pm: 'pm-proj-b', status: 'paused' }] };
   const { active, archived } = splitArchived(pmRows(state, {}, [], []));
   assert.deepEqual(active.map(r => r.label).sort(), ['appkit', 'dudu', 'hub']);
   assert.ok(active.every(r => !r.label.startsWith('PM-')));
-  assert.deepEqual(archived.map(r => [r.label, archivedDay(r.archived)]), [['dsh-dudu', '11-04'], ['homenet', '10-31']]);
+  assert.deepEqual(archived.map(r => [r.label, archivedDay(r.archived)]), [['dsh-dudu', '11-04'], ['proj-b', '10-31']]);
   assert.deepEqual(active.map(r => [r.label, r.waiting]).sort(), [['appkit', 2], ['dudu', 0], ['hub', 1]]);
   // Without counts (older pm.py), review threads fold before counting waiting so a task and its review count once.
   const old = {
@@ -377,7 +377,7 @@ test('pm-list excludes background-shell-only working status and calibrates remot
     tasks: [],
     events: [{ pm: 'pm-a', at: '2026-11-23 09:55:00' }],
   };
-  const [row] = pmRows({}, { studio: remoteState }, [term('studio/t1')], []);
+  const [row] = pmRows({}, { 'remote-a': remoteState }, [term('remote-a/t1')], []);
   assert.equal(row.seed, trueUtcMs - 5 * 60_000);
 });
 
@@ -555,7 +555,7 @@ test('Plan A herdr-lists drawer: weight:1 when hidden, px when expanded, live sp
   view.render(cx);
   assert.equal(runs[0][0], 'layout.resize');
   assert.equal(runs[0][1].id, 'pm-list');
-  assert.equal(runs[0][1].px, list.listHeight(1, false, false) + list.DRAWER_ROW);
+  assert.equal(runs[0][1].px, list.listHeight(1, false, true) + list.DRAWER_ROW);
   assert.deepEqual(rendered.get('pm-herdr-lists-hide')?.texts, ['Hide']);
   rendered.get('pm-herdr-lists-toggle').hover(true, cx);
   rendered.clear(); popups.clear();
@@ -791,4 +791,160 @@ test('Windows client PmList reloads remote-states.json on remote cache signal/wa
   view.open(duduRow);
   assert.deepEqual(sharedCalls, [['pm-project', { pm: '198.51.100.10/pm-dudu', machine: '198.51.100.10' }]]);
   assert.deepEqual(runs.at(-1), ['layout.select', { stack: 'pm-stage', child: 'pm-project' }]);
+});
+
+test('parseRemoteStates accepts both pm-nav envelope and bare daemon map, and PmList keeps display_name without flickering', async () => {
+  const devState = {
+    pms: [{ name: 'pm-issues', project: 'issues', display_name: '工单系统', space_name: '工单系统', pane: 'hc:t10z', status: 'idle' }],
+    tasks: [],
+    events: [],
+  };
+  assert.deepEqual(list.parseRemoteStates(JSON.stringify({ at: 1, states: { dev: devState } })), { dev: devState });
+  assert.deepEqual(list.parseRemoteStates(JSON.stringify({ dev: devState })), { dev: devState });
+  assert.deepEqual(list.remotePmStates(JSON.stringify({ dev: devState })), { dev: devState });
+  assert.deepEqual(list.parseRemoteStates(JSON.stringify({ at: 1, states: {} })), {});
+  assert.deepEqual(list.parseRemoteStates('{}'), {});
+  for (const invalid of [null, undefined, '', '{', 'null', '[]', '{"states":[]}', '{"at":1}', '{"error":"oops"}']) {
+    assert.equal(list.parseRemoteStates(invalid), null, `invalid payload: ${String(invalid)}`);
+  }
+
+  const source = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import [\s\S]*?;$/gm, '').replace('export default class PmList', 'class PmList');
+  const terms = [term('dev/t10z', { labels: { pm: 'issues' }, status: 'done' })];
+  let cacheMode = 'envelope';
+  const cx = {
+    spawn: fn => Promise.resolve().then(() => fn(cx)),
+    timer: { every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) },
+    notify: () => {},
+  };
+  const bindings = {
+    ...list, View: class {}, div: () => {}, svg: () => {}, image: () => {}, v_flex: () => {}, h_flex: () => {},
+    theme: () => ({}), home: () => '/h', appHome: () => '/a',
+    exec: async () => ({ code: 0, stdout: '/h/.dudu', stderr: '' }),
+    readTextFile: async path => {
+      if (path !== '/h/.dudu/cache/remote-states.json') return '';
+      if (cacheMode === 'envelope') return JSON.stringify({ at: Date.now(), states: { dev: devState } });
+      if (cacheMode === 'bare') return JSON.stringify({ dev: devState });
+      if (cacheMode === 'corrupt') return '{truncated';
+      if (cacheMode === 'io-error') throw new Error('EAGAIN');
+      if (cacheMode === 'empty') return JSON.stringify({ at: Date.now(), states: {} });
+      return '';
+    },
+    watchFolder: () => new Promise(() => {}),
+    layout: () => ({ id: 'root', children: [] }), run: () => {},
+    terminals: () => terms, agents: () => [], panes: () => [],
+    shared: () => null, setShared: () => {}, openOverlay: () => {},
+    execPython: async () => ({ code: 0, stdout: JSON.stringify({ home: '/h/.dudu', lang: 'zh', pms: [], tasks: [], events: [] }) }),
+    localStorage: { setItem() {}, getItem() { return null; } },
+  };
+  const PmList = new Function(...Object.keys(bindings), `${source}; return PmList;`)(...Object.values(bindings));
+  const view = new PmList();
+  view.init({}, cx);
+  for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
+
+  const labelNow = () => list.allPmRows(view.state, view.remote, terms, []).map(r => [r.key, r.label, Boolean(r.unregistered)]);
+  assert.deepEqual(labelNow(), [['dev/pm-issues', '工单系统', false]]);
+
+  // When dudu-daemon overwrites remote-states.json with bare `{ dev: state }`, display_name stays intact.
+  cacheMode = 'bare';
+  await view.readRemoteCache('/h/.dudu');
+  assert.deepEqual(labelNow(), [['dev/pm-issues', '工单系统', false]]);
+
+  // Transient corrupt JSON or read error retains the last good remote snapshot instead of dropping to `issues`.
+  cacheMode = 'corrupt';
+  await view.readRemoteCache('/h/.dudu');
+  assert.deepEqual(labelNow(), [['dev/pm-issues', '工单系统', false]]);
+
+  cacheMode = 'io-error';
+  await view.readRemoteCache('/h/.dudu');
+  assert.deepEqual(labelNow(), [['dev/pm-issues', '工单系统', false]]);
+
+  // Explicit empty state clears remote machines once disconnected.
+  cacheMode = 'empty';
+  await view.readRemoteCache('/h/.dudu');
+  assert.deepEqual(labelNow(), [['terminal:dev/t10z', 'issues', true]]);
+});
+
+test('pm-list consumes Layer 0 golden contract fixtures and validates contract_version', () => {
+  const fixturesDir = new URL('../pm-dash/skill/scripts/pmlib/contracts/fixtures/', import.meta.url);
+  const stateDoc = JSON.parse(readFileSync(new URL('state.fixture.json', fixturesDir), 'utf8'));
+  const remoteRaw = readFileSync(new URL('remote-states.fixture.json', fixturesDir), 'utf8');
+  const remoteDoc = JSON.parse(remoteRaw);
+
+  assert.equal(stateDoc.contract_version, 1);
+  assert.equal(remoteDoc.contract_version, 1);
+  for (const pm of stateDoc.pms) {
+    assert.equal(typeof pm.worktrees, 'string');
+    assert.ok(Array.isArray(pm.folders));
+  }
+
+  const parsedRemote = list.parseRemoteStates(remoteRaw);
+  assert.ok(parsedRemote && parsedRemote['dev-box']);
+  assert.equal(list.parseRemoteStates(JSON.stringify({ contract_version: 0, at: 1, states: {} })), null);
+  assert.equal(list.parseRemoteStates(JSON.stringify({ contract_version: '1', at: 1, states: {} })), null);
+
+  const rows = list.allPmRows(stateDoc, parsedRemote, [], []);
+  assert.equal(rows.length, 4);
+  const remoteAlpha = rows.find(r => r.key === 'dev-box/pm-alpha');
+  assert.ok(remoteAlpha);
+  assert.equal(remoteAlpha.label, 'Alpha App');
+  assert.equal(remoteAlpha.waiting, 1);
+});
+
+test('pm-list shows quiet PM header and clears PM row highlight while No Workspace is active', () => {
+  assert.equal(list.isQuickViewing({ active: 'pm-project' }, { mode: 'quick' }), true);
+  assert.equal(list.isQuickViewing({ active: 'pm-project' }, { pm: 'pm-dudu' }), false);
+  assert.equal(list.isQuickViewing({ active: 'work' }, { mode: 'quick' }), false);
+
+  const source = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import .*;$/gm, '').replace('export default class PmList', 'class PmList');
+  const rendered = new Map();
+  const element = () => {
+    const rec = { id: '', texts: [], selectedBg: false };
+    const node = new Proxy(rec, {
+      get(target, prop) {
+        if (prop === 'id') return v => { target.id = v; rendered.set(v, target); return node; };
+        if (prop === 'child') return c => { if (typeof c === 'string') target.texts.push(c); return node; };
+        if (prop === 'bg') return c => { if (c === '#333') target.selectedBg = true; return node; };
+        if (prop === 'when') return (cond, fn) => (cond ? fn(node) : node);
+        return () => node;
+      },
+    });
+    return node;
+  };
+  const tree = {
+    id: 'root',
+    children: [
+      { id: 'sidebar', children: [{ id: 'sidebar-lists', children: [
+        { id: 'pm-nav', type: 'block', content: { mod: 'pm-nav' } },
+        { id: 'pm-list', type: 'block', content: { mod: 'pm-list' } },
+      ] }] },
+      { id: 'pm-stage', type: 'stack', active: 'pm-project', children: [{ id: 'pm-project' }] },
+    ],
+  };
+  let curProjectShared = { mode: 'quick', quickId: 'q-1' };
+  const bindings = {
+    ...list, View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element, Popup: { new: () => element() },
+    theme: () => ({ chrome: '#111', surface: '#1a1a1a', raised: '#222', border: '#333', hover: '#2a2a2a', selected: '#333', foreground: '#eee', muted: '#999', dim: '#666', working: '#3fb950', blocked: '#f85149', accent: '#58a6ff' }),
+    home: () => '/h', appHome: () => '/a', exec: async () => ({}), readTextFile: async () => '',
+    watchFolder: async () => {}, layout: () => tree, run: () => {},
+    terminals: () => [], agents: () => [], panes: () => [], spaces: () => [],
+    shared: k => (k === 'pm-project' ? curProjectShared : k === 'layout' ? 'dudu' : null),
+    setShared: () => {}, openOverlay: () => {}, keys: () => [], window: () => ({ platform: 'macos' }),
+    execPython: async () => ({}), localStorage: { setItem() {}, getItem() { return null; } },
+  };
+  const PmList = new Function(...Object.keys(bindings), `${source}; return PmList;`)(...Object.values(bindings));
+  const view = new PmList();
+  Object.assign(view, {
+    state: { lang: 'zh', pms: [{ name: 'pm-dudu', project: 'dudu', status: 'idle' }], events: [] },
+    remote: {}, changed: {}, folded: true, compact: false, narrow: false, hover: null, drawerHover: false, error: '',
+  });
+  view.render({ notify() {} });
+  assert.ok(rendered.get('pm-list-header'), 'quiet PM header renders');
+  assert.equal(rendered.get('pm-pm-dudu').selectedBg, false, 'PM row is not highlighted during No Workspace mode');
+
+  curProjectShared = { pm: 'pm-dudu' };
+  rendered.clear();
+  view.render({ notify() {} });
+  assert.equal(rendered.get('pm-pm-dudu').selectedBg, true, 'PM row highlights when viewing that PM');
 });

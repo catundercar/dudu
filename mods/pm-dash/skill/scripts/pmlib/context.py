@@ -178,6 +178,7 @@ class DeliverWatcher:
     name: str
     terminals: Any = None
     look: Any = None
+    watched_files: Any = None
 
 
 @dataclass

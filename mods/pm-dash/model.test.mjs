@@ -2,11 +2,11 @@ import test from 'node:test';
 import { summary, waitingCount, navText, estimateTextWidth, focusKey, shouldReturnToWork, ENSURE_DIR_PY, remoteCacheSig, WRITE_REMOTE_CACHE } from '../pm-nav/model.js';
 import * as nav from '../pm-nav/model.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { setupState, shouldRecheckSetup, layout, boardFrame, fitBoard, withAlpha, solidText, isDarkTheme, cleanTaskLog, hoverCardPosition, tooltipLayout, mergeStates, cachedRemoteStates, newEvents, pointAt, terminalFor, terminalTargetFor, focusPlan, pmId, taskId, counts, eventText, word, label, taskSteps, taskDependencies, taskNumber, formatTaskNumber, DROPPED, disconnected, isClosedTask, taskStatusText, pmColor, wireFlows, reviewWorking, sampleWire, arcHops, PACKET_SPEED, PACKET_STEP, LEDGER_HOME_SH, PM_SCRIPTS, remoteStateCommand, pmStatusText, scopeState, projectCards, projectCounts, countChips, pageTotals, unclaimedBlocked, startArgv, folderName, ledgerOpen, lastPmLine, boardGroups, endedList, endedDays, endedTime, previousDay, TOKENS_EXPANDED_KEY, readTokensExpanded, writeTokensExpanded, parseTokenAnalytics, formatTokens, formatUsd, formatPct, formatCompactInt, selectTokenScope, filterTokenSlice, sparklineBars, KINDS, AGENT_NAMES, remotePmArgv, REMOTE_PROBE_SH, REMOTE_LIST_DIRS_SH, REMOTE_MKDIR_SH, parseRemoteProbe, parseRemoteDirs, normalizeMachines, initialMachineForDialog, addFolderEntry, removeFolderEntry, canSubmitNewProject, shouldCloseSpaceAfterArchive, resolveRestoreSpace } from './model.js';
+import { setupState, shouldRecheckSetup, layout, boardFrame, fitBoard, withAlpha, solidText, isDarkTheme, cleanTaskLog, hoverCardPosition, tooltipLayout, mergeStates, cachedRemoteStates, newEvents, pointAt, terminalFor, terminalTargetFor, focusPlan, pmId, taskId, counts, eventText, dashWord as word, label, taskSteps, taskDependencies, taskNumber, formatTaskNumber, DROPPED, disconnected, isClosedTask, taskStatusText, pmColor, wireFlows, reviewWorking, sampleWire, arcHops, PACKET_SPEED, PACKET_STEP, LEDGER_HOME_SH, PM_SCRIPTS, remoteStateCommand, pmStatusText, scopeState, projectCards, projectCounts, countChips, pageTotals, unclaimedBlocked, startArgv, folderName, ledgerOpen, lastPmLine, boardGroups, endedList, endedDays, endedTime, previousDay, TOKENS_EXPANDED_KEY, readTokensExpanded, writeTokensExpanded, parseTokenAnalytics, formatTokens, formatUsd, formatPct, formatCompactInt, selectTokenScope, filterTokenSlice, sparklineBars, KINDS, AGENT_NAMES, remotePmArgv, REMOTE_PROBE_SH, REMOTE_LIST_DIRS_SH, REMOTE_MKDIR_SH, parseRemoteProbe, parseRemoteDirs, normalizeMachines, initialMachineForDialog, addFolderEntry, removeFolderEntry, canSubmitNewProject, shouldCloseSpaceAfterArchive, resolveRestoreSpace } from './model.js';
 import { renderStepsCard, renderDepsCard } from './steps.js';
 
 const setupSummary = (installed = [], ready = [], outdated = []) =>
@@ -232,27 +232,27 @@ test('both mods read other machines with the same command and follow the ledger 
     await drain();
     assert.deepEqual(calls[1], { program: 'hc', args: ['exec', '--on', 'box', remoteStateCommand()] }, file);
     // The watcher follows `home`; repeating the same home keeps one watcher per subdir, a new one re-arms.
+    const subdirs = file === '../pm-nav/main.js' ? ['tasks', 'pms', 'quick'] : ['tasks', 'pms'];
     mod.ledgerHome = '';
     mod.setLedgerHome('/test home/.dudu', cx);
     mod.setLedgerHome('/test home/.dudu', cx);
     await Promise.resolve();
-    assert.deepEqual(watched, ['/test home/.dudu/tasks', '/test home/.dudu/pms'], file);
-    wakes.shift()(); // /tasks change
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(refreshed, 1, file);
-    assert.deepEqual(watched, ['/test home/.dudu/tasks', '/test home/.dudu/pms', '/test home/.dudu/tasks'], file);
-    wakes.shift()(); // /pms change (e.g. project rename)
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(refreshed, 2, file);
-    assert.deepEqual(watched, ['/test home/.dudu/tasks', '/test home/.dudu/pms', '/test home/.dudu/tasks', '/test home/.dudu/pms'], file);
+    const expected = subdirs.map(d => `/test home/.dudu/${d}`);
+    assert.deepEqual(watched, expected, file);
+    for (let i = 0; i < subdirs.length; i++) {
+      wakes.shift()(); // /tasks, /pms, (and /quick for pm-nav) change
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(refreshed, i + 1, file);
+      expected.push(`/test home/.dudu/${subdirs[i]}`);
+      assert.deepEqual(watched, expected, file);
+    }
     mod.setLedgerHome('/test home/.claude/pm', cx);
     await Promise.resolve();
-    assert.deepEqual(watched.slice(-2), ['/test home/.claude/pm/tasks', '/test home/.claude/pm/pms'], file);
-    wakes.shift()(); // old /tasks watcher wakes once more, then stops without refreshing
-    wakes.shift()(); // old /pms watcher wakes once more, then stops without refreshing
+    assert.deepEqual(watched.slice(-subdirs.length), subdirs.map(d => `/test home/.claude/pm/${d}`), file);
+    for (let i = 0; i < subdirs.length; i++) wakes.shift()(); // old watchers wake once more, then stop without refreshing
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(refreshed, 2, file);
-    assert.equal(watched.length, 6, file);
+    assert.equal(refreshed, subdirs.length, file);
+    assert.equal(watched.length, subdirs.length * 3, file);
   }
 });
 
@@ -575,11 +575,11 @@ test('cache writer creates directories, skips unchanged states, and replaces cha
     assert.equal(statSync(path).mtimeMs, modified);
     assert.equal(cachedRemoteStates(original, 2_000_000), null); // No timestamp-only renewal.
     write({}, 2_000_001);
-    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { at: 2_000_001, states: {} });
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { contract_version: 1, at: 2_000_001, states: {} });
     writeFileSync(path, '{broken');
     write(states, 2_000_002);
     assert.deepEqual(cachedRemoteStates(readFileSync(path, 'utf8'), 2_000_002), states);
-    assert.deepEqual(readdirSync(dirname(path)), ['remote-states.json']);
+    assert.deepEqual(readdirSync(dirname(path)).sort(), ['.remote-states.lock', 'remote-states.json']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1104,14 +1104,14 @@ test('navigation summary counts ledger task states, not worker activity or close
 
 test('what waits on the entry is the sum of the listed projects\' badges', () => {
   // As `pm.py state` gives it: OldName's tasks sit in appkit's repo, so they count
-  // there; homenet has no PM and is not in the list, so its blocked tasks are not counted.
+  // there; proj-b has no PM and is not in the list, so its blocked tasks are not counted.
   const state = { pms: [
     { name: 'pm-dudu', counts: { waiting: 1 } }, { name: 'pm-appkit', counts: { waiting: 3 } },
     { name: 'pm-old', archived: '2026-10-31', counts: { waiting: 2 } },
   ], tasks: [
     { pm: 'pm-dudu', project: 'dudu', status: 'blocked' }, { pm: 'pm-appkit', project: 'appkit', status: 'blocked' },
     { pm: 'pm-appkit', project: 'OldName', status: 'blocked' }, { pm: 'pm-appkit', project: 'OldName', status: 'blocked' },
-    { pm: '', project: 'homenet', status: 'blocked' }, { pm: '', project: 'homenet', status: 'blocked' },
+    { pm: '', project: 'proj-b', status: 'blocked' }, { pm: '', project: 'proj-b', status: 'blocked' },
     { pm: 'pm-old', project: 'old', status: 'blocked' }, { pm: 'pm-old', project: 'old', status: 'blocked' },
   ] };
   const badges = state.pms.filter(pm => !pm.archived).reduce((n, pm) => n + waitingCount(pm, state.tasks), 0);
@@ -1311,18 +1311,18 @@ test('Projects cards take their numbers from counts and keep archived projects a
   const state = { lang: 'zh', pms: [
     { name: 'pm-dudu', project: 'dudu', repo: '/r/dudu', agent: 'claude', counts: { working: 1, waiting: 0, review: 2, proposed: 6, merged_today: 0 } },
     { name: 'pm-ll', project: 'appkit', agent: 'codex', counts: { working: 0, waiting: 2, review: 0, proposed: 0, merged_today: 2 } },
-    { name: 'pm-homenet', project: 'homenet', archived: '2026-10-31' },
+    { name: 'pm-proj-b', project: 'proj-b', archived: '2026-10-31' },
   ], tasks: [
     // Tasks disagree with counts on purpose: the card shows the ledger's counts.
     { id: 'a', pm: 'pm-dudu', status: 'blocked', title: 'x' },
-    { id: 'b', pm: 'pm-homenet', status: 'paused', paused_from: 'blocked', title: '光猫配置 DMZ' },
+    { id: 'b', pm: 'pm-proj-b', status: 'paused', paused_from: 'blocked', title: '配置路由规则' },
   ], events: [{ pm: 'pm-ll', at: '2026-11-14 22:00' }, { pm: 'pm-dudu', at: '2026-11-14 22:30' }] };
   const { active, archived } = projectCards(state);
   assert.deepEqual(active.map(c => [c.name, c.agent]), [['dudu', 'Claude Code'], ['appkit', 'Codex']]);
   assert.deepEqual(countChips(active[0].counts), [['working', 1], ['review', 2], ['proposed', 6]]);
   assert.deepEqual(countChips(active[1].counts), [['waiting', 2], ['merged_today', 2]]);
   assert.deepEqual(pageTotals(active), { projects: 2, working: 1, waiting: 2 });
-  assert.deepEqual(archived.map(c => [c.name, c.paused]), [['homenet', ['光猫配置 DMZ']]]);
+  assert.deepEqual(archived.map(c => [c.name, c.paused]), [['proj-b', ['配置路由规则']]]);
   // A ledger without counts counts its own tasks.
   assert.equal(projectCounts({ name: 'pm-dudu' }, state.tasks).waiting, 1);
   // Without counts, an in-progress task whose terminal is gone is not working; one with a terminal is.
@@ -1351,15 +1351,15 @@ test('the new-project form runs pm.py start with 0..N equal folders, name, agy/c
   const script = '/app/mods/pm-dash/skill/scripts/pm.py';
   assert.deepEqual(KINDS, ['claude', 'agy', 'codex', 'pi']);
   assert.equal(AGENT_NAMES.agy, 'agy');
-  assert.deepEqual(startArgv(script, { folders: [{ path: '/Users/x/project/repos/homenet', alias: 'homenet' }], name: '', kind: 'claude' }),
-    [script, 'start', '--folder', '/Users/x/project/repos/homenet', '--name', 'homenet', '--kind', 'claude']);
+  assert.deepEqual(startArgv(script, { folders: [{ path: '/Users/x/project/repos/proj-b', alias: 'proj-b' }], name: '', kind: 'claude' }),
+    [script, 'start', '--folder', '/Users/x/project/repos/proj-b', '--name', 'proj-b', '--kind', 'claude']);
   assert.deepEqual(startArgv(script, { folders: [{ path: '/r/a' }, { path: '/r/b' }], name: ' home net ', kind: 'agy' }, { noAppSpace: true, json: true }),
     [script, 'start', '--folder', '/r/a', '--folder', '/r/b', '--name', 'home net', '--kind', 'agy', '--no-app-space', '--json']);
   assert.deepEqual(startArgv(script, { folders: [], name: 'Q3 Planning', kind: 'pi' }),
     [script, 'start', '--name', 'Q3 Planning', '--kind', 'pi']);
-  assert.equal(folderName('/r/homenet/'), 'homenet');
-  const open = ledgerOpen({ tasks: [{ project: 'homenet', status: 'blocked' }, { project: 'HomeNet', status: 'paused' },
-    { project: 'homenet', status: 'merged' }, { project: 'other', status: 'blocked' }] }, 'homenet', ['/tmp/homenet']);
+  assert.equal(folderName('/r/proj-b/'), 'proj-b');
+  const open = ledgerOpen({ tasks: [{ project: 'proj-b', status: 'blocked' }, { project: 'Proj-B', status: 'paused' },
+    { project: 'proj-b', status: 'merged' }, { project: 'other', status: 'blocked' }] }, 'proj-b', ['/tmp/proj-b']);
   assert.equal(open.length, 2);
 
   // Equal folders helper: no primary role, auto-disambiguates duplicate dir names, any folder removable down to 0
@@ -1378,10 +1378,10 @@ test('the new-project form runs pm.py start with 0..N equal folders, name, agy/c
   assert.equal(canSubmitNewProject({ folders: [], name: 'Plan', machine: 'dev' }, { remoteReady: false }), false);
 
   // Machine normalization & active remote space preselection
-  const machines = normalizeMachines({ machines: [{ name: 'mbp', state: 'unreachable' }, { name: 'dev', state: 'connected' }] });
-  assert.deepEqual(machines.map(m => [m.name, m.connected]), [['dev', true], ['mbp', false]]);
+  const machines = normalizeMachines({ machines: [{ name: 'remote-b', state: 'unreachable' }, { name: 'dev', state: 'connected' }] });
+  assert.deepEqual(machines.map(m => [m.name, m.connected]), [['dev', true], ['remote-b', false]]);
   assert.equal(initialMachineForDialog(machines, [{ id: 'dev/sp1', active: true, machine: 'dev' }]), 'dev');
-  assert.equal(initialMachineForDialog(machines, [{ id: 'mbp/sp1', active: true, machine: 'mbp' }]), '');
+  assert.equal(initialMachineForDialog(machines, [{ id: 'remote-b/sp1', active: true, machine: 'remote-b' }]), '');
 
   // Probe & remote dir parsing
   const probe = parseRemoteProbe('HOME\t/home/dev\nPM\t/home/dev/.dudu/pm.py\nLEDGER\t/home/dev/.dudu\nDIR\t1\t~/repo\t/home/dev/repo\t1\tmain\nDIR\t0\t~/miss\t/home/dev/miss\t0\t\n');
@@ -1707,6 +1707,9 @@ test('every mod that runs pm.py carries the same python.js, and the card explain
   const here = dirname(new URL(import.meta.url).pathname);
   const source = readFileSync(join(here, 'python.js'), 'utf8');
   for (const mod of ['pm-nav', 'pm-list', 'pm-project']) assert.equal(readFileSync(join(here, '..', mod, 'python.js'), 'utf8'), source, mod);
+  const stepsSource = readFileSync(join(here, 'steps.js'), 'utf8');
+  assert.equal(readFileSync(join(here, '..', 'pm-project', 'steps.js'), 'utf8'), stepsSource, 'steps.js must stay byte-for-byte identical between pm-dash and pm-project');
+  assert.ok(stepsSource.startsWith('// GENERATED from mods/_shared/gpui/steps.js@'));
   // No mod runs python3 by name on this machine any more (another machine's shell lines still may).
   for (const mod of ['pm-dash', 'pm-nav', 'pm-list', 'pm-project']) {
     for (const file of readdirSync(join(here, '..', mod)).filter(f => f.endsWith('.js'))) {
@@ -1772,7 +1775,8 @@ test('board status and project cards distinguish closed-can-reattach from discon
 
   const lost = { pm: { address: 't1', how: 'server_stop' }, threads: [{ id: 'a', title: 'A', address: 't2', how: 'server_stop' }], restart: true, key: 'pm@t1;a@t2' };
   assert.equal(lostSummary('zh', lost), '重启后 PM 和 1 个 agent 没回来');
-  assert.equal(lostSummary('en', lost), 'PM and 1 agent did not come back');
+  assert.equal(lostSummary('en', lost, { compact: true }), 'PM and 1 agent did not come back');
+  assert.equal(lostSummary('en', lost), 'PM and 1 agent did not come back after restart');
   const cards = projectCards({
     pms: [
       { name: 'pm-dudu', project: 'dudu', lost, undelivered: { count: 2, waiting_seconds: 900, state: 'unknown', deliverer_running: true } },
@@ -1807,7 +1811,7 @@ test('board bundles merge review and answered tasks into Working ordered by post
     { id: 'rev-old', status: 'review', updated: '2026-11-21 09:00' },
     { id: 'rev-new', status: 'review', updated: '2026-11-21 13:00' },
     { id: 'post', status: 'in_progress', updated: '2026-11-21 08:00',
-      plan: ['[x] 实现接口', '[x] 独立审查', '[x] 合进 main', '[>] 装到 MBP'] },
+      plan: ['[x] 实现接口', '[x] 独立审查', '[x] 合进 main', '[>] 装到 远端机'] },
     { id: 'wait', status: 'blocked', updated: '2026-11-21 07:00' },
   ];
   assert.equal(isPostGateTask(tasks.find(t => t.id === 'post')), true);
@@ -1819,7 +1823,7 @@ test('board bundles merge review and answered tasks into Working ordered by post
   ]);
 
   const postSteps = taskSteps(tasks.find(t => t.id === 'post'), { lang: 'zh' });
-  assert.equal(postSteps.pill, '3/4 · 装到 MBP');
+  assert.equal(postSteps.pill, '3/4 · 装到 远端机');
   assert.equal(postSteps.postGate, true);
   const objPostTask = {
     id: 'obj-post',
@@ -1829,13 +1833,13 @@ test('board bundles merge review and answered tasks into Working ordered by post
       { text: '实现接口', state: 'done', anchor: 'work' },
       { text: '独立审查', state: 'done', anchor: 'review' },
       { text: '合进 main', state: 'done', anchor: 'merge' },
-      { text: '同步安装到 MBP 并跑全量测试', state: 'doing', anchor: 'custom' },
+      { text: '同步安装到 远端机 并跑全量测试', state: 'doing', anchor: 'custom' },
     ],
   };
   assert.equal(isPostGateTask(objPostTask), true);
   const objPostSteps = taskSteps(objPostTask, { lang: 'zh' });
   assert.equal(objPostSteps.postGate, true);
-  assert.equal(objPostSteps.pill, '3/4 · 同步安装到 MBP 并跑全量…');
+  assert.equal(objPostSteps.pill, '3/4 · 同步安装到 远端机 并跑全…');
 
   const blockedPlan = [
     { text: '实现', state: 'done', anchor: 'work' },
@@ -1849,7 +1853,7 @@ test('board bundles merge review and answered tasks into Working ordered by post
     id: 'lib',
     status: 'review',
     rounds: 1,
-    plan: ['[x] 派出对齐', '[>] 分支实现与单测', '独立代码审查', '合进 main（pm.py land）', '同步安装到本机与 MBP'],
+    plan: ['[x] 派出对齐', '[>] 分支实现与单测', '独立代码审查', '合进 main（pm.py land）', '同步安装到本机与 远端机'],
   }, { lang: 'zh' });
   assert.equal(reviewSteps.pill, '2/5');
   assert.equal(reviewSteps.rail.length, 5);
@@ -1941,6 +1945,7 @@ test('Board UI renders Reviewing inside Working bundle, step progress chips, pos
     ],
     agents: () => [], panes: () => [], run: () => {}, props: () => ({}), closeOverlay: () => {}, openOverlay: () => {},
     desktopLayout: () => ({}),
+    word: dashModel.dashWord,
   };
   const Mod = new Function(...Object.keys(stubs), source)(...Object.values(stubs));
   const timers = [];
@@ -1968,7 +1973,7 @@ test('Board UI renders Reviewing inside Working bundle, step progress chips, pos
     },
     {
       id: 'post-task', pm: 'pm-dudu', project: 'dudu', title: 'Deploy to host', status: 'in_progress', updated: '2026-11-21 11:00',
-      plan: ['[x] Implement', '[x] Review', '[x] Merge', '[>] Install on MBP'],
+      plan: ['[x] Implement', '[x] Review', '[x] Merge', '[>] Install on remote-a'],
     },
     {
       id: 'rev-task', pm: 'pm-dudu', project: 'dudu', title: 'At-mention fix', status: 'review', updated: '2026-11-21 12:00',
@@ -1984,7 +1989,7 @@ test('Board UI renders Reviewing inside Working bundle, step progress chips, pos
     queue: [], recent: [], replayIndex: 0, auto: false, flowLayer: { set() {} }, flowKey: '',
     hoverTask: null, hoverMeasure: null, shownStatus: {}, shownLive: {}, hoverPm: null,
     shown: {}, statuses: {}, tags: {}, nudges: {}, serial: 0, trip: null,
-    text(k, ...a) { return dashModel.word(this.state.lang, k, ...a); },
+    text(k, ...a) { return dashModel.dashWord(this.state.lang, k, ...a); },
     today: () => '2026-11-21',
     peeking: () => false,
     tag() {},
@@ -1999,7 +2004,7 @@ test('Board UI renders Reviewing inside Working bundle, step progress chips, pos
   assert.deepEqual(nodes.get('status:task:rev-task')?.texts, ['Reviewing']);
   assert.deepEqual(nodes.get('steps:task:ip-steps')?.texts, ['1/4']);
   assert.deepEqual(nodes.get('steps:task:rev-task')?.texts, ['1/3']);
-  assert.deepEqual(nodes.get('steps:task:post-task')?.texts, ['3/4 · Install on MBP']);
+  assert.deepEqual(nodes.get('steps:task:post-task')?.texts, ['3/4 · Install on remote-a']);
   assert.equal(nodes.has('status:task:post-task'), false, 'postGate in_progress suppresses redundant In progress badge');
 
   // Hover card shows compact vertical Steps component: doing step expands substeps, done step folds substeps,
@@ -2175,8 +2180,8 @@ test('reviewWorking gates blue review spinner on active reviewer only (local & r
   assert.equal(reviewWorking(mkTask(), [{ address: 'tr1', state: 'live', status: 'working', labels: { task: 't1-review' } }], []), true);
   assert.equal(reviewWorking(mkTask(), [{ address: 'tr1', state: 'live', status: 'idle', labels: { task: 't1-review' } }], [{ address: 'tr1', status: 'working' }]), true);
   // Active remote reviewer (machine namespace inherited from task) -> true
-  const remoteTask = mkTask({ id: 'mbp/t1', sourceId: 't1', machine: 'mbp', review: mkRev({ id: 't1-review', pane: 'hc:tr9' }) });
-  assert.equal(reviewWorking(remoteTask, [{ address: 'mbp/tr9', state: 'live', status: 'working', labels: { task: 't1-review' } }], []), true);
+  const remoteTask = mkTask({ id: 'remote-b/t1', sourceId: 't1', machine: 'remote-b', review: mkRev({ id: 't1-review', pane: 'hc:tr9' }) });
+  assert.equal(reviewWorking(remoteTask, [{ address: 'remote-b/tr9', state: 'live', status: 'working', labels: { task: 't1-review' } }], []), true);
   assert.equal(reviewWorking(remoteTask, [{ address: 'tr9', state: 'live', status: 'working', labels: { task: 't1-review' } }], []), false);
   // Fallback to review.worker when terminal is not in desktop
   assert.equal(reviewWorking(mkTask({ review: mkRev({ pane: '', worker: 'working' }) }), [], []), true);
@@ -2341,7 +2346,7 @@ test('pm-dash tooltipMaxWidth, wrapTooltipText, clampTooltipRect, and tooltipLay
   const m = await import('./model.js');
   assert.equal(m.tooltipMaxWidth({ viewWidth: 1400 }), 420);
   assert.equal(m.tooltipMaxWidth({ viewWidth: 320 }), 288);
-  const longTip = m.word('en', 'unclaimedTip') + ' ' + m.word('zh', 'unclaimedTip') + ' ' + 'x'.repeat(260);
+  const longTip = m.dashWord('en', 'unclaimedTip') + ' ' + m.dashWord('zh', 'unclaimedTip') + ' ' + 'x'.repeat(260);
   const lay = m.tooltipLayout(longTip, { viewWidth: 380, placement: 'below-right' });
   assert.ok(lay.width <= 348 && lay.maxWidth <= 348 && lay.maxWidth <= m.TOOLTIP_MAX_WIDTH);
   assert.equal(lay.lines.length, m.TOOLTIP_MAX_LINES);
@@ -2394,7 +2399,7 @@ test('pm-dash windowControlButtons maps Windows/Linux/macOS and overlay states',
 
   for (const lang of ['en', 'zh']) {
     for (const k of ['windowMinimize', 'windowMaximize', 'windowRestore', 'windowClose']) {
-      assert.ok(m.word(lang, k) && m.word(lang, k) !== k);
+      assert.ok(m.dashWord(lang, k) && m.dashWord(lang, k) !== k);
     }
   }
 });
@@ -2452,6 +2457,7 @@ test('pm-dash renders window controls on Windows/Linux headers (Board/Projects/A
     + '\nreturn { pageHeader, projectHeader, pageView, windowControlsBar, keepPress };';
   const pBindings = {
     ...m,
+    word: m.dashWord,
     div: () => makeEl('div'),
     h_flex: () => makeEl('h_flex'),
     v_flex: () => makeEl('v_flex'),
@@ -2714,8 +2720,17 @@ test('board token analytics helpers: formatting, scope, chart buckets, breakdown
     for (const k of ['tokUsage', 'tokAnalytics', 'tokRangeToday', 'tokRange7d', 'tokRange30d', 'tokRangeAll',
       'tokAgentAll', 'tokDimModel', 'tokDimTask', 'tokDimAgent', 'tokMetricTokens', 'tokMetricCost',
       'tokMetricRequests', 'tokKpiTotal', 'tokKpiReqs', 'tokKpiCost', 'tokKpiHit', 'tokCacheWriteUnavail', 'tokAdapterReady',
-      'tokPmInline', 'tokPmCostSub', 'tokPmAgentSub', 'tokPmModelSub']) {
+      'tokPmInline', 'tokPmCostSub', 'tokPmAgentSub', 'tokPmModelSub',
+      'tokKpiSavedTip', 'tokDedupTip', 'tokAdhocTag', 'tokAdhocSub', 'tokAdhocTip']) {
       assert.ok(word(lang, k, '1M', '$1', '10%'), `${lang}.${k} should exist`);
+    }
+    assert.match(word('en', 'tokKpiSavedTip'), /surcharge/i);
+    assert.match(word('zh', 'tokKpiSavedTip'), /溢价/);
+    // Verify none of the token source/savings tooltips truncate at their configured bounds
+    for (const [k, maxWidth] of [['tokKpiSavedTip', 320], ['tokDedupTip', 340], ['tokAdhocTip', 320]]) {
+      const lay = tooltipLayout(word(lang, k), { maxWidth, maxLines: 6, viewWidth: 1200 });
+      assert.ok(lay && lay.lines.length > 0, `${lang}.${k} renders tooltip lines`);
+      assert.equal(lay.truncated, false, `${lang}.${k} should not truncate within 6 lines`);
     }
   }
 
@@ -2976,6 +2991,7 @@ test('Plan B projectHeader replaces Conversation|Board capsule with single chat 
   };
   const bindings = {
     ...dash,
+    word: dash.dashWord,
     div: () => makeEl('div'), v_flex: () => makeEl('v_flex'), h_flex: () => makeEl('h_flex'),
     svg: path => { const el = makeEl('svg'); el.__rec.svgs.push(path); return el; },
     InputState: {}, Input: {}, Scrollbar: {},
@@ -3058,6 +3074,7 @@ test('pm-dash displays project display_name/space_name over folder basename and 
   let inputVal = '';
   const bindings = {
     ...dash,
+    word: dash.dashWord,
     div: () => makeEl('div'), v_flex: () => makeEl('v_flex'), h_flex: () => makeEl('h_flex'),
     svg: () => makeEl('svg'),
     InputState: { new: () => ({ set_value: v => { inputVal = v; }, value: () => inputVal, focus() {}, on() {}, set_placeholder() {} }) },
@@ -3124,7 +3141,7 @@ test('Slice 2 projects.js New project dialog: Machine preselect, 0..N equal fold
       remotePath: '',
       spaces: overrides.spaces || [],
       terminals: overrides.terminals || [],
-      machines: overrides.machines ?? { machines: [{ name: 'dev', state: 'connected' }, { name: 'mbp', state: 'unreachable' }] },
+      machines: overrides.machines ?? { machines: [{ name: 'dev', state: 'connected' }, { name: 'remote-b', state: 'unreachable' }] },
       probeDirs: overrides.probeDirs || { '/home/dev/repos/api': { exists: true, git: true, branch: 'main' } },
       listDirs: overrides.listDirs || 'BASE\t/home/dev/repos\t/home/dev\nENTRY\tapi\t/home/dev/repos/api\t1\tmain\nENTRY\tdocs\t/home/dev/repos/docs\t0\t\n',
     };
@@ -3238,6 +3255,7 @@ test('Slice 2 projects.js New project dialog: Machine preselect, 0..N equal fold
       readTextFile: async () => null,
       notify: () => {},
       appWindow: () => ({ platform: 'macos', buttons: false }),
+      word: dash.dashWord,
     };
     const mod = new Function(...Object.keys(bindings), `${source}\nreturn { initDialog, dialogView, pageView, restoreProject, NEW_DIALOG, archivePopup };`)(...Object.values(bindings));
     return { mod, rendered, execCalls, pyCalls, runCalls, openedProjects, openedArchives, states, getClosed: () => closedOverlay };
@@ -3385,19 +3403,19 @@ test('WRITE_REMOTE_CACHE --from-file writes 200KB+ remote state atomically, skip
     const original = readFileSync(path, 'utf8'), modified = statSync(path).mtimeMs;
     assert.ok(original.length > 210_000);
     assert.deepEqual(cachedRemoteStates(original, 1_000_000), states);
-    assert.deepEqual(readdirSync(cacheDir), ['remote-states.json'], 'staging temp file is removed after commit');
+    assert.deepEqual(readdirSync(cacheDir).sort(), ['.remote-states.lock', 'remote-states.json'], 'staging temp file is removed after commit');
 
     // Unchanged remote state skips rewriting target and still cleans up staging file.
     writeFromFile({ '198.51.100.10': { events: [], tasks: [], pms: remote.pms } }, 2_000_000, '.remote-states-in-2.tmp');
     assert.equal(readFileSync(path, 'utf8'), original);
     assert.equal(statSync(path).mtimeMs, modified);
-    assert.deepEqual(readdirSync(cacheDir), ['remote-states.json']);
+    assert.deepEqual(readdirSync(cacheDir).sort(), ['.remote-states.lock', 'remote-states.json']);
 
     // Corrupt staging JSON still cleans up staging file and fails cleanly without touching target.
     const badStaged = join(cacheDir, '.remote-states-bad.tmp');
     writeFileSync(badStaged, '{broken', 'utf8');
     assert.throws(() => execFileSync('python3', ['-c', WRITE_REMOTE_CACHE, path, '--from-file', badStaged, '2000001'], { stdio: 'pipe' }));
-    assert.deepEqual(readdirSync(cacheDir), ['remote-states.json']);
+    assert.deepEqual(readdirSync(cacheDir).sort(), ['.remote-states.lock', 'remote-states.json']);
     assert.equal(readFileSync(path, 'utf8'), original);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -3473,7 +3491,7 @@ test('pm-nav stages 200KB+ remote cache via writeTextFile to bypass Windows 32KB
     const cachePath = join(winHome, 'cache', 'remote-states.json');
     const written = JSON.parse(readFileSync(cachePath, 'utf8'));
     assert.deepEqual(written.states['198.51.100.10'].pms.map(p => p.name), ['pm-dudu', 'pm-nova', 'pm-issues']);
-    assert.deepEqual(readdirSync(join(winHome, 'cache')), ['remote-states.json']);
+    assert.deepEqual(readdirSync(join(winHome, 'cache')).sort(), ['.remote-states.lock', 'remote-states.json']);
     assert.deepEqual(sharedWrites, [['pm-remote-cache', '198.51.100.10:pm-dudu:0,pm-issues:0,pm-nova:0']]);
     assert.ok(calls.some(c => c.program === 'python3' && c.args[3] === '--from-file'), 'uses --from-file instead of argv JSON');
 
@@ -3578,4 +3596,247 @@ test('setupCoversPage: Set up missing covers the page only when no other machine
   assert.equal(setupCoversPage(null, remote), false);
   assert.equal(setupCoversPage('ready', { pms: [] }), false);
   assert.equal(setupCoversPage('outdated', { pms: [] }), false);
+});
+
+test('Board Token panel attaches source/savings tooltips and Ad-hoc subtitle in both EN and ZH', async () => {
+  const dash = await import('./model.js');
+  // 1. isAdhocTokenRow helper
+  assert.equal(dash.isAdhocTokenRow({ id: 'other:dudu', status: 'adhoc' }), true);
+  assert.equal(dash.isAdhocTokenRow({ id: 'other:dudu' }), true);
+  assert.equal(dash.isAdhocTokenRow({ task_id: 'other:dudu' }), true);
+  assert.equal(dash.isAdhocTokenRow({ id: 'x', task_status: 'adhoc' }), true);
+  assert.equal(dash.isAdhocTokenRow({ id: 'pm:dudu', role: 'pm', status: 'pm' }), false);
+  assert.equal(dash.isAdhocTokenRow({ id: 'dudu-1', number: 1, status: 'in_progress' }), false);
+  assert.equal(dash.isAdhocTokenRow(null), false);
+
+  // 2. Render tokens.js shelf and verify tooltip attachments + Ad-hoc subtext
+  const source = readFileSync(new URL('./tokens.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/^export\s+/gm, '');
+
+  const makeEl = (tag) => {
+    const rec = { tag, id: '', texts: [], children: [] };
+    const p = new Proxy(rec, {
+      get(target, prop) {
+        if (prop === '__rec') return target;
+        if (prop === 'id') return val => { target.id = val; return p; };
+        if (prop === 'child') return c => {
+          if (typeof c === 'string') target.texts.push(c);
+          else if (c?.__rec) target.children.push(c.__rec);
+          return p;
+        };
+        if (prop === 'children') return arr => {
+          for (const c of arr || []) {
+            if (typeof c === 'string') target.texts.push(c);
+            else if (c?.__rec) target.children.push(c.__rec);
+          }
+          return p;
+        };
+        if (prop === 'when') return (cond, fn) => (cond ? fn(p) : p);
+        return () => p;
+      },
+    });
+    return p;
+  };
+  const collectTexts = (node, out = []) => {
+    if (!node) return out;
+    out.push(...(node.texts || []));
+    for (const c of node.children || []) collectTexts(c, out);
+    return out;
+  };
+  const findById = (node, id) => {
+    if (!node) return null;
+    if (node.id === id) return node;
+    for (const c of node.children || []) {
+      const hit = findById(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const dashScope = { ...dash, word: dash.dashWord };
+  const mod = new Function(
+    ...Object.keys(dashScope), 'div', 'svg', 'v_flex', 'h_flex', 'Popup', 'openProject',
+    `${source}\nreturn { renderTokenShelf };`,
+  )(
+    ...Object.values(dashScope),
+    () => makeEl('div'), () => makeEl('svg'), () => makeEl('v_flex'), () => makeEl('h_flex'),
+    { new: () => makeEl('Popup') }, () => {},
+  );
+
+  const theme = {
+    canvas: '#111', surface: '#1a1a1a', raised: '#242424', border: '#333',
+    foreground: '#eee', muted: '#999', dim: '#666', accent: '#58a6ff',
+    blocked: '#f85149', ansi2: '#3fb950', ansi3: '#d29922', ansi4: '#58a6ff', ansi5: '#bc8cff', ansi6: '#56d4dd',
+  };
+  const tokenData = {
+    version: 1,
+    scan_ms: 12,
+    projects: {
+      __all__: {
+        ranges: {
+          today: {
+            range: 'today',
+            bucket_mode: 'hour',
+            kpi: {
+              total_tokens: 193_600_000, input_tokens: 1_000_000, output_tokens: 600_000,
+              cache_read_tokens: 190_000_000, cache_write_tokens: 2_000_000, prompt_tokens: 193_000_000,
+              requests: 603, errors: 0, tasks: 1, sessions: 5,
+              cost_usd: 120.5, cache_savings_usd: 450.25, cache_hit_rate: 0.984,
+              by_agent_hit_rate: { claude: 0.984 }, by_agent_requests: { claude: 603 },
+            },
+            pm: { total_tokens: 10_000_000, cost_usd: 10.0, requests: 20, share: 0.05 },
+            buckets: [],
+            by_model: [],
+            by_agent: [],
+            by_task: [
+              {
+                id: 'other:dudu', number: 0, title: 'dudu · Ad-hoc', project: 'dudu', pm: 'pm-dudu',
+                role: 'session', status: 'adhoc', agents: ['claude'], models: ['claude-opus-5-5'],
+                requests: 500, total_tokens: 150_000_000, work_tokens: 150_000_000, review_tokens: 0,
+                cost_usd: 95.0, share: 0.775,
+              },
+              {
+                id: 'dudu-392', number: 392, title: 'Token tooltips', project: 'dudu', pm: 'pm-dudu',
+                role: 'worker', status: 'in_progress', agents: ['agy'], models: ['gemini-4-neon-med'],
+                requests: 83, total_tokens: 33_600_000, work_tokens: 33_600_000, review_tokens: 0,
+                cost_usd: 15.5, share: 0.174,
+              },
+              {
+                id: 'pm:dudu', number: 0, title: 'dudu · PM', project: 'dudu', pm: 'pm-dudu',
+                role: 'pm', status: 'pm', agents: ['claude'], models: ['claude-opus-5-5'],
+                requests: 20, total_tokens: 10_000_000, work_tokens: 10_000_000, review_tokens: 0,
+                cost_usd: 10.0, share: 0.051,
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  for (const lang of ['en', 'zh']) {
+    const tips = new Map();
+    const v = {
+      state: { lang, pms: [] },
+      allState: { pms: [] },
+      scope: '',
+      tokenData,
+      tokensExpanded: true,
+      tokensRange: 'today',
+      tokensAgent: 'all',
+      tokensMetric: 'tokens',
+      tokensDim: 'task',
+      withTip(key, el, tip, _t, opts) {
+        tips.set(key, { tip, opts });
+        return el;
+      },
+    };
+    const root = mod.renderTokenShelf(v, { frame: { width: 1200, inset: 28 } }, theme).__rec;
+
+    assert.equal(tips.get('tok-dedup-hint')?.tip, word(lang, 'tokDedupTip'), `${lang} dedup tooltip`);
+    assert.equal(tips.get('tok-kpi-saved')?.tip, word(lang, 'tokKpiSavedTip'), `${lang} saved tooltip`);
+    assert.equal(tips.get('tok-adhoc-other:dudu')?.tip, word(lang, 'tokAdhocTip'), `${lang} adhoc row tooltip`);
+    assert.equal(tips.has('tok-adhoc-dudu-392'), false, 'normal task row should not attach adhoc tooltip');
+    assert.equal(tips.has('tok-adhoc-pm:dudu'), false, 'PM row should not attach adhoc tooltip');
+
+    const adhocTexts = collectTexts(findById(root, 'tok-task-other:dudu')).join(' | ');
+    assert.ok(adhocTexts.includes(word(lang, 'tokAdhocTag')), `${lang} adhoc row shows local tag`);
+    assert.ok(adhocTexts.includes(word(lang, 'tokAdhocSub')), `${lang} adhoc row shows concise source subtitle`);
+
+    const taskTexts = collectTexts(findById(root, 'tok-task-dudu-392')).join(' | ');
+    assert.equal(taskTexts.includes(word(lang, 'tokAdhocSub')), false, 'normal task row does not show adhoc subtitle');
+  }
+});
+
+test('pm-dash consumes Layer 0 golden contract fixtures (state, tokens, remote-states)', () => {
+  const fixturesDir = new URL('../pm-dash/skill/scripts/pmlib/contracts/fixtures/', import.meta.url);
+  const stateDoc = JSON.parse(readFileSync(new URL('state.fixture.json', fixturesDir), 'utf8'));
+  const tokensRaw = readFileSync(new URL('tokens.fixture.json', fixturesDir), 'utf8');
+  const remoteRaw = readFileSync(new URL('remote-states.fixture.json', fixturesDir), 'utf8');
+
+  assert.equal(stateDoc.contract_version, 1);
+  for (const pm of stateDoc.pms) {
+    assert.equal(typeof pm.worktrees, 'string', 'pm.worktrees must be string, never array');
+    assert.ok(Array.isArray(pm.folders));
+    assert.ok(pm.space_id);
+  }
+
+  const remoteParsed = JSON.parse(remoteRaw);
+  assert.equal(remoteParsed.contract_version, 1);
+  const cached = cachedRemoteStates(remoteRaw, remoteParsed.at + 1000);
+  assert.ok(cached && cached['dev-box']);
+  assert.equal(cachedRemoteStates(JSON.stringify({ contract_version: 0, at: 1, states: {} }), 1000), null);
+
+  const merged = mergeStates(stateDoc, cached);
+  const cards = projectCards(merged);
+  assert.equal(cards.active.length, 4);
+  const alphaCard = cards.active.find(c => c.key === 'pm-alpha');
+  assert.ok(alphaCard);
+  assert.equal(alphaCard.folders.length, 2);
+  assert.equal(alphaCard.spaceId, 'sp-alpha-01');
+  const total = counts(merged);
+  assert.equal(total.running, 2);
+  assert.equal(total.waiting, 2);
+
+  const parsedTokens = parseTokenAnalytics(tokensRaw);
+  assert.ok(parsedTokens);
+  assert.equal(parsedTokens.contract_version, 1);
+  const alphaScope = selectTokenScope(parsedTokens, 'alpha', stateDoc.pms);
+  assert.ok(alphaScope);
+  const alphaSlice = filterTokenSlice(alphaScope.ranges.today, { agent: 'all', metric: 'tokens', dim: 'task' });
+  assert.ok(alphaSlice.kpi.cache_savings_usd > 3.9);
+  const betaScope = selectTokenScope(parsedTokens, 'beta', stateDoc.pms);
+  const betaSlice = filterTokenSlice(betaScope.ranges.today, { agent: 'all', metric: 'tokens', dim: 'task' });
+  assert.equal(betaSlice.kpi.cache_savings_usd, 0);
+});
+
+test('WRITE_REMOTE_CACHE rejects stale writes and remains atomic under parallel writers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pm-remote-lock-'));
+  try {
+    const cacheDir = join(dir, 'cache');
+    const path = join(cacheDir, 'remote-states.json');
+    const mkState = tag => ({ box: { pms: [{ name: `pm-${tag}` }], tasks: [], events: [] } });
+
+    execFileSync('python3', ['-c', WRITE_REMOTE_CACHE, path, JSON.stringify(mkState('newer')), '2000']);
+    // Older `at` must NOT overwrite newer snapshot
+    execFileSync('python3', ['-c', WRITE_REMOTE_CACHE, path, JSON.stringify(mkState('stale')), '1000']);
+    const afterStale = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(afterStale.contract_version, 1);
+    assert.equal(afterStale.at, 2000);
+    assert.equal(afterStale.states.box.pms[0].name, 'pm-newer');
+
+    // Parallel writers racing on the same target must serialize via lock without corrupting JSON or leaking .tmp files
+    const runChild = (at, tag) => new Promise((resolve, reject) => {
+      const child = spawn('python3', ['-c', WRITE_REMOTE_CACHE, path, JSON.stringify(mkState(tag)), String(at)], { stdio: 'pipe' });
+      let stderr = '';
+      child.stderr.on('data', d => { stderr += d.toString(); });
+      child.on('exit', code => (code === 0 ? resolve() : reject(new Error(`exit ${code}: ${stderr}`))));
+    });
+    await Promise.all([
+      runChild(3001, 'w1'),
+      runChild(3005, 'w5'),
+      runChild(3002, 'w2'),
+      runChild(3004, 'w4'),
+      runChild(3003, 'w3'),
+    ]);
+    const finalDoc = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(finalDoc.contract_version, 1);
+    assert.equal(finalDoc.at, 3005);
+    assert.equal(finalDoc.states.box.pms[0].name, 'pm-w5');
+    assert.deepEqual(readdirSync(cacheDir).sort(), ['.remote-states.lock', 'remote-states.json']);
+
+    // Future-dated `at` (e.g. after system clock rollback: old_at > now + 60s) must not freeze writes forever
+    const futureAt = Date.now() + 3_600_000;
+    writeFileSync(path, JSON.stringify({ contract_version: 1, at: futureAt, states: mkState('future') }), 'utf8');
+    const recoveredAt = Date.now();
+    execFileSync('python3', ['-c', WRITE_REMOTE_CACHE, path, JSON.stringify(mkState('future')), String(recoveredAt)]);
+    const afterSameRecover = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(afterSameRecover.at, recoveredAt, 'future timestamp is repaired even when states are unchanged');
+    const recoveredAt2 = Date.now() + 5;
+    execFileSync('python3', ['-c', WRITE_REMOTE_CACHE, path, JSON.stringify(mkState('recovered')), String(recoveredAt2)]);
+    const afterNewRecover = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(afterNewRecover.at, recoveredAt2);
+    assert.equal(afterNewRecover.states.box.pms[0].name, 'pm-recovered');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import os
 import re
 import time
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from .address import LogicalAddress
 from .principal import Principal
@@ -29,7 +29,32 @@ ReportState = Literal["queued", "accepted", "applied", "rejected"]
 TERMINAL_DELIVERY_STATES = frozenset({"answered", "failed", "expired", "superseded"})
 TERMINAL_REPORT_STATES = frozenset({"applied", "rejected"})
 
-_ENV_ID_RE = re.compile(r"\benv_[0-9a-f]{6,16}_[0-9a-f]{6,16}\b")
+_ENV_ID = r"env_[0-9a-f]{6,16}_[0-9a-f]{6,16}"
+_ENV_ID_RE = re.compile(rf"\b{_ENV_ID}\b")
+_USER_ANCHOR_LINE = re.compile(rf"(?:^[^\s#]{{1,2}})?#({_ENV_ID})\r?\n", re.M)
+_CODE_FENCE = re.compile(r"^ {0,3}(?P<list>(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?P<run>`{3,}|~{3,})(?P<tail>.*)$")
+
+
+def user_anchors(text: str) -> Iterator[re.Match[str]]:
+    """Yield terminal markers outside Markdown code blocks and block quotes, retaining adjacent drafts."""
+    offset = 0
+    fence = ""
+    for line in text.splitlines(keepends=True):
+        start, offset = offset, offset + len(line)
+        delimiter = _CODE_FENCE.match(line)
+        if delimiter:
+            list_marker, run, tail = delimiter.groups()
+            if fence:
+                if not list_marker and run.startswith(fence) and not tail.strip():
+                    fence = ""
+            elif run[0] == "~" or "`" not in tail:
+                fence = run
+        elif not fence and not line.startswith(("    ", "\t")) and not line.lstrip().startswith(">"):
+            # An existing one/two-character terminal artifact may precede the marker. Longer drafts
+            # lie outside the match so their text is retained when the envelope is consumed.
+            marker = _USER_ANCHOR_LINE.search(text, start, offset)
+            if marker:
+                yield marker
 
 
 def new_env_id(now_ms: int | None = None) -> str:
@@ -48,6 +73,28 @@ def extract_env_id(text: str | None) -> str:
     return m.group(0) if m else ""
 
 
+SLASH_COMMAND = re.compile(r"/([\w:.-]+)(\s|$)")
+_FS_ROOT_WORDS = frozenset({
+    "tmp", "var", "opt", "etc", "usr", "bin", "sbin", "dev", "proc", "sys",
+    "home", "users", "volumes", "private", "library", "system", "nix", "mnt", "srv", "root", "run",
+})
+
+
+def is_slash_command(text: str) -> bool:
+    m = SLASH_COMMAND.match(text)
+    if not m:
+        return False
+    word = m.group(1)
+    if word.lower() in _FS_ROOT_WORDS:
+        return False
+    return True
+
+
+def uses_user_anchor(env: Envelope) -> bool:
+    return (env.kind == "chat.user" and env.cause.get("kind") == "ui_composer"
+            and not is_slash_command(str(env.body.get("text") or "")))
+
+
 def format_deliver_text(
     env: Envelope,
     *,
@@ -55,18 +102,19 @@ def format_deliver_text(
     occupation_hint: str = "",
     retry_note: str = "",
 ) -> str:
-    """Render an outbound `Envelope` payload for terminal injection, embedding `#env_id` for non-user inputs."""
+    """Render an outbound `Envelope` payload for terminal injection, carrying a stable identity on project messages."""
     body = env.body if isinstance(env.body, Mapping) else {}
     text = str(body.get("text") or "").strip()
     if not text and env.kind == "cmd.resume_turn":
         text = str(body.get("prompt") or "").strip()
 
+    if env.kind == "cmd.send" and env.cause.get("tui_operation"):
+        return f"#{env.env_id}\n{text}"
     if env.kind == "cmd.brief":
         # A worker's brief is its opening prompt: it goes in exactly as written (not even trimmed).
         base = str(body.get("text") or "")
     elif env.kind == "chat.user":
-        # User messages stay clean in the agent's prompt so `prompt_kind` == `"user"` and `same_user_prompt` match.
-        base = text
+        base = f"#{env.env_id}\n{text}" if uses_user_anchor(env) else text
     elif env.kind == "event.batch":
         lines = text.splitlines() if text else []
         if lines:

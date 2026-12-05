@@ -2,6 +2,7 @@
 and whose session it is (a manager's, a helper's, a reviewer's), how surely it is a task's agent, the context it has
 used, and the command that resumes a session. Layer 1: nothing here reads or writes a task; matching sessions to
 tasks is workers/sessions.py."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,20 +13,28 @@ import pmlib.home
 from . import base as base_mod
 
 try:
-    from .transcripts import claude_folder
+    from .transcripts import QUESTION_TOOLS, claude_folder, pi_folder
     pm_sessions = sys.modules["pmlib.agents.transcripts"]
 except ImportError:
     # Missing transcripts.py: `state` and hooks degrade quietly (optional
     # context_tokens is omitted), while `project session` exits with an explicit error.
     pm_sessions = None
+    QUESTION_TOOLS = frozenset({"AskUserQuestion", "request_user_input", "ask_user", "ask_question"})
 
     def claude_folder(path):
         """The folder under ~/.claude/projects where Claude Code keeps the sessions started in path."""
         return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
+    def pi_folder(path):
+        """The folder under ~/.pi/agent/sessions where pi keeps the sessions started in path."""
+        raw = str(path).lstrip("/\\")
+        encoded = re.sub(r"[/\\:]", "-", raw)
+        return f"--{encoded}--"
+
 
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 CODEX_SESSIONS = Path.home() / ".codex" / "sessions"
+PI_SESSIONS = Path.home() / ".pi" / "agent" / "sessions"
 
 
 # What the pm hooks put in a session's transcript: this one was a PM, not the agent of a task.
@@ -33,10 +42,10 @@ PM_SESSION_MARK = "the PM for this project (pm skill)"
 
 PM_PROMPT = re.compile(r"\[from pm\.py (?:start|rotate|restore)\]")
 HELPER_PROMPT = re.compile(
-    r"\[Helper [^\]]+ for [^\]]+\]"
-    r"|【临时 helper [^】]+，归属 [^】]+】"
-    r"|You are helper \S+ for \S+ \(read-only\)"
-    r"|你是 \S+ 的临时 helper \S+（只读）"
+    r"\[(?:Advisor )?Helper [^\]]+ for [^\]]+\]"
+    r"|【(?:临时|只读顾问) helper [^】]+，归属 [^】]+】"
+    r"|You are (?:read-only advisor )?helper \S+ for \S+"
+    r"|你是 \S+ 的(?:临时|只读顾问) helper \S+"
 )
 REVIEW_PROMPT = re.compile(r"Review(?: \(read-only\))? of task |审查(?:（只读）)?任务 ")  # review_brief's first words
 
@@ -83,13 +92,33 @@ def context_tokens(path):
     return used
 
 
-def sessions_reader(cache=False, *, home=None, claude_projects=None, agy_dir=None):
-    """Sessions interface wired to pm.py's dynamic CLAUDE_PROJECTS, agy_dir, and optional disk cache."""
+def sessions_reader(
+    cache=False,
+    *,
+    home=None,
+    claude_projects=None,
+    agy_dir=None,
+    codex_sessions=None,
+    pi_sessions=None,
+):
+    """Sessions interface wired to pm.py's dynamic CLAUDE_PROJECTS, agy_dir, CODEX_SESSIONS, PI_SESSIONS, and optional disk cache."""
     if pm_sessions is None:
         return None
     cache_path = (lambda: (home or pmlib.home.current()).context_tokens_cache) if cache else None
     projects_dir = claude_projects if claude_projects is not None else (lambda: CLAUDE_PROJECTS)
-    return pm_sessions.default_sessions(projects_dir=projects_dir, cache_path=cache_path, agy_dir=agy_dir)
+    codex_dir = codex_sessions if codex_sessions is not None else (
+        lambda: Path(os.environ["CODEX_HOME"]) / "sessions" if os.environ.get("CODEX_HOME") else CODEX_SESSIONS
+    )
+    pi_dir = pi_sessions if pi_sessions is not None else (
+        lambda: Path(os.environ["PI_CODING_AGENT_DIR"]) / "sessions" if os.environ.get("PI_CODING_AGENT_DIR") else PI_SESSIONS
+    )
+    return pm_sessions.default_sessions(
+        projects_dir=projects_dir,
+        cache_path=cache_path,
+        agy_dir=agy_dir,
+        codex_sessions=codex_dir,
+        pi_sessions=pi_dir,
+    )
 
 
 def opening(text):
@@ -166,6 +195,66 @@ def session_score(text, task_id):
     if reviewer_session(text):
         return 2 if report.search(opening(text)) else 0
     return 2 if report.search(text) else 1
+
+
+def codex_prompt_fingerprint(prompt):
+    normalized = prompt.strip().replace("\r\n", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else ""
+
+
+def codex_opening(path, *, meta_only=False):
+    """Return root session metadata and the first actual user prompt, before any model reply."""
+    meta = {}
+    if pm_sessions is None:
+        return meta, ""
+    try:
+        with Path(path).open("rb") as stream:
+            remaining = 8 << 20
+            while remaining > 0:
+                line = stream.readline(remaining)
+                if not line:
+                    break
+                remaining -= len(line)
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                kind = row.get("type")
+                payload = row.get("payload")
+                if not isinstance(payload, dict):
+                    payload = {}
+                if kind == "session_meta":
+                    source = payload.get("source")
+                    if (payload.get("forked_from_id") or source == "subagent"
+                            or (isinstance(source, dict) and "subagent" in source)):
+                        return {}, ""
+                    meta = {"id": payload.get("id") or payload.get("session_id"), "cwd": payload.get("cwd"),
+                            "timestamp": payload.get("timestamp") or row.get("timestamp")}
+                    if meta_only:
+                        break
+                    continue
+                elif kind == "response_item":
+                    if payload.get("role") == "assistant" or payload.get("type") in (
+                        "reasoning", "function_call", "custom_tool_call", "local_shell_call"
+                    ):
+                        break
+                    if payload.get("role") != "user":
+                        continue
+                    content = payload.get("content")
+                elif kind == "event_msg" and payload.get("type") == "user_message":
+                    content = payload.get("message") or payload.get("content")
+                elif kind == "message" and row.get("role", "user") == "user":
+                    content = row.get("text")
+                else:
+                    continue
+                prompt = pm_sessions._codex_message_text(content, filter_user_boilerplate=True)
+                if prompt:
+                    return meta, prompt
+    except OSError:
+        pass
+    return meta, ""
 
 
 def first_cwd(path):

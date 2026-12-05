@@ -37,6 +37,7 @@ class AgentRegistry:
         claude_dir: Path | str | None = None,
         claude_projects: Path | str | None = None,
         codex_sessions: Path | str | None = None,
+        pi_sessions: Path | str | None = None,
         herdr_docs: Path | str | None = None,
         env: Mapping[str, str] | None = None,
         ctx: Any = None,
@@ -49,6 +50,7 @@ class AgentRegistry:
         self._claude_dir = Path(claude_dir) if claude_dir is not None else None
         self._claude_projects = Path(claude_projects) if claude_projects is not None else None
         self._codex_sessions = Path(codex_sessions) if codex_sessions is not None else None
+        self._pi_sessions = Path(pi_sessions) if pi_sessions is not None else None
         self._herdr_docs = Path(herdr_docs) if herdr_docs is not None else None
         self._env = env
 
@@ -78,6 +80,9 @@ class AgentRegistry:
             return Path(self._ctx.codex_sessions)
         if self._codex_sessions is not None:
             return self._codex_sessions
+        env_home = self._env_map().get("CODEX_HOME")
+        if env_home:
+            return Path(env_home) / "sessions"
         return sessions_mod.CODEX_SESSIONS
 
     @property
@@ -88,6 +93,17 @@ class AgentRegistry:
         if env_dir:
             return Path(env_dir)
         return Path.home() / ".gemini" / "antigravity-cli"
+
+    @property
+    def pi_sessions(self) -> Path:
+        if self._ctx is not None and getattr(self._ctx, "pi_sessions", None) is not None:
+            return Path(self._ctx.pi_sessions)
+        if self._pi_sessions is not None:
+            return self._pi_sessions
+        env_dir = self._env_map().get("PI_CODING_AGENT_DIR")
+        if env_dir:
+            return Path(env_dir) / "sessions"
+        return sessions_mod.PI_SESSIONS
 
     @property
     def herdr_docs(self) -> Path:
@@ -252,6 +268,8 @@ class AgentRegistry:
             home=self._ledger_home(),
             claude_projects=lambda: self.claude_projects,
             agy_dir=lambda: self.agy_dir,
+            codex_sessions=lambda: self.codex_sessions,
+            pi_sessions=lambda: self.pi_sessions,
         )
 
     def own_transcript(self) -> str:

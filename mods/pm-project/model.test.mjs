@@ -1,9 +1,11 @@
 import test from 'node:test';
+import { agentRefLoad } from '../../tests/fixtures/agent-ref-load.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as model from './model.js';
 import * as changeView from './change_view.js';
 import * as searchMod from './search.js';
@@ -457,7 +459,7 @@ test('the bell steps through what waits, and leaves out what the coordinator is 
   const asked = [
     thread('23:00:00', 'old', 'in_progress', 'started'),
     thread('23:23:24', 'sound', 'blocked', 'PM 的通知要不要带声音？', { title: '通知声音', options: ['带声音', '不带声音'] }),
-    thread('23:23:25', 'push', 'blocked', '要不要推到 GitHub 并装到 MBP？', { title: '推送', options: ['推并装', '先不推'] }),
+    thread('23:23:25', 'push', 'blocked', '要不要推到 GitHub 并装到 远端机？', { title: '推送', options: ['推并装', '先不推'] }),
     thread('23:23:26', 'clear', 'blocked', '要不要清掉 PM-superagent？', { title: '清理', options: ['清掉', '留着'] }),
     ev('23:23:30', 'pm', { text: '有三件事等你定。', by: 'hc:t3b' }),
   ];
@@ -3639,7 +3641,7 @@ test('context usage and worker session pure model: tokens, handover levels, wind
   assert.equal(supportedSessionKind('claude'), true);
   assert.equal(supportedSessionKind('agy'), true);
   assert.equal(supportedSessionKind('antigravity'), true);
-  assert.equal(supportedSessionKind('codex'), false);
+  assert.equal(supportedSessionKind('codex'), true);
   assert.equal(supportedSessionKind('pi'), false);
   assert.equal(supportedSessionKind(''), false);
 
@@ -3650,36 +3652,62 @@ test('context usage and worker session pure model: tokens, handover levels, wind
 
   assert.equal(knownUnsupportedSession({ engine: { kind: 'agy' } }), false);
   assert.equal(knownUnsupportedSession({ kind: 'agy' }), false);
-  assert.equal(knownUnsupportedSession({ engine: { kind: 'codex' }, session: { kind: 'claude', id: 'old' } }), true);
+  assert.equal(knownUnsupportedSession({ engine: { kind: 'codex' }, session: { kind: 'claude', id: 'old' } }), false);
   assert.equal(knownUnsupportedSession({ engine: { kind: 'claude' } }), false);
+  assert.equal(knownUnsupportedSession({ engine: { kind: 'pi' }, session: { kind: 'claude', id: 'old' } }), true);
   assert.equal(knownUnsupportedSession({ session: { kind: 'pi', id: 'p1' } }), true);
   assert.equal(knownUnsupportedSession({}), false);
 
-  // agy thread without context_tokens or task.session still exposes Conversation tab & wants session load.
+  // agy & codex threads without context_tokens or task.session still expose Conversation tab & want session load.
   assert.equal(sessionTabAvailable({ stateTask: { id: 't-agy', kind: 'agy', context_tokens: null }, task: { id: 't-agy', kind: 'agy', session: null }, threadId: 't-agy' }), true);
   assert.equal(sessionTabAvailable({ stateTask: { id: 't-agy', engine: { kind: 'agy' } }, task: { id: 't-agy' }, threadId: 't-agy' }), true);
   assert.equal(sessionTabAvailable({ stateTask: null, task: { id: 't-agy', session: { kind: 'agy', id: 'c1' } }, threadId: 't-agy' }), true);
   assert.equal(sessionTabAvailable({ stateTask: { id: 't-agy', kind: 'agy' }, task: { id: 't-agy', kind: 'agy' }, threadId: 't-agy', sessionTask: 't-agy', sessionState: 'empty' }), true);
   assert.equal(sessionTabAvailable({ stateTask: { id: 't-agy', kind: 'agy' }, task: { id: 't-agy', kind: 'agy' }, threadId: 't-agy', sessionTask: 't-agy', sessionState: 'unavailable' }), false);
-  assert.equal(sessionTabAvailable({ stateTask: { id: 't-codex', engine: { kind: 'codex' } }, task: { id: 't-codex' }, threadId: 't-codex' }), false);
+  assert.equal(sessionTabAvailable({ stateTask: { id: 't-codex', engine: { kind: 'codex' } }, task: { id: 't-codex' }, threadId: 't-codex' }), true);
+  assert.equal(sessionTabAvailable({ stateTask: { id: 't-codex', kind: 'codex' }, task: { id: 't-codex', kind: 'codex' }, threadId: 't-codex', sessionTask: 't-codex', sessionState: 'empty' }), true);
+  assert.equal(sessionTabAvailable({ stateTask: { id: 't-codex', kind: 'codex' }, task: { id: 't-codex', kind: 'codex' }, threadId: 't-codex', sessionTask: 't-codex', sessionState: 'unavailable' }), false);
   assert.equal(sessionTabAvailable({ stateTask: { id: 't-pi', kind: 'pi' }, task: { id: 't-pi' }, threadId: 't-pi' }), false);
   assert.equal(sessionTabAvailable({ sessionSupported: false, stateTask: { id: 't-agy', kind: 'agy' }, task: { id: 't-agy' }, threadId: 't-agy' }), false);
   assert.equal(wantThreadSession({ threadTab: 'session', stateTask: { id: 't-agy', kind: 'agy' }, task: { id: 't-agy' }, threadId: 't-agy', sessionTask: 't-agy', sessionState: 'empty' }), true);
+  assert.equal(wantThreadSession({ threadTab: 'session', stateTask: { id: 't-codex', engine: { kind: 'codex' } }, task: { id: 't-codex', kind: 'codex' }, threadId: 't-codex' }), true);
   assert.equal(wantThreadSession({ threadTab: 'log', stateTask: { id: 't-agy', kind: 'agy' }, task: { id: 't-agy' }, threadId: 't-agy' }), false);
 
   assert.equal(isOldPmCommand({ code: 2, stderr: "pm.py: error: argument project_cmd: invalid choice: 'session'" }), true);
   assert.equal(isMissingSessionModule({ code: 1, stderr: 'pm_sessions.py is missing beside pm.py' }), true);
   assert.equal(isUnsupportedSessionError({ code: 1, stderr: "session kind 'codex' is not supported" }), true);
+  assert.equal(isUnsupportedSessionError({ code: 1, stderr: "session kind 'pi' is not supported" }), true);
   assert.equal(isUnsupportedSessionError({ code: 1, stderr: 'no session found for task dudu-x' }), false);
   assert.equal(isQuietNoSession({ code: 1, stderr: "session kind 'codex' is not supported" }), true);
   assert.equal(isQuietNoSession({ code: 1, stderr: 'no session found for task dudu-x' }), true);
   assert.equal(isQuietNoSession({ code: 1, stderr: 'transcript not found for task dudu-x' }), true);
   assert.equal(isQuietNoSession({ code: 1, stderr: 'no unambiguous Claude session found for task dudu-x' }), true);
   assert.equal(isQuietNoSession({ code: 1, stderr: 'no unambiguous agy session found for task dudu-x' }), true);
+  assert.equal(isQuietNoSession({ code: 1, stderr: 'no unambiguous codex session found for task dudu-x' }), true);
   assert.equal(isQuietNoSession({ code: 255, stderr: 'ssh: connect to host box: Connection refused' }), false);
   assert.equal(isReplacedSessionError('the transcript is shorter than that: it was replaced'), true);
   assert.deepEqual(projectSessionArgv('dudu-e', { before: 4096, limit: 80 }), ['project', 'session', 'dudu-e', '--before', '4096', '--limit', '80']);
   assert.deepEqual(projectSessionArgv('dudu-e', { after: 8192, limit: 80 }), ['project', 'session', 'dudu-e', '--after', '8192', '--limit', '80']);
+
+  // Codex tool summary grouping & thinking item compatibility in sessionTurns.
+  assert.equal(toolsSummary('en', [
+    { name: 'exec' },
+    { name: 'exec_command' },
+    { name: 'apply_patch' },
+  ]), 'Ran 2 commands, Edited 1 file');
+  const codexTurns = sessionTurns([
+    { type: 'user', at: '2026-11-28T10:17:25Z', text: '<hc from="t10z">排查负载高</hc>', offset: 100 },
+    { type: 'thinking', at: '2026-11-28T10:17:26Z', text: 'Checking sampling files', offset: 200 },
+    { type: 'text', at: '2026-11-28T10:17:27Z', text: '开始核对采样数据。', offset: 300 },
+    { type: 'tool', id: 'c1', at: '2026-11-28T10:17:28Z', name: 'exec', input: 'ls -la', output: 'ok', error: false, offset: 400 },
+  ], { lang: 'zh' });
+  assert.equal(codexTurns.length, 2);
+  assert.equal(codexTurns[0].role, 'user');
+  assert.equal(codexTurns[0].from, 'PM');
+  assert.equal(codexTurns[1].role, 'assistant');
+  assert.equal(codexTurns[1].parts.length, 2);
+  assert.equal(codexTurns[1].parts[0].kind, 'text');
+  assert.equal(codexTurns[1].parts[1].kind, 'tools');
 
   // 3) Session window merging, orphan tool_result joining across windows, and line-boundary trimming.
   const win1 = {
@@ -3814,11 +3842,32 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
       status: 'in_progress', worker: { kind: 'agy', model: 'gemini-4-carbon-high' },
       log: [{ at: '2026-11-21 09:00', by: 'hc:tw2', text: 'dispatched' }],
     }));
+    const codexBrief = 'Check example input';
     writeFileSync(join(fakeLedger, 'tasks', 'dudu-codex.json'), JSON.stringify({
       id: 'dudu-codex', title: 'Codex 任务', project: 'dudu', repo: wt, worktree: wt,
-      status: 'in_progress', worker: { kind: 'codex', model: 'gpt-5-codex' },
+      status: 'in_progress',
+      worker: {
+        kind: 'codex', model: 'model-a', started_at: Date.parse('2026-11-28T10:17:10Z') / 1000,
+        prompt_sha256: createHash('sha256').update(codexBrief).digest('hex'),
+      },
       log: [{ at: '2026-11-21 09:00', by: 'hc:tw3', text: 'dispatched' }],
     }));
+    writeFileSync(join(fakeLedger, 'tasks', 'dudu-pi.json'), JSON.stringify({
+      id: 'dudu-pi', title: 'Pi 任务', project: 'dudu', repo: wt, worktree: wt,
+      status: 'in_progress', worker: { kind: 'pi', model: 'pi-default' },
+      log: [{ at: '2026-11-21 08:50', by: 'hc:tw4', text: 'dispatched' }],
+    }));
+
+    // Real Codex rollout transcript for `dudu-codex` discovered under fakeHome/.codex/sessions/.
+    const codexSid = '01a221a8-adfd-7273-9467-5616a075eeb9';
+    const codexDayDir = join(fakeHome, '.codex', 'sessions', '2026', '11', '28');
+    mkdirSync(codexDayDir, { recursive: true });
+    writeFileSync(join(codexDayDir, `rollout-2026-11-28T18-17-12-${codexSid}.jsonl`), [
+      JSON.stringify({ timestamp: '2026-11-28T10:17:12Z', type: 'session_meta', payload: { id: codexSid, cwd: wt } }),
+      JSON.stringify({ timestamp: '2026-11-28T10:17:25Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: codexBrief }] } }),
+      JSON.stringify({ timestamp: '2026-11-28T10:17:27Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex 排查已完成。' }] } }),
+      JSON.stringify({ timestamp: '2026-11-28T10:17:28Z', type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 24745, cached_input_tokens: 7168 } } } }),
+    ].join('\n') + '\n');
 
     // Real agy transcript for `dudu-agy` discovered via AGY_DATA_DIR.
     const fakeAgyDir = join(tmpRoot, 'agy');
@@ -3869,6 +3918,13 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
     assert.equal(pageAgy.context, 22_500);
     assert.equal(pageAgy.items.some(i => i.type === 'tool' && i.name === 'read_file' && i.output === 'file contents ok'), true);
     assert.equal(pageAgy.items.some(i => i.type === 'text' && i.text === '设计方案已完成。'), true);
+    const pageCodex = JSON.parse(execFileSync('python3', [pmScript, ...model.projectSessionArgv('dudu-codex', { limit: 10 })], {
+      env: childEnv, encoding: 'utf8',
+    }));
+    assert.equal(pageCodex.kind, 'codex');
+    assert.equal(pageCodex.id, codexSid);
+    assert.equal(pageCodex.context, 24_745);
+    assert.equal(pageCodex.items.some(i => i.type === 'text' && i.text === 'Codex 排查已完成。'), true);
 
     // 2) Mount PmProject and verify UI element IDs, zero-subprocess discipline, tool fold toggle, earlier paging, and agy/old-remote degradation.
     const source = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
@@ -3950,6 +4006,9 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
             }
             return { code: 0, stdout: JSON.stringify(pageAgy), stderr: '' };
           }
+          if (args.includes('dudu-codex')) {
+            return { code: 0, stdout: JSON.stringify(pageCodex), stderr: '' };
+          }
           if (args.includes('--before')) {
             return { code: 0, stdout: JSON.stringify(pageOlder), stderr: '' };
           }
@@ -3967,6 +4026,7 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
         if (path.endsWith('/dudu-e.json')) return readFileSync(join(fakeLedger, 'tasks', 'dudu-e.json'), 'utf8');
         if (path.endsWith('/dudu-agy.json')) return readFileSync(join(fakeLedger, 'tasks', 'dudu-agy.json'), 'utf8');
         if (path.endsWith('/dudu-codex.json')) return readFileSync(join(fakeLedger, 'tasks', 'dudu-codex.json'), 'utf8');
+        if (path.endsWith('/dudu-pi.json')) return readFileSync(join(fakeLedger, 'tasks', 'dudu-pi.json'), 'utf8');
         return null;
       },
     };
@@ -3980,6 +4040,7 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
       { id: 'dudu-e', pm: 'pm-dudu', title: '用量与对话界面', status: 'review', branch: 'dev/proj-e', engine: { kind: 'claude', model: 'opus' }, context_tokens: 76_500, updated: '2026-11-21 09:05' },
       { id: 'dudu-agy', pm: 'pm-dudu', title: 'Carbon 任务', status: 'in_progress', branch: 'dev/agy', engine: { kind: 'agy', model: 'gemini-4-carbon-high' }, updated: '2026-11-21 09:00' },
       { id: 'dudu-codex', pm: 'pm-dudu', title: 'Codex 任务', status: 'in_progress', branch: 'dev/codex', engine: { kind: 'codex', model: 'gpt-5-codex' }, updated: '2026-11-21 08:55' },
+      { id: 'dudu-pi', pm: 'pm-dudu', title: 'Pi 任务', status: 'in_progress', branch: 'dev/pi', engine: { kind: 'pi', model: 'pi-default' }, updated: '2026-11-21 08:50' },
     ];
     const sessionScrolled = [];
     const cx = { spawn: f => f(cx), notify() {}, timer: { after: (_ms, fn) => { fn(cx); return { cancel() {} }; }, every() {} }, stop_propagation() {} };
@@ -4019,24 +4080,30 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
     assert.doesNotMatch(nodes.get('hover-card-task:dudu-agy')?.allTexts().join(' ') || '', /上下文/);
     view.hoverKey = '';
 
-    // (b) Open Claude thread on default Log tab: `#thread-tabs` shows and `#thread-status` carries `上下文 77k` tooltip immediately from `state`, with 0 `project session` calls!
+    // (b) Open Claude thread: defaults to Conversation tab ("对话") on the left, fetches newest window once,
+    // shows `#thread-tabs`, `#thread-session`, `#thread-session-earlier`, and `#thread-status` carries `上下文 77k` tooltip.
     sessionCalls = 0;
     view.openThread('dudu-e', cx);
     await new Promise(r => setTimeout(r, 15));
+    assert.equal(sessionCalls, 1, 'opening a supported thread defaults to Conversation and fetches session once');
     nodes.clear();
     view.render(cx);
-    assert.equal(sessionCalls, 0, 'opening on Log tab when state already has context_tokens must not spawn project session');
     assert.equal(nodes.has('thread-tabs'), true);
+    assert.deepEqual(nodes.get('thread-tabs')?.kids?.map(k => k.id), ['thread-tab-session', 'thread-tab-log']);
+    assert.equal(nodes.has('thread-session'), true);
+    assert.equal(nodes.has('thread-session-earlier'), true);
     nodes.get('thread-status')?.hover?.(true, cx);
     nodes.clear();
     view.render(cx);
     assert.match(nodes.get('hover-tip-thread-status')?.allTexts().join(' ') || '', /上下文 77k/);
     view.hoverKey = '';
 
-    // (c) Switch to Conversation tab ("对话"): fetches newest window, shows `#thread-session` and `#thread-session-earlier`.
-    view.selectThreadTab('session', cx);
+    // (c) Switching to Log tab does not spawn extra session calls, and switching back to Conversation keeps the loaded session.
+    view.selectThreadTab('log', cx);
     await new Promise(r => setTimeout(r, 15));
     assert.equal(sessionCalls, 1);
+    view.selectThreadTab('session', cx);
+    await new Promise(r => setTimeout(r, 15));
     nodes.clear();
     view.render(cx);
     assert.equal(nodes.has('thread-session'), true);
@@ -4059,28 +4126,33 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
     assert.equal([...nodes.keys()].some(id => id.startsWith('session-tools-body-')), true, 'clicking tool fold expands tool call details');
 
     // (e) Switch to `dudu-agy` (Antigravity worker without context_tokens or task.session):
-    //     on Log tab spawns 0 `project session` calls, still shows `#thread-tabs`;
-    //     opening Conversation tab before first output shows `#thread-session-empty` without hiding `#thread-tabs` or erroring;
+    //     defaults to Conversation tab, fetches session once, shows `#thread-tabs` and `#thread-session-empty`
+    //     without hiding `#thread-tabs` or erroring; switching to Log shows `#thread-log`;
     //     once transcript exists, loads & renders agy turns normally!
     sessionCalls = 0;
     agyNotReadyYet = true;
     view.openThread('dudu-agy', cx);
     await new Promise(r => setTimeout(r, 15));
+    assert.equal(sessionCalls, 1, 'opening local agy thread defaults to Conversation and fetches session once');
     nodes.clear();
     view.render(cx);
-    assert.equal(sessionCalls, 0, 'opening local agy thread on Log tab must not spawn project session eagerly');
     assert.equal(nodes.has('thread-tabs'), true, 'agy thread without context_tokens/session must show Conversation tab');
+    assert.equal(nodes.has('thread-session-empty'), true, 'missing initial agy transcript renders empty state gracefully');
+    assert.equal(view.threadSessionError, '');
     nodes.get('thread-status')?.hover?.(true, cx);
     nodes.clear();
     view.render(cx);
     assert.doesNotMatch(nodes.get('hover-tip-thread-status')?.allTexts().join(' ') || '', /上下文/);
     view.hoverKey = '';
-    assert.equal(nodes.has('thread-log'), true);
-    assert.equal(view.threadSessionError, '');
 
-    view.selectThreadTab('session', cx);
+    view.selectThreadTab('log', cx);
     await new Promise(r => setTimeout(r, 15));
     assert.equal(sessionCalls, 1);
+    nodes.clear();
+    view.render(cx);
+    assert.equal(nodes.has('thread-log'), true);
+    view.selectThreadTab('session', cx);
+    await new Promise(r => setTimeout(r, 15));
     nodes.clear();
     view.render(cx);
     assert.equal(nodes.has('thread-tabs'), true, 'missing initial agy transcript must not hide Conversation tab');
@@ -4095,13 +4167,25 @@ test('PmProject renders context usage, loads/pages worker session tab, folds too
     assert.equal(nodes.has('thread-session'), true);
     assert.match(nodes.get('thread-session')?.allTexts().join(' ') || '', /设计方案已完成/);
 
-    // (e2) Switch to `dudu-codex` (unsupported runtime): spawns 0 `project session` calls, hides `#thread-tabs`, shows `#thread-log`, no error!
+    // (e2) Switch to `dudu-codex` (supported Codex runtime): auto-loads real Codex rollout transcript!
     sessionCalls = 0;
     view.openThread('dudu-codex', cx);
     await new Promise(r => setTimeout(r, 15));
     nodes.clear();
     view.render(cx);
-    assert.equal(sessionCalls, 0, 'unsupported Codex worker must not spawn project session');
+    assert.equal(sessionCalls, 1, 'supported Codex worker must load project session');
+    assert.equal(nodes.has('thread-tabs'), true);
+    assert.equal(nodes.has('thread-session'), true);
+    assert.match(nodes.get('thread-session')?.allTexts().join(' ') || '', /Codex 排查已完成/);
+    assert.equal(view.threadSessionError, '');
+
+    // (e3) Switch to `dudu-pi` (unsupported runtime): spawns 0 `project session` calls, hides `#thread-tabs`, shows `#thread-log`, no error!
+    sessionCalls = 0;
+    view.openThread('dudu-pi', cx);
+    await new Promise(r => setTimeout(r, 15));
+    nodes.clear();
+    view.render(cx);
+    assert.equal(sessionCalls, 0, 'unsupported pi worker must not spawn project session');
     assert.equal(nodes.has('thread-tabs'), false);
     assert.equal(nodes.has('thread-log'), true);
     assert.equal(view.threadSessionError, '');
@@ -4813,19 +4897,20 @@ test('PmProject @ mention popup, inline tokens, navigation, routing, and local/r
     exec: async (cmd, args) => {
       execLog.push([cmd, args]);
       if (cmd === 'git' && args.includes('ls-files')) {
-        if (args.includes('--error-unmatch')) {
+        if (args.includes('--')) {
           const rel = args[args.length - 1];
-          if (rel === 'fallback/legacy.rs') return { code: 0, stdout: 'fallback/legacy.rs\0', stderr: '' };
-          return { code: 1, stdout: '', stderr: `error: pathspec '${rel}' did not match any file(s) known to git` };
+          if (rel === 'fallback/legacy.rs' || rel === 'docs/untracked.md') return { code: 0, stdout: `${rel}\0`, stderr: '' };
+          return { code: 0, stdout: '', stderr: '' };
         }
         const isRemote = args.includes('box') || (args.includes('ls-files') && args.includes('/remote/dudu'));
         return { code: 0, stdout: isRemote ? repoFilesData.remoteGit : repoFilesData.local, stderr: '' };
       }
       if (cmd === 'ssh') {
         const joined = args.join(' ');
-        if (joined.includes('--error-unmatch')) {
+        if (joined.includes(' -- ')) {
           if (joined.includes('fallback/legacy.rs')) return { code: 0, stdout: 'fallback/legacy.rs\0', stderr: '' };
-          return { code: 1, stdout: '', stderr: 'error: pathspec did not match any file(s) known to git' };
+          if (joined.includes('docs/untracked.md')) return { code: 0, stdout: 'docs/untracked.md\0', stderr: '' };
+          return { code: 0, stdout: '', stderr: '' };
         }
         if (joined.includes('ls-files')) return { code: 0, stdout: repoFilesData.remoteGit, stderr: '' };
       }
@@ -4883,8 +4968,8 @@ test('PmProject @ mention popup, inline tokens, navigation, routing, and local/r
       timer: { after: () => {}, every: () => {} },
       notify() {},
     });
-    assert.deepEqual(boundKeys, [...model.MENTION_KEY_BINDINGS, ...model.SEARCH_KEY_BINDINGS],
-      'PmProject.init registers PmMentionOpen > Input and PmSearchOpen > Input bindings');
+    assert.deepEqual(boundKeys, [...model.MENTION_KEY_BINDINGS, ...model.SEARCH_KEY_BINDINGS, ...model.SLASH_KEY_BINDINGS],
+      'PmProject.init registers PmMentionOpen > Input, PmSearchOpen > Input, and PmSlashOpen > Input bindings');
     const scrollItems = [];
     const cx = {
       focus_handle: () => ({ focus() {} }),
@@ -5089,15 +5174,26 @@ test('PmProject @ mention popup, inline tokens, navigation, routing, and local/r
     view.readRepoFiles(cx);
     await new Promise(r => setTimeout(r, 15));
     assert.deepEqual(view.repoFiles.map(f => f.path), ['fallback/legacy.rs']);
-    assert.equal(execLog.some(([cmd, args]) => (cmd === 'git' || cmd === 'ssh') && args.join(' ').includes('ls-files') && args.join(' ').includes('--others')), false,
-      'repo file listing must query git-tracked files only (never --others)');
+    const lsFilesCalls = execLog.filter(([cmd, args]) => (cmd === 'git' || cmd === 'ssh') && args.join(' ').includes('ls-files'));
+    assert.ok(lsFilesCalls.length > 0, 'expected git ls-files calls');
+    assert.equal(
+      lsFilesCalls.some(([, args]) => args.join(' ').includes('--others') && !args.join(' ').includes('--exclude-standard')),
+      false,
+      'repo file listing/checking with --others must always include --exclude-standard',
+    );
+    assert.equal(
+      lsFilesCalls.every(([, args]) => args.join(' ').includes('--cached') && args.join(' ').includes('--others') && args.join(' ').includes('--exclude-standard')),
+      true,
+      'repo file listing must include tracked and non-ignored untracked files (--cached --others --exclude-standard)',
+    );
 
-    // Old-remote repo preview fallback also checks `git ls-files --error-unmatch` before reading!
+    // Old-remote repo preview fallback checks `git ls-files --cached --others --exclude-standard` before reading:
+    // gitignored secrets are still refused while tracked/unignored files succeed.
     for (const secretPath of ['.env', '.claude/settings.local.json']) {
       view.openRepoFile(secretPath, cx);
       await new Promise(r => setTimeout(r, 15));
-      assert.equal(view.docCache.has(`repo/${secretPath}`), false, `old remote refuses gitignored/untracked ${secretPath}`);
-      assert.ok(view.docError, `old remote sets error for untracked ${secretPath}`);
+      assert.equal(view.docCache.has(`repo/${secretPath}`), false, `old remote refuses gitignored ${secretPath}`);
+      assert.ok(view.docError, `old remote sets error for gitignored ${secretPath}`);
     }
     view.openRepoFile('fallback/legacy.rs', cx);
     await new Promise(r => setTimeout(r, 15));
@@ -5130,7 +5226,7 @@ test('Threads 3: review inside Working, intra-group ordering, and taskTree conta
     { id: 't-ans', pm: 'pm-dudu', title: '已答待推进', status: 'blocked', answered: true, updated: '2026-11-21 14:00' },
     { id: 't-rev', pm: 'pm-dudu', title: '审查中线程', status: 'review', updated: '2026-11-21 13:00' },
     { id: 't-post', pm: 'pm-dudu', title: '接口 E 装机', status: 'in_progress', offline: true, updated: '2026-11-21 07:00',
-      plan: ['[x] 实现接口', '[x] 独立审查', '[x] 合进 main', '[>] 装到 MBP'] },
+      plan: ['[x] 实现接口', '[x] 独立审查', '[x] 合进 main', '[>] 装到 远端机'] },
     // Container epic whose child is unanswered blocked -> bubbles up to Waiting on you
     { id: 'epic-wait', pm: 'pm-dudu', title: '专题：等拍板', status: 'in_progress', updated: '2026-11-21 06:00' },
     { id: 'wait-child', pm: 'pm-dudu', title: '等定案子任务', status: 'blocked', parent: 'epic-wait', updated: '2026-11-21 16:00' },
@@ -5172,7 +5268,7 @@ test('Threads 3: review inside Working, intra-group ordering, and taskTree conta
   assert.deepEqual(workNodes.map(n => n.task), ['t-post', 'epic-lib', 't-rev', 't-ans', 't-ip', 'feat-main', 'orphan-open', 'cyc-a']);
   assert.equal(workNodes[0].postGate, true);
   assert.equal(workNodes[0].offline, undefined, 'postGate task stays in Working rather than Disconnected');
-  assert.equal(workNodes[0].plan.pill, '3/4 · 装到 MBP');
+  assert.equal(workNodes[0].plan.pill, '3/4 · 装到 远端机');
 
   const epicLib = workNodes[1];
   assert.equal(epicLib.container, true);
@@ -5207,7 +5303,7 @@ test('Threads 3: taskSteps merges outer plan and subplan across all 4 shapes, mu
   assert.equal(inferStepAnchor('等你审阅定稿'), 'custom');
   assert.equal(inferStepAnchor('实现快照备份与清理脚本'), 'work');
   assert.equal(inferStepAnchor('自定义后置步 @merge'), 'merge');
-  assert.equal(inferStepAnchor('同步安装到 MBP 并跑全量测试'), 'custom');
+  assert.equal(inferStepAnchor('同步安装到 远端机 并跑全量测试'), 'custom');
   assert.equal(inferStepAnchor('安装依赖并实现接口'), 'work');
   assert.equal(inferStepAnchor('审查并合进 main'), 'merge');
   assert.equal(inferStepAnchor('等你审查定稿'), 'custom');
@@ -5265,7 +5361,7 @@ test('Threads 3: taskSteps merges outer plan and subplan across all 4 shapes, mu
     { text: '分支实现', state: 'done', anchor: 'work' },
     { text: '独立审查', state: 'todo', anchor: 'review' },
     { text: '合进 main', state: 'todo', anchor: 'merge' },
-    { text: '同步安装到 MBP 并跑全量测试', state: 'doing', anchor: 'custom' },
+    { text: '同步安装到 远端机 并跑全量测试', state: 'doing', anchor: 'custom' },
     { text: '实现后置收尾', state: 'todo' },
   ]);
   assert.deepEqual(objPlan.map(s => [s.anchor, s.explicitAnchor]), [
@@ -5288,12 +5384,12 @@ test('Threads 3: taskSteps merges outer plan and subplan across all 4 shapes, mu
       { text: '分支实现与单测', state: 'done', anchor: 'work' },
       { text: '独立审查', state: 'done', anchor: 'review' },
       { text: '合进 main', state: 'done', anchor: 'merge' },
-      { text: '同步安装到 MBP 并跑全量测试', state: 'doing' },
+      { text: '同步安装到 远端机 并跑全量测试', state: 'doing' },
     ],
   };
   const objPostSteps = taskSteps(objPostTask, { lang: 'zh' });
   assert.equal(objPostSteps.postGate, true);
-  assert.equal(objPostSteps.pill, '3/4 · 同步安装到 MBP 并跑全量…');
+  assert.equal(objPostSteps.pill, '3/4 · 同步安装到 远端机 并跑全…');
   const objPostTree = model.taskTree({ name: 'pm-dudu', project: 'dudu', repo: '/r/dudu', pane: 'hc:tpm' }, [objPostTask], [], { lang: 'zh' });
   assert.deepEqual(objPostTree.groups.map(g => g.id), ['working']);
   assert.equal(objPostTree.groups[0].nodes[0].postGate, true);
@@ -5386,13 +5482,13 @@ test('Threads 3: taskSteps merges outer plan and subplan across all 4 shapes, mu
     status: 'in_progress',
     rounds: 1,
     landed: true,
-    plan: ['[x] 派出对齐', '[>] 分支实现与单测', '独立代码审查', '合进 main（pm.py land）', '同步安装到本机与 MBP'],
+    plan: ['[x] 派出对齐', '[>] 分支实现与单测', '独立代码审查', '合进 main（pm.py land）', '同步安装到本机与 远端机'],
     subplan: ['[x] 白名单数据源（排除探针目录）', '[>] 跑通全部 42 条单元测试并确认'],
   }, { lang: 'zh' });
   assert.deepEqual(shapeDPost.steps.map(s => s.state), ['done', 'done', 'done', 'done', 'doing']);
   assert.equal(shapeDPost.postGate, true);
   assert.equal(shapeDPost.foldedRounds, 0, 'does not treat rounds=1 after merge as Round 2 rework');
-  assert.equal(shapeDPost.pill, '4/5 · 同步安装到本机与 MBP');
+  assert.equal(shapeDPost.pill, '4/5 · 同步安装到本机与 远端机');
   assert.equal(shapeDPost.steps[1].subProgress.done, 2);
   // Secondary parenthetical notes & long labels stay compact in shortText while preserving full tip/note for hover
   assert.equal(shapeDPost.steps[3].shortText, '合进 main');
@@ -5458,8 +5554,8 @@ test('Threads 3: threadAgents, agentDefaultMode, floating small window toggle & 
   ]), ['t1', 't2']);
   assert.deepEqual(agentWindowTerminalAddresses([
     { key: 'w2', mode: 'terminal', address: 't2' },
-    { key: 'w3', mode: 'terminal', address: 'mbp/t2' },
-  ], 'mbp'), ['mbp/t2']);
+    { key: 'w3', mode: 'terminal', address: 'remote-a/t2' },
+  ], 'remote-a'), ['remote-a/t2']);
 
   let sizedWins = toggleAgentWindow([], { key: 'w1', mode: 'terminal', address: 't1' }).windows;
   assert.equal(sizedWins[0].size, 'm');
@@ -5991,6 +6087,9 @@ test('PmProject selectable conversation, window_drag isolation, hover quote, mul
     view.hoverKey = '';
     rerender();
     nodes.get(`quote-btn-${foldKey}`).clicks({ stop_propagation() {} }, cx);
+    assert.ok(view.inlineRemark, 'clicking quote button opens inline remark popover');
+    rerender();
+    nodes.get('inline-remark-confirm').clicks({ stop_propagation() {} }, cx);
     assert.equal(view.quotes.length, 1);
     assert.equal(Boolean(view.quotes[0].exact), false, 'stale matching clipboard from before hover falls back to whole message');
     assert.equal(view.quotes[0].targetKey, foldKey);
@@ -6002,6 +6101,7 @@ test('PmProject selectable conversation, window_drag isolation, hover quote, mul
     rerender();
     clipText = 'Key';
     nodes.get(`quote-btn-${tableKey}`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
     assert.equal(view.quotes.length, 2);
     assert.equal(Boolean(view.quotes[1].exact), false, 'newly copied <4-char token falls back to whole message');
     view.removeQuote(view.quotes[1].id, cx);
@@ -6009,6 +6109,7 @@ test('PmProject selectable conversation, window_drag isolation, hover quote, mul
 
     clipText = 'CellA CellB';
     nodes.get(`quote-btn-${tableKey}`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
     assert.equal(view.quotes.length, 2);
     assert.equal(view.quotes[1].exact, true);
     assert.equal(view.quotes[1].text, 'CellA CellB');
@@ -6020,6 +6121,7 @@ test('PmProject selectable conversation, window_drag isolation, hover quote, mul
     assert.equal(view.hoverClipboard, 'CellA CellB');
     rerender();
     nodes.get(`quote-btn-${tableKey}`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
     assert.equal(view.quotes.length, 3);
     assert.equal(Boolean(view.quotes[2].exact), false, 'unchanged clipboard after re-hover falls back to whole message');
     view.removeQuote(view.quotes[2].id, cx);
@@ -6032,6 +6134,7 @@ test('PmProject selectable conversation, window_drag isolation, hover quote, mul
     assert.equal(nodes.has(`quote-btn-${userKey}`), true);
     clipText = 'about @spec details';
     nodes.get(`quote-btn-${userKey}`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
     assert.equal(view.quotes.length, 3);
     assert.equal(view.quotes[2].text, 'about @spec details');
 
@@ -6112,6 +6215,11 @@ test('PmProject selectable conversation, window_drag isolation, hover quote, mul
     view.onTextSelection({ key: tableKey, kind: 'pm', author: 'PM', at: at('09:04:00'), time: '09:04' }, { text: 'Summary slice' }, cx);
     rerender();
     nodes.get('selection-quote-btn').clicks({ stop_propagation() {} }, cx);
+    assert.equal(view.selectionBar, null, 'clicking selection quote closes selection bar');
+    assert.ok(view.inlineRemark, 'clicking selection quote opens floating inline remark popover');
+    assert.equal(view.inlineRemark.quote.text, 'Summary slice');
+    assert.equal(view.inlineRemark.quote.exact, true);
+    view.commitInlineRemark(cx);
     assert.equal(view.quotes.length, 1);
     assert.equal(view.quotes[0].text, 'Summary slice');
     assert.equal(view.quotes[0].exact, true);
@@ -6282,6 +6390,7 @@ test('PmProject Change View: 3-level drill-down, hunk folding, pagination, Esc s
       if (mode === 'old_remote' && args?.includes('change')) {
         return { code: 2, stdout: '', stderr: "pm.py: error: argument project_cmd: invalid choice: 'change'" };
       }
+      if (args.includes('--format')) return { code: 2, stderr: 'unrecognized arguments: --format task-diff-v1 --view summary' };
       const hasCommit = args.includes('--commit') ? args[args.indexOf('--commit') + 1] : '';
       const hasFile = args.includes('--file') ? args[args.indexOf('--file') + 1] : '';
       const offset = args.includes('--offset') ? Number(args[args.indexOf('--offset') + 1]) : 0;
@@ -6487,16 +6596,16 @@ test('PmProject Change View: 3-level drill-down, hunk folding, pagination, Esc s
   root = renderPanel();
   assert.ok(allTexts(root).some(s => s.includes('no branch recorded')));
 
-  // 6. Remote project runs through remotePmArgv (`{ on: 'mbp' }`), and old remote hides diff quietly.
+  // 6. Remote project runs through remotePmArgv (`{ on: 'remote-a' }`), and old remote hides diff quietly.
   mode = 'branch';
-  view.machine = 'mbp';
-  view.stateFor = 'mbp';
-  view.pmName = 'mbp/pm-dudu';
+  view.machine = 'remote-a';
+  view.stateFor = 'remote-a';
+  view.pmName = 'remote-a/pm-dudu';
   view.remoteNoChange = '';
   view.resetThreadChange();
   view.openThreadChange(cx);
   await new Promise(r => setTimeout(r, 15));
-  const remoteCall = execCalls.find(c => c.options?.on === 'mbp' && c.command === 'sh' && c.args.includes('change'));
+  const remoteCall = execCalls.find(c => c.options?.on === 'remote-a' && c.command === 'sh' && c.args.includes('change'));
   assert.ok(remoteCall, 'remote project runs project change via remotePmArgv');
   assert.equal(remoteCall.options?.timeout, model.CHANGE_TIMEOUT_REMOTE_MS);
 
@@ -6505,7 +6614,7 @@ test('PmProject Change View: 3-level drill-down, hunk folding, pagination, Esc s
   view.openThreadChange(cx);
   await new Promise(r => setTimeout(r, 15));
   assert.equal(view.isThreadChangeOpen(), false);
-  assert.equal(view.remoteNoChange, 'mbp');
+  assert.equal(view.remoteNoChange, 'remote-a');
   renderPanel();
   assert.equal(nodes.has('thread-diff'), false, 'old remote pm.py quietly hides thread-diff icon');
 });
@@ -6839,6 +6948,42 @@ test('Threads 4 UI: epic groups, smooth Bezier wires, hover cards, detail two-la
   nodes.clear();
   view.render(cx);
 
+  // An off-board archive can still occur in recent conversation events and paginated Finished rows.
+  const archived = { id: 't-old', title: 'Retired task', status: 'done', archived_at: '2026-11-22 08:00' };
+  view.state.pms[0].archived_tasks = [archived, ...Array.from({ length: 49 }, (_, i) => ({ ...archived, id: `closed-${i}` }))];
+  view.state.pms[0].archived_count = 730;
+  view.events = ['t-old', 'outside-preview'].map(id => thread('10:00:00', id, 'done', 'closed'));
+  view.finishedExtra = [{ task: 't-old', title: archived.title, status: 'done' }];
+  for (const [lang, label, hint] of [['en', 'Archived 730', 'Showing the latest 50 only'], ['zh', '已归档 730', '仅显示最近 50 条']]) {
+    view.state.lang = lang;
+    nodes.clear();
+    view.render(cx);
+    assert.ok(nodes.get('archived-fold').allTexts().includes(label));
+    assert.equal(nodes.has('list-t-old'), false);
+    assert.equal(nodes.has('list-outside-preview'), false);
+    assert.ok(!nodes.get('thread-list').allTexts().includes(hint));
+    nodes.get('archived-fold').clicks({}, cx);
+    nodes.clear();
+    view.render(cx);
+    assert.ok(nodes.has('archive-action-t-old'));
+    assert.ok(nodes.get('thread-list').allTexts().includes(hint));
+    nodes.get('archived-fold').clicks({}, cx);
+  }
+  assert.ok(nodes.has('archive-action-t_done'));
+  const calls = [];
+  view.runProjectWrite = async args => { calls.push(args); return { code: 1, stderr: 'busy' }; };
+  nodes.get('archive-action-t-old').clicks({}, cx);
+  nodes.get('archive-action-t_done').clicks({}, cx);
+  assert.deepEqual(calls, [['task', 'restore', 't-old', '--json'], ['task', 'archive', 't_done', '--json']]);
+  delete view.runProjectWrite;
+  view.state.lang = 'en';
+  delete view.state.pms[0].archived_tasks;
+  delete view.state.pms[0].archived_count;
+  view.events = [];
+  view.finishedExtra = [];
+  nodes.clear();
+  view.render(cx);
+
   // 2) Hover cards on epic, thread, and agent rows (Tip 025: 650ms open delay, 80ms swap delay, 300ms leave grace)
   const flushHoverTimer = () => {
     const t = timers.at(-1);
@@ -6978,6 +7123,12 @@ test('Threads 4 UI: epic groups, smooth Bezier wires, hover cards, detail two-la
   nodes.get('list-t1').clicks({}, cx);
   nodes.clear();
   view.render(cx);
+  // Switch to Log tab to verify recent-3 log lines and expand toggle (default tab is Conversation when supported)
+  if (nodes.has('thread-tab-log')) {
+    nodes.get('thread-tab-log').clicks({}, cx);
+    nodes.clear();
+    view.render(cx);
+  }
 
   // Recent 3 log lines by default, toggle shows all 4
   assert.equal(nodes.has('thread-entry-0'), false, 'oldest 1st entry hidden in recent-3 view');
@@ -8565,7 +8716,7 @@ test('PmProject thread detail renders bounded wrapped Popup hover tips for log r
     export async function load(url, ctx, next) {
       if (url === 'mock:gpui-kit') return { format: 'module', shortCircuit: true, source: 'export class View {} export const div = (...a) => globalThis.__tipKit.div(...a), svg = (...a) => globalThis.__tipKit.svg(...a), image = (...a) => globalThis.__tipKit.image(...a);' };
       if (url === 'mock:gpui-base') return { format: 'module', shortCircuit: true, source: 'export const v_flex = (...a) => globalThis.__tipKit.v_flex(...a), h_flex = (...a) => globalThis.__tipKit.h_flex(...a), TextView = { markdown: (...a) => globalThis.__tipKit.TextView.markdown(...a), html: (...a) => globalThis.__tipKit.TextView.html(...a) }, TextareaState = { new: (...a) => globalThis.__tipKit.TextareaState.new(...a) }, Textarea = { new: (...a) => globalThis.__tipKit.Textarea.new(...a) }, InputState = { new: (...a) => globalThis.__tipKit.InputState.new(...a) }, Input = { new: (...a) => globalThis.__tipKit.Input.new(...a) }, ScrollHandle = { new: (...a) => globalThis.__tipKit.ScrollHandle.new(...a) }, Scrollbar = { vertical: (...a) => globalThis.__tipKit.div(...a), new: (...a) => globalThis.__tipKit.div(...a) }, Popup = { new: (...a) => globalThis.__tipKit.Popup.new(...a) };' };
-      if (url === 'mock:herdr') return { format: 'module', shortCircuit: true, source: 'export const theme = () => ({ canvas: "#111111", background: "#111111", chrome: "#161616", surface: "#1c1c1c", raised: "#242424", popover: "#262626", border: "#333333", input: "#333333", foreground: "#eeeeee", muted: "#aaaaaa", dim: "#777777", accent: "#44aaff", blocked: "#ff5555", working: "#44cc44", ansi2: "#44cc44", ansi3: "#ffaa00", hover: "#2a2a2a", solid: "#eeeeee", solid_foreground: "#111111" }), home = () => "/tmp", appHome = () => "/tmp", exec = async () => ({ code: 0, stdout: "", stderr: "" }), readTextFile = async () => "", writeTextFile = async () => {}, watchFolder = () => ({ cancel() {} }), nextCommand = () => new Promise(() => {}), layout = () => ({ active: "pm-project", children: [] }), run = () => {}, terminals = () => [], agents = () => [], panes = () => [], spaces = () => [], shared = () => ({ pm: "pm-dudu", machine: "" }), setShared = () => {}, props = () => ({}), openOverlay = () => {}, closeOverlay = () => {}, pickFolder = async () => null, window = () => ({ platform: "macos", set_title() {} });' };
+      if (url === 'mock:herdr') return { format: 'module', shortCircuit: true, source: 'export const theme = () => ({ canvas: "#111111", background: "#111111", chrome: "#161616", surface: "#1c1c1c", raised: "#242424", popover: "#262626", border: "#333333", input: "#333333", foreground: "#eeeeee", muted: "#aaaaaa", dim: "#777777", accent: "#44aaff", blocked: "#ff5555", working: "#44cc44", ansi2: "#44cc44", ansi3: "#ffaa00", hover: "#2a2a2a", solid: "#eeeeee", solid_foreground: "#111111" }), home = () => "/tmp", appHome = () => "/tmp", exec = async () => ({ code: 0, stdout: "", stderr: "" }), readTextFile = async () => "", writeTextFile = async () => {}, watchFolder = () => ({ cancel() {} }), nextCommand = () => new Promise(() => {}), layout = () => ({ active: "pm-project", children: [] }), run = () => {}, terminals = () => [], agents = () => [], panes = () => [], spaces = () => [], shared = () => ({ pm: "pm-dudu", machine: "" }), setShared = () => {}, props = () => ({}), openOverlay = () => {}, closeOverlay = () => {}, pickFolder = async () => null, settings = () => ({ zoom: 1 }), window = () => ({ platform: "macos", set_title() {} });' };
       return next(url, ctx);
     }
     export async function resolve(spec, ctx, next) {
@@ -10826,8 +10977,10 @@ test('PmProject UI: paragraph hover dwell anti-flicker, paragraph quote button, 
     view.hoverKey = '';
     rerender();
 
-    // (4) Click paragraph 2 quote button -> adds paragraph quote, then stack whole-message + clipboard selection quotes
+    // (4) Click paragraph 2 quote button -> opens floating inline remark popover -> add to bottom composer, then stack whole-message + clipboard selection quotes
     nodes.get(`para-quote-btn-${pmKey}-2`).clicks({ stop_propagation() {} }, cx);
+    assert.equal(view.inlineRemark?.anchorKey, `${pmKey}#p2`);
+    view.addInlineRemarkToComposer(cx);
     assert.equal(view.quotes.length, 1);
     assert.equal(view.quotes[0].scope, 'paragraph');
     assert.equal(view.quotes[0].range.paragraph, 2);
@@ -10838,12 +10991,14 @@ test('PmProject UI: paragraph hover dwell anti-flicker, paragraph quote button, 
     // Whole-message quote via outer button (stale clipboard -> whole message)
     clipText = '';
     nodes.get(`quote-btn-${pmKey}`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
     assert.equal(view.quotes.length, 2);
     assert.equal(view.quotes[1].scope, 'message');
 
     // Clipboard exact selection quote via outer button
     clipText = '台账存储、项目、对话、任务';
     nodes.get(`quote-btn-${pmKey}`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
     assert.equal(view.quotes.length, 3);
     assert.equal(view.quotes[2].scope, 'selection');
     assert.equal(view.quotes[2].exact, true);
@@ -11067,9 +11222,11 @@ test('Review fixes: quoteCardPreview bounds lines with natural ellipsis & PM par
 
     // Clicking paragraph 1 quote button yields canonical rawWithLink coordinates (NOT shifted by +5!)
     nodes.get(`para-quote-btn-${pmKey}-1`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
     // Clicking whole-message quote button after copying a substring inside paragraph 1 yields exact coordinates in the SAME rawWithLink coordinate space!
     clipText = '台账存储、项目、对话';
     nodes.get(`quote-btn-${pmKey}`).clicks({ stop_propagation() {} }, cx);
+    view.addInlineRemarkToComposer(cx);
 
     assert.equal(view.quotes.length, 2);
     const paraQ = view.quotes[0];
@@ -11174,6 +11331,7 @@ test('render-perf caches: invalidation on message/quote/send-state/task/lang/the
     .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
     .replace(/export\s+default\s+class\s+/, 'class ')}\nreturn PmProject;`;
 
+  let quick = false;
   let curTheme = {
     canvas: '#fafafa', surface: '#ffffff', raised: '#f4f4f6', chrome: '#f7f7f8', popover: '#ffffff',
     hover: '#ececef', border: '#e2e2e7', input: '#d4d4db', foreground: '#18181b', muted: '#52525b',
@@ -11211,8 +11369,25 @@ test('render-perf caches: invalidation on message/quote/send-state/task/lang/the
     rec.allTexts = () => allTexts(rec);
     return proxy;
   };
+  let agentBuilds = 0, linkBuilds = 0, linkPreparations = 0;
   const stubs = {
     View: class {}, ...model, ...stepsMod,
+    buildAgentRefIndex(inputs) {
+      agentBuilds++;
+      return model.buildAgentRefIndex(inputs);
+    },
+    agentRefIndexSteps(inputs) {
+      agentBuilds++;
+      return model.agentRefIndexSteps(inputs);
+    },
+    threadLinkIndexSteps(...args) {
+      linkPreparations++;
+      return model.threadLinkIndexSteps(...args);
+    },
+    buildThreadLinkIndex(...args) {
+      linkBuilds++;
+      return model.buildThreadLinkIndex(...args);
+    },
     div: () => makeEl(), h_flex: () => makeEl(), v_flex: () => makeEl(), svg: () => makeEl(), image: () => makeEl(),
     TextView: {
       markdown: (id, md) => { const el = makeEl({ raw: String(md ?? '') }).child(String(md ?? '')); textViews.set(id, el.__rec); return el; },
@@ -11228,7 +11403,7 @@ test('render-perf caches: invalidation on message/quote/send-state/task/lang/the
     readTextFile: async () => '', writeTextFile: async () => {}, watchFolder: () => new Promise(() => {}),
     layout: () => ({ id: 'pm-stage', active: 'pm-project', children: [{ id: 'work' }, { id: 'pm-project' }] }),
     run() {}, terminals: () => curTerms, agents: () => curAgents, panes: () => [{ terminal: 't-pm' }], spaces: () => curSpaces,
-    shared: () => ({ pm: 'pm-dudu' }), setShared() {}, props: () => null, openOverlay() {}, closeOverlay() {},
+    shared: key => quick && key === 'pm-project' ? { mode: 'quick' } : { pm: 'pm-dudu' }, setShared() {}, props: () => null, openOverlay() {}, closeOverlay() {},
     appWindow: () => ({ platform: 'macos' }),
     renderThreadChangeView: () => makeEl(),
     buildProjectSearch: () => ({ groups: [], flat: [] }), stepSearchSelection: () => 0, stepSearchScope: () => 'all',
@@ -11452,6 +11627,166 @@ test('render-perf caches: invalidation on message/quote/send-state/task/lang/the
     const tNormal = model.taskTree(pmRec, rawTasks, view.events, { terms: curTerms, live: curAgents, lang: 'zh' });
     const tPre = model.taskTree(pmRec, model.foldReviews(rawTasks), view.events, { terms: curTerms, live: curAgents, lang: 'zh', alreadyFolded: true });
     assert.deepEqual(tPre, tNormal, 'alreadyFolded taskTree matches standard taskTree');
+
+    // Cold retained-pane render, including timeline, block/turnPart, thread links and actual chip builders.
+    const load = agentRefLoad();
+    // Review regression: the next day's divider must travel with its eight messages both ways.
+    for (const e of load.events.slice(-8)) e.at = e.at.replace('2026-01-01', '2026-01-02');
+    view.pmName = load.pm.name;
+    view.machine = view.stateFor = '';
+    view.state = { lang: 'en', pms: [load.pm], tasks: load.tasks };
+    view.events = load.events;
+    curTerms = load.terms;
+    curAgents = load.live;
+    view.resetRenderCaches();
+    nodes.clear();
+    textViews.clear();
+    agentBuilds = linkBuilds = linkPreparations = 0;
+    timers.length = 0;
+    const draw = () => {
+      nodes.clear();
+      textViews.clear();
+      view.renderConversationPane(cx);
+      return view.lastBlocks.flatMap(b => b.parts || []).filter(p => p.kind === 'pm').map(p => p.text);
+    };
+    const runSlices = () => {
+      let count = 0;
+      for (;;) {
+        const at = timers.findIndex(t => t.ms === 1);
+        if (at < 0) return count;
+        timers.splice(at, 1)[0].fn(cx);
+        assert.ok(++count < 1000, 'finite, resumable preparation');
+      }
+    };
+    assert.deepEqual(draw(), load.events.slice(-8).map(e => e.text));
+    assert.equal(view._timelineCache.preparing, true);
+    assert.ok(runSlices() > 1);
+    const tail = draw();
+    nodes.get('conversation-earlier').clicks({}, cx);
+    assert.deepEqual(draw(), load.events.slice(-16, -8).map(e => e.text));
+    nodes.get('conversation-newer').clicks({}, cx);
+    assert.deepEqual(draw(), tail);
+    assert.equal(nodes.has('conversation-newer'), false);
+    const pages = [], collected = [];
+    for (;;) {
+      const messages = draw();
+      pages.push(messages);
+      collected.unshift(...messages);
+      const chips = [...nodes.keys()].filter(id => id.startsWith('md-') && id.includes('-ag-'));
+      assert.equal(chips.length, messages.length);
+      if (!view.historyPageStart) break;
+      nodes.get('conversation-earlier').clicks({}, cx);
+    }
+    assert.deepEqual(collected, load.events.map(e => e.text), 'every message accessible once, in order');
+    assert.equal(agentBuilds, 1, 'all pages share one completed index');
+    for (const expected of pages.slice(0, -1).reverse()) {
+      nodes.get('conversation-newer').clicks({}, cx);
+      assert.deepEqual(draw(), expected);
+    }
+    assert.ok([...textViews.values()].some(el => el.raw.includes('[#512 task](thread:task-511)')));
+    assert.equal(linkBuilds, 0, 'no full link-number scan in cold or paginated render callbacks');
+    assert.equal(linkPreparations, 1, 'all numbered links use one prepared project index');
+    const oldKey = view.items.find(p => p.kind === 'pm').key;
+    assert.equal(view.jumpToMessage(oldKey, cx), true);
+    assert.ok(draw().includes(load.events[0].text), 'quoted off-page messages are reachable');
+    const anchor = view.historyPageKey;
+    view.events = [...view.events, { type: 'pm', at: '2026-01-02 11:00:00', text: 'appended' }];
+    draw();
+    runSlices();
+    assert.ok(draw().includes(load.events[0].text));
+    assert.equal(view.historyPageKey, anchor, 'an append preserves the history page');
+
+    // Exercise say(), including its optimistic pending bubble, entirely in this view fixture.
+    const startCheck = view.isPmStarting, flush = view.scheduleQueueFlush;
+    view.isPmStarting = () => true;
+    view.scheduleQueueFlush = () => {};
+    assert.ok(view.say('local send from history', cx, null, [], '', [], { preserveMainDraft: true }));
+    view.isPmStarting = startCheck;
+    view.scheduleQueueFlush = flush;
+    assert.equal(view.historyPageKey, '');
+    draw();
+    assert.ok(view.lastBlocks.some(b => b.kind === 'user' && b.text === 'local send from history'));
+    view.pending = [];
+
+    // Click through every inner page. Keep the native chip and thread targets reachable on each.
+    for (const scenario of ['paragraphs', 'threads']) {
+      const stress = agentRefLoad(512, scenario);
+      view.events = stress.events;
+      view.resetRenderCaches();
+      draw();
+      runSlices();
+      draw();
+      const grouped = scenario === 'threads';
+      const item = view.items.filter(i => i.kind === (grouped ? 'threads' : 'pm')).at(-1);
+      const control = (grouped ? 'thread-rows-' : 'paragraphs-') + item.key;
+      const values = [];
+      for (;;) {
+        const batch = grouped
+          ? [...nodes.keys()].filter(k => /^thread-task-\d+$/.test(k)).map(k => Number(k.slice(12)))
+          : [...nodes.keys()].filter(k => k.startsWith('para-' + item.key + '-')).map(k => Number(k.split('-').at(-1)));
+        assert.ok(batch.length > 0 && batch.length <= (grouped ? 8 : 4));
+        if (grouped) values.unshift(...batch);
+        else values.push(...batch);
+        const button = nodes.get(control + (grouped ? '-prev' : '-next'));
+        if (!button) break;
+        button.clicks({}, cx);
+        draw();
+      }
+      assert.deepEqual(values, Array.from({ length: grouped ? 512 : 65 }, (_, i) => i));
+      if (!grouped) {
+        assert.ok(view.jumpToMessage(item.key, cx, { paragraph: 9 }));
+        draw();
+        assert.ok(nodes.has('para-' + item.key + '-9'), 'quote jump opens the correct inner paragraph page');
+      }
+    }
+
+    const changed = { ...load.tasks[0], status: 'blocked' };
+    view.state = { ...view.state, tasks: [changed, ...load.tasks.slice(1)] };
+    const question = { type: 'thread', at: '2025-12-31 11:00:00', task: changed.id,
+      title: 'Decision', text: 'Choose', options: ['Proceed'], status: 'blocked' };
+    const answer = { type: 'user', at: '2026-01-02 12:00:00', text: model.answerText('Decision', 'Proceed') };
+    view.events = [question, ...load.events, answer];
+    draw();
+    const staleJob = view._timelineJob;
+    view.events = [...view.events, { ...answer, at: '2026-01-02 12:00:01', text: 'follow up' }];
+    draw();
+    runSlices();
+    draw();
+    assert.equal(staleJob.preparing, true, 'superseded work never publishes');
+    const card = view.items.find(p => p.kind === 'question');
+    assert.equal(card?.chosen, 0, 'an answer still resolves its question across 512 intervening messages');
+
+    // Nested renders reuse their owner's snapshot. An interrupted render must release it and
+    // the very next entry must observe a changed session even when the arrays were mutated in place.
+    assert.throws(() => view.withRenderSnapshot(() => {
+      const first = view.currentAgentRefIndex();
+      assert.equal(model.resolveAgentRef('hc:t1000', first).status, 'working');
+      view.withRenderSnapshot(() => assert.equal(view.currentAgentRefIndex(), first));
+      throw new Error('test interruption');
+    }), /test interruption/);
+    curAgents[0].status = 'blocked';
+    assert.equal(view.withRenderSnapshot(() => model.resolveAgentRef('hc:t1000', view.currentAgentRefIndex()).status), 'blocked');
+
+    // The quick-session branch returns before the regular project pane is mounted.
+    quick = true;
+    view.syncQuickEntry = () => {};
+    view.renderQuickView = (root, theme, cx) => {
+      view.renderMarkdownWithAgents('quick-a', 'hc:t1000', theme, cx);
+      view.renderMarkdownWithAgents('quick-b', 'hc:t1001', theme, cx);
+      return root;
+    };
+    view.resetRenderCaches();
+    agentBuilds = 0;
+    view.render(cx);
+    runSlices();
+    view.render(cx);
+    assert.equal(agentBuilds, 1, 'quick renders share the prepared index');
+    curAgents[0].status = 'idle';
+    view.render(cx);
+    assert.equal(view._agentJob.index, null, 'changed session immediately invalidates the old index');
+    runSlices();
+    assert.equal(agentBuilds, 2);
+    assert.equal(model.resolveAgentRef('hc:t1000', view._agentJob.index).status, 'idle');
   } finally {
     globalThis.localStorage = prevStorage;
   }
@@ -11938,6 +12273,7 @@ test('quote preview preserves task numbers (#233) across paragraph, whole-messag
       nodes.clear();
       view.render(cx);
       nodes.get(`para-quote-btn-${pmKey}-0`).clicks({ stop_propagation() {} }, cx);
+      view.addInlineRemarkToComposer(cx);
       assert.equal(view.quotes.length, 1, `[${lang}] paragraph quote added`);
       assert.equal(view.quotes[0].text, '性能测试新消息 #5：已完成第一轮排查，详见 #233 主任务。', `[${lang}] paragraph quote keeps #5 and #233`);
       assert.equal(view.quotes[0].range.start, rawParas[0].start, `[${lang}] canonical raw start offset preserved`);
@@ -11945,6 +12281,7 @@ test('quote preview preserves task numbers (#233) across paragraph, whole-messag
 
       // B. Whole-message quote on PM message (contains #233, #241, and retired #190)
       nodes.get(`quote-btn-${pmKey}`).clicks({ stop_propagation() {} }, cx);
+      view.addInlineRemarkToComposer(cx);
       assert.equal(view.quotes.length, 2, `[${lang}] whole-message quote added`);
       assert.ok(view.quotes[1].text.includes('#233 主任务'), `[${lang}] whole-message quote keeps #233`);
       assert.ok(view.quotes[1].text.includes('#241 缓存修复'), `[${lang}] whole-message quote keeps #241`);
@@ -11953,6 +12290,7 @@ test('quote preview preserves task numbers (#233) across paragraph, whole-messag
       // C. Clipboard selection quote with rendered "#233 主任务"
       clipText = '详见 #233 主任务';
       nodes.get(`quote-btn-${pmKey}`).clicks({ stop_propagation() {} }, cx);
+      view.addInlineRemarkToComposer(cx);
       assert.equal(view.quotes.length, 3, `[${lang}] selection quote added`);
       assert.equal(view.quotes[2].scope, 'selection', `[${lang}] recognized as exact selection`);
       assert.equal(view.quotes[2].text, '详见 #233 主任务', `[${lang}] selection quote keeps #233`);
@@ -11965,6 +12303,7 @@ test('quote preview preserves task numbers (#233) across paragraph, whole-messag
       nodes.clear();
       view.render(cx);
       nodes.get(`quote-btn-${userKey}`).clicks({ stop_propagation() {} }, cx);
+      view.addInlineRemarkToComposer(cx);
       assert.equal(view.quotes.length, 4, `[${lang}] user @mention message quote added`);
       assert.equal(view.quotes[3].text, '帮我跟进 #233 @主任务 的进度', `[${lang}] user @mention quote keeps #233`);
 
@@ -12268,7 +12607,7 @@ test('PM receipt confirmation: prevents duplicate resend before conversation.jso
 });
 
 test('cross-timezone (UTC+8 viewer vs UTC-5 host, 13h skew): zero duplicate bubbles, zero false red errors, and accurate ordering', () => {
-  // Simulate viewer on MBP (where eventTime parses naive timestamps) reading a remote host 13 hours behind (-46,800,000 ms).
+  // Simulate viewer on remote-a (where eventTime parses naive timestamps) reading a remote host 13 hours behind (-46,800,000 ms).
   const sendUtcMs = 1795491005000;
   // Naive local string on remote host (`22:30:05`) would parse 13h EARLIER on a UTC+8 viewer (`eventTime(remoteAt) = sendUtcMs - 13h`).
   const remoteStateNow = '2026-11-23 22:30:05';
@@ -13436,7 +13775,7 @@ test('sidebar split: retained dual Entities isolate 20x gripMove drags (0 child 
         return { format: 'module', shortCircuit: true, source: 'export const v_flex = () => globalThis.__splitKit.v_flex(); export const h_flex = () => globalThis.__splitKit.h_flex(); export const TextView = { markdown: () => globalThis.__splitKit.div(), plain: () => globalThis.__splitKit.div() }; export const Textarea = { new: () => globalThis.__splitKit.div() }; export const Input = { new: () => globalThis.__splitKit.div() }; export const Popup = { new: () => globalThis.__splitKit.div() }; export const Scrollbar = { new: () => globalThis.__splitKit.div() }; export const TextareaState = globalThis.__splitKit.State; export const InputState = globalThis.__splitKit.State; export const ScrollHandle = globalThis.__splitKit.ScrollHandle;' };
       }
       if (url === 'split-stub:herdr') {
-        return { format: 'module', shortCircuit: true, source: 'export const theme = () => globalThis.__splitKit.theme(); export const home = () => "/tmp"; export const appHome = () => "/tmp"; export const exec = async () => ({ code: 0, stdout: "", stderr: "" }); export const readTextFile = async () => ""; export const writeTextFile = async () => {}; export const watchFolder = () => ({ close() {} }); export const nextCommand = () => new Promise(() => {}); export const layout = () => ({ id: "pm-stage", active: "pm-project", children: [] }); export const run = () => {}; export const terminals = () => []; export const agents = () => []; export const panes = () => []; export const spaces = () => []; export const shared = k => globalThis.__splitKit.shared(k); export const setShared = () => {}; export const props = () => ({}); export const openOverlay = () => {}; export const closeOverlay = () => {}; export const pickFolder = async () => null; export const window = () => ({ width: 1440, height: 900 });' };
+        return { format: 'module', shortCircuit: true, source: 'export const theme = () => globalThis.__splitKit.theme(); export const home = () => "/tmp"; export const appHome = () => "/tmp"; export const exec = async () => ({ code: 0, stdout: "", stderr: "" }); export const readTextFile = async () => ""; export const writeTextFile = async () => {}; export const watchFolder = () => ({ close() {} }); export const nextCommand = () => new Promise(() => {}); export const layout = () => ({ id: "pm-stage", active: "pm-project", children: [] }); export const run = () => {}; export const terminals = () => []; export const agents = () => []; export const panes = () => []; export const spaces = () => []; export const shared = k => globalThis.__splitKit.shared(k); export const setShared = () => {}; export const props = () => ({}); export const openOverlay = () => {}; export const closeOverlay = () => {}; export const pickFolder = async () => null; export const settings = () => ({ zoom: 1 }); export const window = () => ({ width: 1440, height: 900 });' };
       }
       return next(url, ctx);
     }
@@ -15993,7 +16332,7 @@ test('Threads single-worker inline: formatAgentModelEffort, threadAgentLayout & 
   assert.equal(inferAgentAction({ role: 'helper', purpose: 'triage' }), 'triage');
   assert.equal(inferAgentAction({ role: 'helper', helperName: 'scan-pitfalls' }), 'probe');
   assert.equal(inferAgentAction({ role: 'helper', helperName: 'cleanup-worktrees' }), 'cleanup');
-  assert.equal(inferAgentAction({ role: 'helper', helperName: 'install-mbp' }), 'install');
+  assert.equal(inferAgentAction({ role: 'helper', helperName: 'install-remote' }), 'install');
   assert.equal(inferAgentAction({
     role: 'worker',
     task: {
@@ -17621,7 +17960,7 @@ test('image lightbox model: zoom steps, 2D scroll canvas geometry, fit/100% togg
     target: { baseDir: '/home/dev/.dudu/projects/dudu/docs', relPath: 'threads-ui-craft-mock.png' },
     entry: { rel: 'cache/pm-images/0123456789abcdef0123.png' },
     appHomeDir: '/Users/alice/.config/herdr-app',
-    machine: 'mbp',
+    machine: 'remote-a',
   });
   assert.equal(remotePath, '/Users/alice/.config/herdr-app/cache/pm-images/0123456789abcdef0123.png');
 
@@ -18205,7 +18544,7 @@ test('Thread Detail Plan B (Tonal Craft): compact #NNN tab strip, frameless info
       engine: { kind: 'agy', model: 'gemini-pro-orchestrator-neon' },
       depends_on: ['dep-design'],
       auto_review: true,
-      plan: ['[>] 实现 pm.py tokens 增量缓存与看板可折叠分析舱并隔离实拍', '[ ] 独立代码审查', '[ ] 合入 main', '[ ] 安装到本机与 MBP'],
+      plan: ['[>] 实现 pm.py tokens 增量缓存与看板可折叠分析舱并隔离实拍', '[ ] 独立代码审查', '[ ] 合入 main', '[ ] 安装到本机与 远端机'],
       subplan: [
         '[x] Backend parsers & SQLite byte-offset cache',
         '[x] pm.py tokens CLI & golden surface',
@@ -18264,6 +18603,13 @@ test('Thread Detail Plan B (Tonal Craft): compact #NNN tab strip, frameless info
   assert.equal(depsCard.rounded, 10, 'Waiting deps pod uses R=10');
   assert.equal(depsCard.border1, false, 'Waiting deps pod removes wireframe border_1');
   assert.equal(depsCard.bg, dSurf.pod, 'Waiting deps pod uses Plan B tonal pod fill');
+
+  // Conversation tab is on the left and active by default; switch to Log tab to inspect the Log pod
+  assert.deepEqual(nodes.get('thread-tabs')?.kids?.map(k => k.id), ['thread-tab-session', 'thread-tab-log']);
+  assert.equal(nodes.get('thread-tab-session')?.bg, dSurf.softChip, 'Conversation tab is active by default');
+  nodes.get('thread-tab-log').handlers.click({}, cx);
+  nodes.clear();
+  view.render(cx);
 
   const logCard = nodes.get('thread-log-card');
   assert.equal(logCard.rounded, 10, 'Log pod uses R=10');
@@ -18587,8 +18933,9 @@ test('Plan B header & right-panel redesign: single board icon, single global sea
   assert.equal(nodes.get('panel-tab-library')?.bg, '', 'Library directory unlit in detail state');
   const activeTabId = view.activeSideTab().id;
   assert.equal(nodes.get(`side-tab-${activeTabId}`)?.bg, darkSurf.softChip, 'active detail tab wears ~7% soft mist chip');
-  assert.equal(nodes.get('thread-tabs')?.bg, '', 'Log/Conversation switcher removes recessed well trough');
-  assert.equal(nodes.get('thread-tab-log')?.bg, darkSurf.softChip, 'active Log tab uses ~7% soft mist chip');
+  assert.equal(nodes.get('thread-tabs')?.bg, '', 'Conversation/Log switcher removes recessed well trough');
+  assert.deepEqual(nodes.get('thread-tabs')?.kids?.map(k => k.id), ['thread-tab-session', 'thread-tab-log'], 'Conversation is left of Log');
+  assert.equal(nodes.get('thread-tab-session')?.bg, darkSurf.softChip, 'active Conversation tab uses ~7% soft mist chip');
 
   // 1-click Library directory returns directly to Library list (even from #367 detail)
   nodes.get('panel-tab-library').clicks({}, cx);
@@ -19569,4 +19916,4187 @@ test('Slice 3 view: header pill 0/1/N, Workspace folders popover CRUD (local+rem
   } finally {
     globalThis.localStorage = prevStorage;
   }
+});
+
+test('resolveWorkspaceFile, multi-folder resolveImageTarget, and multi-folder + untracked old-remote openRepoFile', async () => {
+  const { resolveWorkspaceFile, resolveImageTarget } = model;
+
+  const multiPm = {
+    name: 'pm-dudu',
+    slug: 'dudu',
+    repo: '/repos/dudu',
+    folders: [
+      { alias: 'dudu', path: '/repos/dudu', git: true, default_branch: '', exists: true },
+      { alias: 'pmlib', path: '/repos/pmlib', git: true, default_branch: '', exists: true },
+      { alias: 'notes', path: '/repos/notes', git: false, default_branch: '', exists: true },
+    ],
+  };
+
+  // Multi-folder alias resolution
+  assert.deepEqual(
+    resolveWorkspaceFile(multiPm, 'dudu/docs/design/shared-domain-and-ui-system.md'),
+    {
+      folder: multiPm.folders[0],
+      root: '/repos/dudu',
+      alias: 'dudu',
+      relPath: 'docs/design/shared-domain-and-ui-system.md',
+      fullPath: '/repos/dudu/docs/design/shared-domain-and-ui-system.md',
+      displayPath: 'dudu/docs/design/shared-domain-and-ui-system.md',
+      git: true,
+    },
+  );
+  assert.deepEqual(
+    resolveWorkspaceFile(multiPm, 'pmlib/src/store.py'),
+    {
+      folder: multiPm.folders[1],
+      root: '/repos/pmlib',
+      alias: 'pmlib',
+      relPath: 'src/store.py',
+      fullPath: '/repos/pmlib/src/store.py',
+      displayPath: 'pmlib/src/store.py',
+      git: true,
+    },
+  );
+  assert.equal(resolveWorkspaceFile(multiPm, 'notes/arch.md')?.git, false);
+  assert.equal(resolveWorkspaceFile(multiPm, 'notes/arch.md')?.fullPath, '/repos/notes/arch.md');
+
+  // Single-folder compatibility (explicit folders[] and legacy repo)
+  const singlePm = { name: 'pm-one', slug: 'one', folders: [{ alias: 'one', path: '/repos/one', git: true }] };
+  assert.equal(resolveWorkspaceFile(singlePm, 'docs/spec.md')?.fullPath, '/repos/one/docs/spec.md');
+  assert.equal(resolveWorkspaceFile(singlePm, 'docs/spec.md')?.relPath, 'docs/spec.md');
+  assert.equal(resolveWorkspaceFile({ repo: '/repos/legacy' }, 'README.md')?.fullPath, '/repos/legacy/README.md');
+
+  // Rejections: 0 folders, missing/unknown alias, traversal, .git, absolute, backslash, NUL
+  assert.equal(resolveWorkspaceFile({ folders: [] }, 'README.md'), null);
+  assert.equal(resolveWorkspaceFile(multiPm, 'README.md'), null);
+  assert.equal(resolveWorkspaceFile(multiPm, 'unknown/README.md'), null);
+  assert.equal(resolveWorkspaceFile(multiPm, 'dudu/../pmlib/src/store.py'), null);
+  assert.equal(resolveWorkspaceFile(multiPm, 'dudu/.git/HEAD'), null);
+  assert.equal(resolveWorkspaceFile(multiPm, '/repos/dudu/README.md'), null);
+  assert.equal(resolveWorkspaceFile(multiPm, 'dudu\\README.md'), null);
+  assert.equal(resolveWorkspaceFile(multiPm, 'dudu/a\0b.md'), null);
+
+  // Multi-folder image target resolution
+  const imgCtx = { folders: multiPm.folders, repo: multiPm.repo, slug: 'dudu', ledgerHome: '/home/u/.dudu' };
+  assert.deepEqual(resolveImageTarget({ kind: 'file', path: 'pmlib/assets/arch.png' }, imgCtx), {
+    key: 'repo/pmlib/assets/arch.png',
+    root: 'repo',
+    path: 'pmlib/assets/arch.png',
+    baseDir: '/repos/pmlib',
+    relPath: 'assets/arch.png',
+    ext: 'png',
+  });
+  assert.equal(resolveImageTarget({ kind: 'file', path: 'unknown/arch.png' }, imgCtx), null);
+
+  // PmProject old-remote fallback opens multi-folder untracked git files and non-git files, refuses ignored/dotfiles/traversal
+  const pmMainSrc = readFileSync(new URL('./main.js', import.meta.url), 'utf8');
+  const bodySrc = pmMainSrc
+    .replace(/^\s*import[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/\bexport\s+default\s+class\b/, 'return class');
+  const prevStorage = globalThis.localStorage;
+  const memStore = new Map();
+  globalThis.localStorage = {
+    getItem: k => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => memStore.set(k, String(v)),
+    removeItem: k => memStore.delete(k),
+  };
+  try {
+    const gitCalls = [];
+    const fakeFiles = new Map([
+      ['/repos/dudu/docs/design/shared-domain-and-ui-system.md', '# Shared Domain\n'],
+      ['/repos/pmlib/src/new_mod.py', 'VALUE = 42\n'],
+      ['/repos/notes/arch.md', '# Non-git notes\n'],
+      ['/repos/notes/.env', 'SECRET=1\n'],
+      ['/repos/notes/node_modules/pkg/index.js', 'module.exports = 1;\n'],
+    ]);
+    const allowedGitFiles = new Set([
+      '/repos/dudu::docs/design/shared-domain-and-ui-system.md',
+      '/repos/pmlib::src/new_mod.py',
+    ]);
+    const makeEl = () => new Proxy({}, { get: () => () => makeEl() });
+    const makeInput = () => new Proxy({ value: () => '' }, {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        return () => {};
+      },
+    });
+    const cx = {
+      notify() {},
+      stop_propagation() {},
+      focus_handle: () => ({ focus() {}, is_focused: () => false }),
+      spawn(fn) { void fn(cx); },
+      timer: { after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    };
+    const stubs = {
+      View: class {},
+      div: () => makeEl(), svg: () => makeEl(), image: () => makeEl(),
+      v_flex: () => makeEl(), h_flex: () => makeEl(),
+      TextView: () => makeEl(), Textarea: () => makeEl(), Input: () => makeEl(), Popup: () => makeEl(),
+      TextareaState: { new: () => makeInput() }, InputState: { new: () => makeInput() },
+      ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }) }) },
+      Scrollbar: () => makeEl(),
+      theme: () => ({
+        background: '#111', foreground: '#eee', muted: '#888', border: '#333',
+        surface: '#1a1a1a', accent: '#3b82f6', active: '#262626', error: '#ef4444',
+        blocked: '#ff5f56', ansi2: '#27c93f', ansi3: '#f5a623', solid: '#eeeeee', solid_foreground: '#111111',
+      }),
+      home: () => '/Users/test',
+      appHome: () => '/app',
+      readTextFile: async p => (fakeFiles.has(p) ? fakeFiles.get(p) : null),
+      writeTextFile: async () => {},
+      watchFolder: () => new Promise(() => {}),
+      nextCommand: () => new Promise(() => {}),
+      layout: () => ({ id: 'root', children: [{ id: 'pm-stage', active: 'pm-project' }] }),
+      run: () => {},
+      terminals: () => [], agents: () => [], panes: () => [], spaces: () => [],
+      shared: () => null, setShared: () => {},
+      props: () => ({}), openOverlay: () => '', closeOverlay: () => {},
+      pickFolder: async () => null,
+      appWindow: () => ({ platform: 'macos' }),
+      createErrorLogger: () => ({ record() {}, log() {} }),
+      execPython: async () => ({ code: 1, stdout: '', stderr: "invalid document root: 'repo'" }),
+      exec: async (cmd, args) => {
+        if (cmd === 'git' && args.includes('ls-files')) {
+          gitCalls.push(args);
+          const cIdx = args.indexOf('-C');
+          const root = cIdx >= 0 ? args[cIdx + 1] : '';
+          const rel = args[args.length - 1];
+          if (allowedGitFiles.has(`${root}::${rel}`)) return { code: 0, stdout: `${rel}\0`, stderr: '' };
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        if (args?.includes('file') && args?.includes('repo')) {
+          return { code: 1, stdout: '', stderr: "invalid document root: 'repo'" };
+        }
+        return { code: 0, stdout: JSON.stringify({ pms: [], tasks: [] }), stderr: '' };
+      },
+      ...model, ...changeView, ...searchMod, ...stepsView,
+    };
+    const PmProject = new Function(...Object.keys(stubs), bodySrc)(...Object.values(stubs));
+    const view = new PmProject();
+    view.init({}, cx);
+    view.machine = 'box';
+    view.stateFor = 'box';
+    view.pmName = 'pm-dudu';
+    view.state = { pms: [{ ...multiPm, machine: 'box' }], tasks: [] };
+
+    view.openRepoFile('dudu/docs/design/shared-domain-and-ui-system.md', cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(view.docCache.get('repo/dudu/docs/design/shared-domain-and-ui-system.md')?.text, '# Shared Domain\n');
+    assert.equal(view.docError, '');
+
+    view.openRepoFile('pmlib/src/new_mod.py', cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(view.docCache.get('repo/pmlib/src/new_mod.py')?.text, 'VALUE = 42\n');
+
+    view.openRepoFile('notes/arch.md', cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(view.docCache.get('repo/notes/arch.md')?.text, '# Non-git notes\n');
+
+    for (const bad of ['dudu/.env', 'notes/.env', 'notes/node_modules/pkg/index.js', 'dudu/../pmlib/src/new_mod.py', 'dudu/.git/HEAD', 'unknown/a.md']) {
+      view.openRepoFile(bad, cx);
+      await new Promise(r => setTimeout(r, 15));
+      assert.equal(view.docCache.has(`repo/${bad}`), false, `must refuse ${bad}`);
+      assert.ok(view.docError, `must surface error for ${bad}`);
+    }
+
+    assert.ok(gitCalls.some(a => a.includes('/repos/dudu') && a.includes('--cached') && a.includes('--others') && a.includes('--exclude-standard') && a[a.length - 1] === 'docs/design/shared-domain-and-ui-system.md'));
+    assert.ok(gitCalls.some(a => a.includes('/repos/pmlib') && a[a.length - 1] === 'src/new_mod.py'));
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('agent index reads terminal/session addresses linearly; normalizes aliases and keeps first eligible records', () => {
+  const input = agentRefLoad();
+  let reads = 0;
+  for (const row of [...input.terms, ...input.live]) {
+    const address = row.address;
+    Object.defineProperty(row, 'address', { get() { reads++; return address; } });
+  }
+  const index = model.buildAgentRefIndex(input);
+  assert.equal(index.byLocal.size, input.terms.length);
+  assert.equal(model.resolveAgentRef('hc:t3511', index).role, 'helper');
+  assert.ok(reads < 20 * (input.live.length + input.terms.length), `unexpected full-list scans: ${reads} address reads`);
+
+  const hit = model.buildAgentRefIndex({
+    machine: 'host-a', tasks: [{ id: 'work', pane: 'hc:t7', status: 'in_progress' }],
+    terms: [
+      { address: 'host-b/t7', state: 'live', labels: { task: 'work' } },
+      { address: 'T7', state: 'live', labels: { pm: 'sample' } },
+      { address: 'host-a/T8', state: 'live', labels: { task: 'work' } },
+    ],
+    live: [{ address: 'HC:t8', status: 'blocked' }, { address: 't8', status: 'working' }],
+  });
+  const local = model.resolveAgentRef('hc:HOST-A/t8', hit);
+  assert.equal(local.address, 'host-a/T8');
+  assert.equal(local.status, 'blocked');
+  assert.equal(model.resolveAgentRef('hc:host-b/t7', hit).address, 'host-b/t7');
+});
+
+test('each inline agent span is resolved once in prose, ordered lists, and table links', () => {
+  const lookedUp = [];
+  const index = { lookup(ref) {
+    lookedUp.push(ref.localAddr);
+    return ref.localAddr === 't3' ? null : { displayName: ref.localAddr };
+  } };
+  const md = '1. hc:t1 **hc:t2** hc:t3\n| owner | hc:t2 |\n`literal hc:t4 text`';
+  const parsed = model.splitInlineAgentBlocks(md, index);
+  assert.deepEqual(lookedUp, ['t1', 't2', 't3', 't2']);
+  assert.equal(parsed.hasChips, true);
+  assert.equal(parsed.hasTableLinks, true);
+  assert.deepEqual(parsed.blocks[0].tokens.filter(t => t.type === 'agent').map(t => t.addr), ['t1', 't2']);
+});
+
+test('inline chat agent chips model: parsing, code/link skipping, online/retired/unknown resolution, Threads nickname parity, remote addrs & click targets', () => {
+  // 1. parseHcRef & hasHcRef
+  assert.deepEqual(model.parseHcRef('hc:t1sp'), { raw: 'hc:t1sp', machine: '', localAddr: 't1sp', addr: 't1sp' });
+  assert.deepEqual(model.parseHcRef('HC:T1SZ'), { raw: 'HC:T1SZ', machine: '', localAddr: 't1sz', addr: 't1sz' });
+  assert.deepEqual(model.parseHcRef('hc:dev/t42a'), { raw: 'hc:dev/t42a', machine: 'dev', localAddr: 't42a', addr: 'dev/t42a' });
+  assert.deepEqual(model.parseHcRef('hc:host-a.example/t9'), { raw: 'hc:host-a.example/t9', machine: 'host-a.example', localAddr: 't9', addr: 'host-a.example/t9' });
+  assert.equal(model.parseHcRef('t1sp'), null);
+  assert.equal(model.parseHcRef('hc:'), null);
+  assert.equal(model.parseHcRef('hc:foo'), null);
+  assert.equal(model.parseHcRef('hc:dev/notaterm'), null);
+  assert.equal(model.hasHcRef('plain text without refs'), false);
+  assert.equal(model.hasHcRef('check `hc:t1sp` now'), true);
+
+  // 2. findAgentRefSpans: prose + single-token inline code, skipping links, images, multi-token code, bad boundaries
+  const line = '已把 [verify `hc:t1sp`](file:///a) 的 `HOME` 与 `hc send t1sp hi` 解除，`hc:t1sp` 正在跑；hc:dev/t1sz 和（`hc:t1t0`）以及 foo_hc:t1sp 与 hc:t1sp-bad ![hc:t1sp](a.png)';
+  const spans = model.findAgentRefSpans(line);
+  assert.deepEqual(
+    spans.map(s => ({ raw: s.raw, inCode: s.inCode, addr: s.addr })),
+    [
+      { raw: 'hc:t1sp', inCode: true, addr: 't1sp' },
+      { raw: 'hc:dev/t1sz', inCode: false, addr: 'dev/t1sz' },
+      { raw: 'hc:t1t0', inCode: true, addr: 't1t0' },
+    ],
+  );
+
+  // 3. toggleAgentWindow & agentWindowTerminalAddresses preserve cross-machine remoteMachine
+  const remoteOpen = model.toggleAgentWindow([], {
+    key: 'worker:remote-task',
+    role: 'worker',
+    displayName: 'Nova',
+    address: 'dev/t9a',
+    remoteMachine: 'dev',
+    mode: 'terminal',
+    program: { key: 'claude', name: 'Claude Code', icon: 'icons/claude.svg', tint: false },
+    threadNumber: 99,
+  });
+  assert.equal(remoteOpen.action, 'open');
+  assert.equal(remoteOpen.opened.remoteMachine, 'dev', 'toggleAgentWindow preserves remoteMachine');
+  assert.equal(remoteOpen.opened.threadNumber, 99);
+  assert.equal(remoteOpen.opened.program?.icon, 'icons/claude.svg');
+  assert.deepEqual(model.agentWindowTerminalAddresses(remoteOpen.windows, ''), ['dev/t9a']);
+  assert.deepEqual(model.agentWindowTerminalAddresses(remoteOpen.windows, 'remote-a'), ['dev/t9a'], 'never double-prefixes cross-machine address');
+
+  // 4. buildAgentRefIndex: nickname & icon parity with threadAgents across online, retired, archived-in-events, helpers, remote, PM, and unknown
+  const agyProg = { key: 'agy', name: 'Antigravity', icon: 'icons/agy.svg', tint: true, agent: true };
+  const claudeProg = { key: 'claude', name: 'Claude Code', icon: 'icons/claude.svg', tint: false, agent: true };
+  const pm = {
+    name: 'pm-dudu',
+    pane: 'hc:t1k6',
+    agent: 'agy',
+    helpers: [
+      {
+        name: 'install-sync-main',
+        terminal: 't1pw',
+        pane: 'hc:t1pw',
+        status: 'done',
+        kind: 'agy',
+        model: 'gemini-4-neon-medium',
+        summary: 'Installed to Workstation and remote-a',
+        result: '/tmp/install-sync-main.md',
+      },
+      {
+        name: 'land-dudu-active',
+        terminal: 't1h1',
+        pane: 'hc:t1h1',
+        status: 'running',
+        kind: 'agy',
+        model: 'gemini-4-neon-medium',
+        for_task: 'dudu-active',
+      },
+    ],
+  };
+  const activeTask = {
+    id: 'dudu-active',
+    number: 404,
+    pm: 'pm-dudu',
+    title: '对话中 hc:tXXX 自动渲染为 Agent 标签',
+    status: 'in_progress',
+    pane: 'hc:t1t0',
+    engine: { profile: 'neon', kind: 'agy', model: 'gemini-4-neon-high' },
+  };
+  const reviewTask = {
+    id: 'dudu-active-review',
+    review_of: 'dudu-active',
+    pm: 'pm-dudu',
+    title: 'Review: 对话中 hc:tXXX',
+    status: 'in_progress',
+    pane: 'hc:t1r0',
+    engine: { profile: 'opus', kind: 'claude', model: 'claude-opus' },
+  };
+  const epicSharingPmPane = {
+    id: 'dudu-epic',
+    number: 395,
+    pm: 'pm-dudu',
+    title: 'Epic',
+    status: 'in_progress',
+    pane: 'hc:t1k6',
+  };
+  const closedInStateTask = {
+    id: 'dudu-closed-local',
+    number: 401,
+    pm: 'pm-dudu',
+    title: '已关闭本地任务',
+    status: 'done',
+    pane: 'hc:t1cl',
+    engine: { profile: 'neon-medium', kind: 'agy', model: 'gemini-4-neon-medium' },
+  };
+  const terms = [
+    { address: 't1k6', state: 'live', status: 'idle', labels: { pm: 'dudu' }, program: agyProg },
+    { address: 't1t0', state: 'live', status: 'working', labels: { task: 'dudu-active' }, program: agyProg },
+    { address: 't1r0', state: 'live', status: 'working', labels: { task: 'dudu-active-review' }, program: claudeProg },
+    { address: 't1h1', state: 'live', status: 'working', labels: { 'helper.task': 'dudu-active', helper: 'land-dudu-active' }, program: agyProg },
+  ];
+  const allTerms = [
+    ...terms,
+    { address: 'dev/t9a', state: 'live', status: 'working', labels: { task: 'remote-task' }, program: claudeProg },
+  ];
+  const events = [
+    { at: '2026-11-28 22:55:31', type: 'thread', task: 'dudu-shared-p0a-sync-pmlib', title: 'Phase 0a：补齐 pmlib', status: 'review', by: 'hc:t1sp', number: 396 },
+    { at: '2026-11-28 22:55:32', type: 'thread', task: 'dudu-shared-p0a-sync-pmlib-review', title: 'Review: Phase 0a', status: 'in_progress', by: 'hc:t1sp', text: 'review started (claude opus)' },
+    { at: '2026-11-28 23:13:26', type: 'thread', task: 'dudu-ios-deploy-iphone15pm', title: '构建并远程安装 iOS', status: 'done', by: 'hc:t1k6', text: 'retired: removed terminal hc:t1sz', number: 403 },
+  ];
+  const retiredParts = [
+    { id: 'dudu-shared-p0a-sync-pmlib', title: 'Phase 0a：补齐 pmlib', status: 'merged', number: 396 },
+  ];
+  const endedEngines = {
+    'dudu-shared-p0a-sync-pmlib': { profile: 'neon', kind: 'agy', model: 'gemini-4-neon-high' },
+    'dudu-ios-deploy-iphone15pm': { profile: 'neon-medium', kind: 'agy', model: 'gemini-4-neon-medium' },
+  };
+  const taskNumbers = {
+    'dudu-active': 404,
+    'dudu-shared-p0a-sync-pmlib': 396,
+    'dudu-ios-deploy-iphone15pm': 403,
+  };
+
+  const index = model.buildAgentRefIndex({
+    pm,
+    tasks: [activeTask, reviewTask, epicSharingPmPane, closedInStateTask],
+    retiredParts,
+    taskNumbers,
+    endedEngines,
+    events,
+    terms,
+    live: [],
+    allTerms,
+    allLive: [],
+    machine: '',
+    lang: 'zh',
+  });
+
+  // Exact nickname parity with threadAgents()
+  const foldedActive = model.foldReviews([activeTask, reviewTask])[0];
+  const panelAgents = model.threadAgents(foldedActive, { terms, live: [], pmPane: pm.pane, lang: 'zh', pmHelpers: pm.helpers });
+  const panelWorker = panelAgents.all.find(a => a.role === 'worker');
+  const panelReview = panelAgents.all.find(a => a.role === 'review');
+  const panelHelper = panelAgents.all.find(a => a.role === 'helper');
+
+  const resolvedWorker = model.resolveAgentRef('hc:t1t0', index);
+  const resolvedReview = model.resolveAgentRef('hc:t1r0', index);
+  const resolvedHelper = model.resolveAgentRef('hc:t1h1', index);
+  assert.equal(resolvedWorker?.displayName, panelWorker?.displayName, 'worker nickname matches Threads panel');
+  assert.equal(resolvedWorker?.program?.icon, 'icons/agy.svg');
+  assert.equal(resolvedWorker?.ended, false);
+  assert.deepEqual(model.agentChipClickTarget(resolvedWorker), { kind: 'window', spec: resolvedWorker });
+
+  assert.equal(resolvedReview?.displayName, panelReview?.displayName, 'reviewer nickname matches Threads panel');
+  assert.notEqual(resolvedReview?.displayName, resolvedWorker?.displayName, 'worker and reviewer do not collide');
+  assert.equal(resolvedReview?.program?.icon, 'icons/claude.svg');
+  assert.equal(model.agentChipClickTarget(resolvedReview).kind, 'window');
+
+  assert.equal(resolvedHelper?.displayName, panelHelper?.displayName, 'helper nickname matches Threads panel');
+  assert.equal(model.agentChipClickTarget(resolvedHelper).kind, 'window');
+
+  // Retired task in state.tasks -> ended + opens thread detail
+  const resolvedClosed = model.resolveAgentRef('hc:t1cl', index);
+  assert.equal(resolvedClosed?.ended, true);
+  assert.equal(resolvedClosed?.program?.icon, 'icons/agy.svg');
+  assert.deepEqual(model.agentChipClickTarget(resolvedClosed), { kind: 'thread', taskId: 'dudu-closed-local' });
+
+  // Archived retired tasks reconstructed from events + endedEngines -> exact deterministic worker name & program icon
+  const resolvedT1sp = model.resolveAgentRef('hc:t1sp', index);
+  assert.equal(resolvedT1sp?.ended, true);
+  assert.equal(resolvedT1sp?.taskId, 'dudu-shared-p0a-sync-pmlib', 'does not misattribute worker to -review');
+  assert.equal(resolvedT1sp?.threadNumber, 396);
+  assert.equal(resolvedT1sp?.displayName, model.agentDisplayName('worker:dudu-shared-p0a-sync-pmlib'));
+  assert.equal(resolvedT1sp?.program?.icon, 'icons/agy.svg');
+  assert.deepEqual(model.agentChipClickTarget(resolvedT1sp), { kind: 'thread', taskId: 'dudu-shared-p0a-sync-pmlib' });
+
+  const resolvedT1sz = model.resolveAgentRef('hc:t1sz', index);
+  assert.equal(resolvedT1sz?.ended, true);
+  assert.equal(resolvedT1sz?.taskId, 'dudu-ios-deploy-iphone15pm');
+  assert.equal(resolvedT1sz?.threadNumber, 403);
+  assert.equal(resolvedT1sz?.displayName, model.agentDisplayName('worker:dudu-ios-deploy-iphone15pm'));
+  assert.deepEqual(model.agentChipClickTarget(resolvedT1sz), { kind: 'thread', taskId: 'dudu-ios-deploy-iphone15pm' });
+
+  // Standalone ended PM helper with summary/result -> opens conclusion small window
+  const resolvedStandalone = model.resolveAgentRef('hc:t1pw', index);
+  assert.equal(resolvedStandalone?.ended, true);
+  assert.equal(resolvedStandalone?.role, 'helper');
+  assert.equal(model.agentChipClickTarget(resolvedStandalone).kind, 'window');
+
+  // PM terminal not stolen by epicSharingPmPane
+  const resolvedPm = model.resolveAgentRef('hc:t1k6', index);
+  assert.equal(resolvedPm?.role, 'pm');
+  assert.equal(resolvedPm?.displayName, 'PM');
+  assert.deepEqual(model.agentChipClickTarget(resolvedPm), { kind: 'focus_pm', address: 't1k6' });
+
+  // Cross-machine live remote terminal
+  const resolvedRemote = model.resolveAgentRef('hc:dev/t9a', index);
+  assert.equal(resolvedRemote?.ended, false);
+  assert.equal(resolvedRemote?.remoteMachine, 'dev');
+  assert.equal(resolvedRemote?.address, 'dev/t9a');
+  assert.equal(resolvedRemote?.program?.icon, 'icons/claude.svg');
+  assert.equal(model.agentChipClickTarget(resolvedRemote).kind, 'window');
+
+  // Completely unknown address -> null
+  assert.equal(model.resolveAgentRef('hc:t9999', index), null);
+  assert.equal(model.resolveAgentRef('hc:unknownbox/t9a', index), null);
+
+  // Tooltips (zh & en) include nickname, #NNN task, model, state, raw hc addr, and click hint
+  const tipZhOnline = model.agentChipTooltip('zh', resolvedWorker, { isOpen: false });
+  assert.ok(tipZhOnline.includes(resolvedWorker.displayName));
+  assert.ok(tipZhOnline.includes('#404'));
+  assert.ok(tipZhOnline.includes('hc:t1t0'));
+  assert.ok(tipZhOnline.includes('点击打开小窗'));
+  const tipZhOpen = model.agentChipTooltip('zh', resolvedWorker, { isOpen: true });
+  assert.ok(tipZhOpen.includes('点击关闭小窗'));
+  const tipEnRetired = model.agentChipTooltip('en', resolvedT1sp, { isOpen: false });
+  assert.ok(tipEnRetired.includes(resolvedT1sp.displayName));
+  assert.ok(tipEnRetired.includes('#396'));
+  assert.ok(tipEnRetired.includes('hc:t1sp'));
+  assert.ok(tipEnRetired.includes('Click to open thread'));
+
+  // 5. splitInlineAgentBlocks: skips fenced code blocks, preserves unknown refs, full markdown (_italic_, autolinks, emphasis balance), ordered list numbering & tables
+  const mdWithCodeAndChips = [
+    '```bash',
+    'hc send t1t0 "hello"',
+    'echo hc:t1t0',
+    '```',
+    '- **[#404 任务](thread:dudu-active)**（`hc:t1t0`）与 _italic_ `hc:t1sp` 详见 https://example.com 以及未知 `hc:t9999`',
+    '| Task | Agent |',
+    '| --- | --- |',
+    '| #404 | `hc:t1t0` |',
+  ].join('\n');
+  const split = model.splitInlineAgentBlocks(mdWithCodeAndChips, index, { isMarkdown: true });
+  assert.equal(split.hasChips, true);
+  assert.equal(split.hasTableLinks, true);
+  assert.equal(split.blocks[0].type, 'raw', 'fenced code block stays raw');
+  assert.ok(split.blocks[0].text.includes('echo hc:t1t0'));
+  assert.equal(split.blocks[1].type, 'line');
+  assert.equal(split.blocks[1].prefixKind, 'bullet');
+  const chipTokens = split.blocks[1].tokens.filter(t => t.type === 'agent');
+  assert.deepEqual(chipTokens.map(t => t.addr), ['t1t0', 't1sp']);
+  const mdChunks = split.blocks[1].tokens.filter(t => t.type === 'markdown').map(t => t.text);
+  assert.ok(mdChunks.some(s => s.includes('_italic_')), 'preserves _italic_ markdown syntax intact');
+  assert.ok(mdChunks.some(s => s.includes('https://example.com')), 'preserves autolink URL intact');
+  assert.ok(mdChunks.some(s => s.includes('`hc:t9999`')), 'unknown hc ref stays untouched in markdown chunk');
+  assert.equal(split.blocks[2].type, 'raw', 'table stays raw markdown with clickable agent link');
+  assert.ok(split.blocks[2].text.includes(`[${resolvedWorker.displayName}](agent:t1t0)`));
+
+  // Emphasis balancing across chip split & empty wrapper stripping
+  const boldSplit = model.splitInlineAgentBlocks('**派给 `hc:t1t0` 处理** 以及 **`hc:t1sp`**', index, { isMarkdown: true });
+  const boldMds = boldSplit.blocks[0].tokens.filter(t => t.type === 'markdown').map(t => t.text);
+  assert.deepEqual(boldMds, ['**派给**', '**处理** 以及']);
+
+  // Non-first Markdown chunks after an inline chip escape leading block markers (`-`, `*`, `+`, `#`, `1.`, `>`, `---`)
+  // while leaving inline formatting (`*italic*`, `**bold**`, `_italic_`, `#396`) untouched.
+  const trailingCases = [
+    ['`hc:t1t0` - 正在跑门禁', '\\- 正在跑门禁'],
+    ['`hc:t1t0` + 补齐单测', '\\+ 补齐单测'],
+    ['`hc:t1t0` * 备注说明', '\\* 备注说明'],
+    ['`hc:t1t0` # 阶段标题', '\\# 阶段标题'],
+    ['`hc:t1t0` ## 副标题', '\\## 副标题'],
+    ['`hc:t1t0` 1. 详情说明', '1\\. 详情说明'],
+    ['`hc:t1t0` 2) 备选方案', '2\\) 备选方案'],
+    ['`hc:t1t0` > 推进下一步', '\\> 推进下一步'],
+    ['`hc:t1t0` >紧邻大于号', '\\>紧邻大于号'],
+    ['`hc:t1t0` ---', '\\---'],
+    ['`hc:t1t0` *italic* 保持斜体', '*italic* 保持斜体'],
+    ['`hc:t1t0` **bold** 保持粗体', '**bold** 保持粗体'],
+    ['`hc:t1t0` _italic_ 保持下划线斜体', '_italic_ 保持下划线斜体'],
+    ['`hc:t1t0` #396 任务编号', '#396 任务编号'],
+  ];
+  for (const [input, expectedTail] of trailingCases) {
+    const res = model.splitInlineAgentBlocks(input, index, { isMarkdown: true });
+    assert.equal(res.hasChips, true, `expected chip in: ${input}`);
+    const tail = res.blocks[0].tokens.find(t => t.type === 'markdown')?.text;
+    assert.equal(tail, expectedTail, `non-first markdown slice for "${input}"`);
+  }
+
+  // CommonMark auto-numbered ordered list preserves sequential numbering across chip lines
+  const olMd = ['1. 第一步', '1. 第二步 `hc:t1t0`', '1. 第三步'].join('\n');
+  const olSplit = model.splitInlineAgentBlocks(olMd, index, { isMarkdown: true });
+  assert.equal(olSplit.blocks.length, 3);
+  assert.equal(olSplit.blocks[0].type, 'raw');
+  assert.equal(olSplit.blocks[0].text, '1. 第一步');
+  assert.equal(olSplit.blocks[1].type, 'line');
+  assert.equal(olSplit.blocks[1].prefixKind, 'ordered');
+  assert.equal(olSplit.blocks[1].marker, '2.');
+  assert.equal(olSplit.blocks[2].type, 'raw');
+  assert.equal(olSplit.blocks[2].text, '3. 第三步');
+
+  // Message containing ONLY fenced code or ONLY unknown hc ref -> hasChips: false (zero interference)
+  assert.equal(model.splitInlineAgentBlocks('```\nhc:t1t0\n```', index).hasChips, false);
+  assert.equal(model.splitInlineAgentBlocks('unknown `hc:t9999` and hc:t8888', index).hasChips, false);
+
+  // parseRefLink supports agent: scheme
+  assert.deepEqual(model.parseRefLink('agent:t1t0'), {
+    kind: 'agent', target: 't1t0', raw: 'hc:t1t0', machine: '', localAddr: 't1t0',
+  });
+  assert.deepEqual(model.parseRefLink('agent:dev/t9a'), {
+    kind: 'agent', target: 'dev/t9a', raw: 'hc:dev/t9a', machine: 'dev', localAddr: 't9a',
+  });
+});
+
+test('inline chat agent chips view: preserves bindSelectableText & full Markdown on chip lines, opens remote small window with correct machine', () => {
+  const mainSrc = readFileSync(new URL('./main.js', import.meta.url), 'utf8');
+  const bodySrc = mainSrc
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/\bexport\s+default\s+class\b/, 'return class');
+  const prevStorage = globalThis.localStorage;
+  const memStore = new Map();
+  globalThis.localStorage = {
+    getItem: k => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => memStore.set(k, String(v)),
+    removeItem: k => memStore.delete(k),
+  };
+  try {
+    const agyProg = { key: 'agy', name: 'Antigravity', icon: 'icons/agy.svg', tint: true, agent: true };
+    const claudeProg = { key: 'claude', name: 'Claude Code', icon: 'icons/claude.svg', tint: false, agent: true };
+    const nodes = new Map();
+    const openedOverlays = [];
+    const closedOverlays = [];
+    const runCalls = [];
+    let overlaySeq = 0;
+
+    const makeEl = (tag = 'div', payload = '') => {
+      const rec = { tag, payload, id: '', acc: '', onClick: null, onLinkClick: null, onSelectionChange: null, selectableVal: false, children: [], bg: '', borderL: 0 };
+      const proxy = new Proxy(rec, {
+        get(target, prop) {
+          if (prop === '__rec') return target;
+          if (prop === 'id') return v => { target.id = v; nodes.set(v, target); return proxy; };
+          if (prop === 'accessibility_label') return v => { target.acc = v; return proxy; };
+          if (prop === 'on_click') return fn => { target.onClick = fn; return proxy; };
+          if (prop === 'on_link_click') return fn => { target.onLinkClick = fn; return proxy; };
+          if (prop === 'on_selection_change') return fn => { target.onSelectionChange = fn; return proxy; };
+          if (prop === 'selectable') return v => { target.selectableVal = Boolean(v); return proxy; };
+          if (prop === 'bg') return v => { target.bg = v; return proxy; };
+          if (prop === 'child') return c => { target.children.push(c?.__rec ?? c); return proxy; };
+          if (prop === 'children') return arr => { for (const c of arr || []) target.children.push(c?.__rec ?? c); return proxy; };
+          if (prop === 'when') return (cond, fn) => (cond ? (fn(proxy) || proxy) : proxy);
+          if (prop in target) return target[prop];
+          return () => proxy;
+        },
+      });
+      return proxy;
+    };
+    const makeInput = () => new Proxy({ value: () => '' }, {
+      get(target, prop) { return prop in target ? target[prop] : () => {}; },
+    });
+    const cx = {
+      notify() {},
+      stop_propagation() {},
+      focus_handle: () => ({ focus() {}, is_focused: () => false }),
+      spawn() {},
+      timer: { after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    };
+    const darkTheme = {
+      background: '#111318', foreground: '#eeeeee', muted: '#999999', dim: '#666666',
+      border: '#2d3139', surface: '#1a1d24', raised: '#222630', hover: '#2a2f3a',
+      accent: '#58a6ff', blocked: '#ff5f56', working: '#f5a623', ansi2: '#27c93f', ansi3: '#f5a623',
+      solid: '#eeeeee', solid_foreground: '#111111',
+    };
+    const lightTheme = {
+      background: '#ffffff', foreground: '#1e1f22', muted: '#5a606c', dim: '#8a909c',
+      border: '#dedcd5', surface: '#f7f6f3', raised: '#efede8', hover: '#e8e6e0',
+      accent: '#2563eb', blocked: '#dc2626', working: '#d97706', ansi2: '#16a34a', ansi3: '#d97706',
+      solid: '#1e1f22', solid_foreground: '#ffffff',
+    };
+    let activeTheme = darkTheme;
+    const liveTerms = [
+      { address: 't1k6', state: 'live', status: 'idle', labels: { pm: 'dudu' }, program: agyProg },
+      { address: 't1t0', state: 'live', status: 'working', labels: { task: 'dudu-hc-txxx-agent' }, program: agyProg },
+      { address: 'dev/t9a', state: 'live', status: 'working', labels: { task: 'remote-dev-task' }, program: claudeProg },
+    ];
+    const stubs = {
+      View: class {},
+      div: () => makeEl('div'),
+      svg: p => makeEl('svg', p),
+      image: p => makeEl('image', p),
+      v_flex: () => makeEl('v_flex'),
+      h_flex: () => makeEl('h_flex'),
+      TextView: {
+        markdown: (id, md) => makeEl('TextView.markdown', md).id(id),
+        html: (id, html) => makeEl('TextView.html', html).id(id),
+      },
+      Textarea: { new: () => makeEl('Textarea') },
+      Input: { new: () => makeEl('Input') },
+      Popup: { new: (id, el) => makeEl('Popup', id).child(el) },
+      TextareaState: { new: () => makeInput() },
+      InputState: { new: () => makeInput() },
+      ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }) }) },
+      Scrollbar: { new: () => makeEl('Scrollbar') },
+      theme: () => activeTheme,
+      home: () => '/Users/test',
+      appHome: () => '/app',
+      readTextFile: async () => null,
+      writeTextFile: async () => {},
+      watchFolder: () => new Promise(() => {}),
+      nextCommand: () => new Promise(() => {}),
+      layout: () => ({ id: 'root', children: [{ id: 'pm-stage', active: 'pm-project' }] }),
+      run: (cmd, args) => runCalls.push({ cmd, args }),
+      terminals: () => liveTerms,
+      agents: () => [],
+      panes: () => [],
+      spaces: () => [],
+      shared: () => null,
+      setShared: () => {},
+      props: () => ({}),
+      openOverlay: spec => { const id = `ov-${++overlaySeq}`; openedOverlays.push({ id, spec }); return id; },
+      closeOverlay: id => closedOverlays.push(id),
+      pickFolder: async () => null,
+      appWindow: () => ({ platform: 'macos' }),
+      createErrorLogger: () => ({ record() {}, log() {} }),
+      execPython: async () => ({ code: 0, stdout: '{"pms":[],"tasks":[]}', stderr: '' }),
+      exec: async () => ({ code: 0, stdout: '', stderr: '' }),
+      ...model, ...changeView, ...searchMod, ...stepsView,
+    };
+
+    const PmProject = new Function(...Object.keys(stubs), bodySrc)(...Object.values(stubs));
+    const view = new PmProject();
+    view.init({}, cx);
+    view.lang = 'zh';
+    view.machine = '';
+    view.stateFor = '';
+    view.pmName = 'pm-dudu';
+    view.state = {
+      pms: [{ name: 'pm-dudu', pane: 'hc:t1k6', agent: 'agy', helpers: [] }],
+      tasks: [
+        {
+          id: 'dudu-hc-txxx-agent',
+          number: 404,
+          pm: 'pm-dudu',
+          title: '对话中 hc:tXXX 自动渲染为 Agent 标签',
+          status: 'in_progress',
+          pane: 'hc:t1t0',
+          engine: { profile: 'neon', kind: 'agy', model: 'gemini-4-neon-high' },
+        },
+      ],
+      retired_parts: [
+        { id: 'dudu-shared-p0a-sync-pmlib', title: 'Phase 0a：补齐 pmlib 仓库', status: 'merged', number: 396 },
+      ],
+      task_numbers: {
+        'dudu-hc-txxx-agent': 404,
+        'dudu-shared-p0a-sync-pmlib': 396,
+      },
+      ended_engines: {
+        'dudu-shared-p0a-sync-pmlib': { profile: 'neon', kind: 'agy', model: 'gemini-4-neon-high' },
+      },
+    };
+    view.events = [
+      { at: '2026-11-28 23:10:59', type: 'thread', task: 'dudu-shared-p0a-sync-pmlib', title: 'Phase 0a：补齐 pmlib 仓库', status: 'merged', by: 'hc:t1sp', number: 396 },
+    ];
+
+    const collectText = node => {
+      if (!node) return '';
+      if (typeof node === 'string') return node;
+      return (node.children || []).map(collectText).join('');
+    };
+
+    // 1. Render PM message containing online `hc:t1t0`, retired `hc:t1sp`, remote `hc:dev/t9a`, _italic_, autolink & unknown `hc:t999`
+    const pmMsg = '已解除 `#396` 阻塞，`hc:t1sp` _已合入_；`hc:t1t0` 正在编码，远端 `hc:dev/t9a` 详见 https://example.com ；陌生 `hc:t999` 保持原样。';
+    view.turnPart({ kind: 'pm', key: 'pm:1', text: pmMsg, lead: pmMsg, long: false, at: '2026-11-28 23:11:44' }, darkTheme, cx, '2026-11-28');
+
+    const chipEntries = [...nodes.entries()].filter(([id]) => id.startsWith('md-pm:1-') && id.includes('-ag-'));
+    assert.equal(chipEntries.length, 3, 'renders 3 chips (retired t1sp + live t1t0 + remote dev/t9a), leaves unknown t999 untouched');
+
+    // Verify every prose segment on the chip line uses TextView.markdown + bindSelectableText (selectable + on_selection_change + on_link_click)
+    const mdNodes = [...nodes.entries()].filter(([id, rec]) => id.startsWith('md-pm:1-') && rec.tag === 'TextView.markdown');
+    assert.ok(mdNodes.length >= 3, 'renders prose segments via native TextView.markdown');
+    for (const [id, rec] of mdNodes) {
+      assert.equal(rec.selectableVal, true, `${id} must be selectable via bindSelectableText`);
+      assert.equal(typeof rec.onSelectionChange, 'function', `${id} must wire on_selection_change for quote`);
+      assert.equal(typeof rec.onLinkClick, 'function', `${id} must wire on_link_click for markdown/autolinks`);
+    }
+    const allMdText = mdNodes.map(([, rec]) => rec.payload).join('\n');
+    assert.ok(allMdText.includes('_已合入_'), 'preserves _italic_ in TextView.markdown');
+    assert.ok(allMdText.includes('https://example.com'), 'preserves autolink in TextView.markdown');
+    assert.ok(allMdText.includes('`hc:t999`'), 'keeps unknown hc ref intact in TextView.markdown');
+
+    const retiredChip = chipEntries.find(([, rec]) => rec.acc.includes('hc:t1sp'))?.[1];
+    const liveChip = chipEntries.find(([, rec]) => rec.acc.includes('hc:t1t0'))?.[1];
+    const remoteChip = chipEntries.find(([, rec]) => rec.acc.includes('hc:dev/t9a'))?.[1];
+    assert.ok(retiredChip && liveChip && remoteChip);
+    assert.equal(collectText(liveChip), model.agentDisplayName('worker:dudu-hc-txxx-agent'));
+    assert.equal(collectText(retiredChip), model.agentDisplayName('worker:dudu-shared-p0a-sync-pmlib'));
+
+    // Click online chip -> opens floating agent small window in-project (NO layout.select to Spaces!)
+    liveChip.onClick({ stop_propagation() {} }, cx);
+    assert.equal(openedOverlays.length, 1);
+    assert.equal(openedOverlays[0].spec.kind, 'window');
+    assert.equal(openedOverlays[0].spec.key, 'pm-agent:worker:dudu-hc-txxx-agent');
+    assert.equal(runCalls.some(r => r.cmd === 'layout.select'), false, 'never jumps to Spaces');
+
+    // Click online chip again -> closes floating small window (toggle behavior)
+    liveChip.onClick({ stop_propagation() {} }, cx);
+    assert.deepEqual(closedOverlays, ['ov-1']);
+
+    // Click cross-machine remote chip (`hc:dev/t9a`) from local project (`view.machine === ''`) -> overlay props.machine === 'dev'
+    remoteChip.onClick({ stop_propagation() {} }, cx);
+    assert.equal(openedOverlays.length, 2);
+    const remoteSpec = openedOverlays[1].spec;
+    const remoteProps = remoteSpec.props || remoteSpec.layout?.children?.[0]?.content?.props;
+    assert.equal(remoteProps?.machine, 'dev', 'overlayWindowSpec propagates remoteMachine to small window props.machine');
+    assert.equal(remoteProps?.address, 't9a', 'strips machine prefix from winProps.address so remote send targets t9a on dev');
+    assert.equal(remoteProps?.appAddress, 'dev/t9a', 'keeps full machine/addr for Herdr terminal block');
+    // syncWinEvents keeps the live remote window open
+    view.syncWinEvents(cx);
+    assert.equal(view.agentWindows.length, 1, 'live remote agent window stays open across reconcile');
+
+    // Click retired chip -> opens thread detail tab for #396, does NOT open floating overlay
+    retiredChip.onClick({ stop_propagation() {} }, cx);
+    assert.equal(openedOverlays.length, 2, 'retired chip does not open a floating overlay');
+    assert.equal(view.detail, true);
+    assert.equal(view.thread, 'dudu-shared-p0a-sync-pmlib');
+
+    // User bubble with `hc:t1t0` renders clickable chip AND selectable TextView segments (light theme, en)
+    nodes.clear();
+    activeTheme = lightTheme;
+    view.lang = 'en';
+    const userSource = view.messageSource('user', 'u:1', 'check hc:t1t0 progress', '2026-11-28 23:12', '2026-11-28');
+    view.renderMentionText('bubble-u1', 'check hc:t1t0 progress', lightTheme, cx, userSource);
+    const userChips = [...nodes.entries()].filter(([id]) => id.startsWith('bubble-u1-') && id.includes('-ag-'));
+    assert.equal(userChips.length, 1);
+    assert.ok(userChips[0][1].acc.includes('Click to open window'));
+    const userTextViews = [...nodes.entries()].filter(([id, rec]) => id.startsWith('bubble-u1-') && (rec.tag === 'TextView.html' || rec.tag === 'TextView.markdown'));
+    assert.equal(userTextViews.length, 2, 'text before and after user bubble chip uses selectable TextView');
+    for (const [id, rec] of userTextViews) {
+      assert.equal(rec.selectableVal, true, `${id} in user bubble must stay selectable`);
+      assert.equal(typeof rec.onSelectionChange, 'function', `${id} in user bubble must keep selection quote handler`);
+    }
+
+    // Fenced code block skips chip rendering completely
+    nodes.clear();
+    view.turnPart({ kind: 'pm', key: 'pm:code', text: '```bash\nhc send t1t0 hi\n# hc:t1t0\n```', lead: '', long: false, at: '2026-11-28 23:12:00' }, darkTheme, cx, '2026-11-28');
+    const codeChips = [...nodes.entries()].filter(([id]) => id.startsWith('md-pm:code-') && id.includes('-ag-'));
+    assert.equal(codeChips.length, 0, 'fenced code block must not render agent chips');
+
+    // Multi-paragraph auto-numbered ordered list (`1. / 1. / 1.`) keeps sequential `1. / 2. / 3.` across chip rows
+    nodes.clear();
+    const listPm = '1. 第一步\n1. 第二步 `hc:t1t0`\n1. 第三步';
+    const listTree = view.turnPart({ kind: 'pm', key: 'pm:ol', text: listPm, lead: listPm, long: false, at: '2026-11-28 23:12:10' }, darkTheme, cx, '2026-11-28');
+    assert.equal(nodes.get('md-pm:ol-p0')?.payload, '1. 第一步');
+    assert.ok(collectText(listTree.__rec).includes('2.'), 'second ordered item keeps sequential number 2.');
+    assert.equal(nodes.get('md-pm:ol-p2')?.payload, '3. 第三步', 'third ordered item rewrites to 3.');
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('Waiting card resolves retired/completed and cross-repo dependencies without false Missing (dark/light & en/zh)', async () => {
+  // 1) Pure helpers: resolveDepEntry, heldThreadLog preserving deps, taskDependencies with history rows & entry.status
+  const dep399 = model.resolveDepEntry('dudu-ios', { id: 'dudu-ios', number: 399, title: 'iOS 动效', status: 'merged', retired: '2026-11-28 23:08' });
+  assert.deepEqual(dep399, { id: 'dudu-ios', number: 399, title: 'iOS 动效', state: 'met', status: 'merged', reason: 'merged' });
+  const depGhost = model.resolveDepEntry('nonexistent-id', null);
+  assert.equal(depGhost.state, 'missing');
+
+  const keptLog = model.heldThreadLog(
+    { entries: [{ n: 2, at: '2026-11-28 23:13', by: 'hc:t1', text: 'done' }], earlier: 2, total: 3, deps: [dep399] },
+    [{ n: 0, at: '2026-11-28 23:10', by: 'user', text: 'start' }, { n: 1, at: '2026-11-28 23:11', by: 'hc:t1', text: 'wip' }],
+  );
+  assert.equal(keptLog.entries.length, 3);
+  assert.deepEqual(keptLog.deps, [dep399], 'heldThreadLog preserves resolved deps when prepending earlier entries');
+
+  const viaHistoryRow = model.taskDependencies(
+    { id: 'dudu-deploy', status: 'done', depends_on: ['dudu-ios'] },
+    [{ task: 'dudu-ios', number: 399, title: 'iOS 动效', status: 'merged' }],
+  );
+  assert.equal(viaHistoryRow.metCount, 1);
+  assert.equal(viaHistoryRow.items[0].state, 'met');
+  assert.equal(viaHistoryRow.items[0].number, 399);
+
+  const viaEntryStatusOnly = model.taskDependencies(
+    { id: 'dudu-deploy', status: 'done', deps: [{ id: 'dudu-ios-2', number: 402, title: 'iOS 附件', status: 'done' }] },
+    [],
+  );
+  assert.equal(viaEntryStatusOnly.metCount, 1);
+  assert.equal(viaEntryStatusOnly.items[0].state, 'met');
+
+  // 2) Full PmProject view test reproducing #403 (retired done task absent from state.tasks, depending on 3 retired merged dudu-app tasks)
+  const src = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import\s[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/\bexport\s+default\s+class\b/, 'return class');
+  const prevStorage = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: k => { mem.delete(k); },
+  };
+  try {
+    const ledgerFiles = {
+      '/ledger/tasks/dudu-ios-deploy-iphone15pm.json': JSON.stringify({
+        id: 'dudu-ios-deploy-iphone15pm', number: 403, title: '构建并远程安装 dudu-app 到 iPhone 15 Pro Max',
+        status: 'done', project: 'dudu', repo: '/repos/dudu-app', retired: '2026-11-28 23:13',
+        worker: { kind: 'agy', model: 'neon-medium' },
+        depends_on: ['dudu-ios', 'dudu-dudu-app-ios', 'dudu-ios-2'],
+        log: [{ at: '2026-11-28 23:13', by: 'hc:t1', text: 'status=done' }],
+      }),
+      '/ledger/tasks/dudu-ios.json': JSON.stringify({
+        id: 'dudu-ios', number: 399, title: 'iOS 端查看线程详情补齐丝滑过渡动效',
+        status: 'merged', project: 'dudu', repo: '/repos/dudu-app', retired: '2026-11-28 23:08',
+      }),
+      '/ledger/tasks/dudu-dudu-app-ios.json': JSON.stringify({
+        id: 'dudu-dudu-app-ios', number: 400, title: 'dudu-app 图片预览支持单击退出与下拉关闭',
+        status: 'merged', project: 'dudu', repo: '/repos/dudu-app', retired: '2026-11-28 23:06',
+      }),
+      '/ledger/tasks/dudu-ios-2.json': JSON.stringify({
+        id: 'dudu-ios-2', number: 402, title: 'iOS 端修复输入框 + 号点选附件失效',
+        status: 'merged', project: 'dudu', repo: '/repos/dudu-app', retired: '2026-11-28 23:10',
+      }),
+    };
+    const nodes = new Map();
+    const makeEl = (tag) => {
+      const el = {
+        tag, idVal: '', kids: [], texts: [], bg: '', textColor: '', handlers: {},
+        allTexts() { return [...this.texts, ...this.kids.flatMap(k => k?.allTexts?.() || [])]; },
+      };
+      const p = new Proxy(el, {
+        get(target, prop) {
+          if (prop === 'id') return (v) => { target.idVal = v; nodes.set(v, p); return p; };
+          if (prop === 'bg') return (v) => { target.bg = v; return p; };
+          if (prop === 'text_color') return (v) => { target.textColor = v; return p; };
+          if (prop === 'on_click') return (fn) => { target.handlers.click = fn; return p; };
+          if (prop === 'child') return (c) => {
+            if (c != null && c !== false) {
+              if (typeof c === 'string' || typeof c === 'number') target.texts.push(String(c));
+              else target.kids.push(c);
+            }
+            return p;
+          };
+          if (prop === 'children') return (cs) => { for (const c of cs || []) p.child(c); return p; };
+          if (prop === 'when') return (cond, fn) => { if (cond) fn(p); return p; };
+          if (prop in target) return target[prop];
+          return () => p;
+        },
+      });
+      return p;
+    };
+    const stub = name => Object.assign((...args) => {
+      const p = makeEl(name);
+      if (typeof args[0] === 'string') p.child(args[0]);
+      return p;
+    }, {
+      new: (id, trigger) => { const p = makeEl(name); if (id) p.id(id); if (trigger) p.child(trigger); return p; },
+      markdown: id => makeEl('md').id(id),
+      html: id => makeEl('html').id(id),
+    });
+    const stateStub = () => new Proxy({ set_value() {}, value: () => '', focus() {}, is_focused: () => false }, { get: (o, k) => (k in o ? o[k] : () => {}) });
+    const darkTheme = { background: '#14171c', surface: '#1b1f26', hover: '#242933', border: '#2e3440', foreground: '#eef0f4', muted: '#9aa3b2', dim: '#6c7585', accent: '#4f8cff', working: '#4f8cff', blocked: '#e05a5a', done: '#3fb950', ansi2: '#3fb950', ansi3: '#d29922', solid: '#eef0f4', solid_foreground: '#14171c' };
+    const lightTheme = { background: '#f6f7f9', surface: '#ffffff', hover: '#ebedf2', border: '#d8dde6', foreground: '#1c212b', muted: '#5a6375', dim: '#8a93a6', accent: '#2b6cb0', working: '#2b6cb0', blocked: '#c53030', done: '#2f855a', ansi2: '#2f855a', ansi3: '#b7791f', solid: '#1c212b', solid_foreground: '#ffffff' };
+    let curTheme = darkTheme;
+    const stubs = {
+      View: class {}, div: stub('div'), svg: stub('svg'), image: stub('image'),
+      v_flex: stub('v_flex'), h_flex: stub('h_flex'),
+      TextView: stub('TextView'), Textarea: stub('Textarea'), Input: stub('Input'), Popup: stub('Popup'),
+      Scrollbar: { vertical: id => makeEl('div').id(`scrollbar:${id}`) },
+      TextareaState: { new: stateStub }, InputState: { new: stateStub },
+      ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }) }) },
+      theme: () => curTheme, home: () => '/tmp', appHome: () => '/tmp',
+      readTextFile: async (p) => { if (p in ledgerFiles) return ledgerFiles[p]; throw new Error('ENOENT'); },
+      writeTextFile: async () => {}, watchFolder: () => new Promise(() => {}),
+      nextCommand: () => new Promise(() => {}),
+      execPython: async (fn, args, opts) => fn('python3', args, opts),
+      exec: async (_bin, argv) => {
+        if (Array.isArray(argv) && argv.includes('log')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              entries: [{ n: 0, at: '2026-11-28 23:13', by: 'hc:t1', text: 'status=done' }],
+              earlier: 0,
+              total: 1,
+              deps: [
+                { id: 'dudu-ios', number: 399, title: 'iOS 端查看线程详情补齐丝滑过渡动效', state: 'met', status: 'merged', reason: 'merged' },
+                { id: 'dudu-dudu-app-ios', number: 400, title: 'dudu-app 图片预览支持单击退出与下拉关闭', state: 'met', status: 'merged', reason: 'merged' },
+                { id: 'dudu-ios-2', number: 402, title: 'iOS 端修复输入框 + 号点选附件失效', state: 'met', status: 'merged', reason: 'merged' },
+              ],
+            }),
+            stderr: '',
+          };
+        }
+        return { code: 0, stdout: JSON.stringify({ items: [], from: 0, offset: 0, total: 0, context: 0 }), stderr: '' };
+      },
+      layout: () => ({ id: 'pm-stage', active: 'pm-project', children: [{ id: 'work' }, { id: 'pm-project' }] }),
+      run: () => {}, terminals: () => [], agents: () => [], panes: () => [], spaces: () => [],
+      shared: k => (k === 'pm-project' ? { pm: 'pm-dudu' } : undefined), setShared: () => {}, props: () => ({}),
+      openOverlay: () => 'ov-1', closeOverlay: () => {}, appWindow: () => ({ platform: 'macos' }),
+      renderThreadChangeView: () => makeEl('div'),
+      renderStepsCard: stepsView.renderStepsCard,
+      renderDepsCard: stepsView.renderDepsCard,
+      ...model,
+      ...searchMod,
+    };
+    const PmProject = new Function(...Object.keys(stubs), src)(...Object.values(stubs));
+    const cx = {
+      focus_handle: () => ({ focus() {}, is_focused: () => false }),
+      notify() {},
+      stop_propagation() {},
+      spawn(fn) { void fn(cx); },
+      timer: { after() { return { cancel() {} }; }, every() { return { cancel() {} }; } },
+    };
+    const view = new PmProject();
+    view.init({}, cx);
+    view.onStage = true; view.listShown = true; view.wide = true; view.measured = true;
+    view.viewWidth = 1280; view.panelSizes = { compactPx: 460, splitRatio: null };
+    view.ledgerHome = '/ledger';
+    view.pmName = 'pm-dudu'; view.machine = ''; view.stateFor = '';
+    view.terms = () => []; view.live = () => [];
+    view.state = {
+      lang: 'en',
+      pms: [{ name: 'pm-dudu', project: 'dudu', slug: 'dudu', repo: '/repos/dudu', folders: [{ alias: 'dudu', path: '/repos/dudu' }, { alias: 'dudu-app', path: '/repos/dudu-app' }] }],
+      tasks: [], // #403 and all 3 dependencies are retired -> absent from state.tasks!
+    };
+    view.openThread('dudu-ios-deploy-iphone15pm', cx);
+    await new Promise(r => setTimeout(r, 20));
+    // Switch to Log tab to inspect the Waiting deps card
+    view.selectThreadTab('log', cx);
+
+    for (const [lang, themeObj, missingWord] of [
+      ['en', darkTheme, 'Missing'],
+      ['zh', lightTheme, '不存在'],
+    ]) {
+      curTheme = themeObj;
+      view.state = { ...view.state, lang };
+      nodes.clear();
+      view.render(cx);
+      const card = nodes.get('thread-deps-card');
+      assert.ok(card, `Waiting deps card renders in ${lang}`);
+      const cardText = card.allTexts().join(' ');
+      assert.match(cardText, /3\/3/, `Waiting card shows 3/3 met in ${lang}`);
+      assert.doesNotMatch(cardText, new RegExp(missingWord), `Waiting card must not show ${missingWord} in ${lang}`);
+      assert.match(cardText, /iOS 端查看线程详情补齐丝滑过渡动效/);
+      assert.match(cardText, /dudu-app 图片预览支持单击退出与下拉关闭/);
+      assert.match(cardText, /iOS 端修复输入框 \+ 号点选附件失效/);
+    }
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('Thread detail places Conversation left of Log, defaults to Conversation when supported, and falls back to Log for proposed/unsupported runtimes', async () => {
+  // Pure model defaults: new side tab defaults to session; explicit log is preserved across serialize/hydrate
+  let st = model.createSideTabsState();
+  const opened = model.openSideTab(st, { kind: 'thread', taskId: 't-new', title: 'New' }, { now: 10 });
+  assert.equal(opened.tab.threadTab, 'session', 'new thread tab defaults to Conversation (session)');
+  st = model.updateSideTab(opened.state, opened.tab.id, { threadTab: 'log' }).state;
+  const serialized = model.serializeProjectTabs({}, 'pm-dudu', st, { now: 20 });
+  const hydrated = model.hydrateProjectTabs(model.readSideTabsStore(serialized), 'pm-dudu', { now: 30 });
+  assert.equal(hydrated.tabs[0].threadTab, 'log', 'explicitly chosen Log tab persists across serialize/hydrate');
+
+  // wantThreadSession does not spawn session for proposed tasks without session/tokens/supported kind
+  assert.equal(model.wantThreadSession({
+    threadTab: 'session',
+    stateTask: { id: 't-prop', status: 'proposed' },
+    task: { id: 't-prop', status: 'proposed' },
+    threadId: 't-prop',
+  }), false);
+
+  const src = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import\s[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/\bexport\s+default\s+class\b/, 'return class');
+  const prevStorage = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: k => { mem.delete(k); },
+  };
+  try {
+    const nodes = new Map();
+    const makeEl = (tag) => {
+      const el = {
+        tag, idVal: '', kids: [], texts: [], bgVal: '', handlers: {},
+        allTexts() { return [...this.texts, ...this.kids.flatMap(k => k?.allTexts?.() || [])]; },
+      };
+      const p = new Proxy(el, {
+        get(target, prop) {
+          if (prop === 'id') return (v) => { target.idVal = v; nodes.set(v, p); return p; };
+          if (prop === 'bg') return (v) => { target.bgVal = v; return p; };
+          if (prop === 'on_click') return (fn) => { target.handlers.click = fn; return p; };
+          if (prop === 'child') return (c) => {
+            if (c != null && c !== false) {
+              if (typeof c === 'string' || typeof c === 'number') target.texts.push(String(c));
+              else target.kids.push(c);
+            }
+            return p;
+          };
+          if (prop === 'children') return (cs) => { for (const c of cs || []) p.child(c); return p; };
+          if (prop === 'when') return (cond, fn) => { if (cond) fn(p); return p; };
+          if (prop in target) return target[prop];
+          return () => p;
+        },
+      });
+      return p;
+    };
+    const stub = name => Object.assign((...args) => {
+      const p = makeEl(name);
+      if (typeof args[0] === 'string') p.child(args[0]);
+      return p;
+    }, {
+      new: (id, trigger) => { const p = makeEl(name); if (id) p.id(id); if (trigger) p.child(trigger); return p; },
+      markdown: id => makeEl('md').id(id),
+      html: id => makeEl('html').id(id),
+    });
+    const stateStub = () => new Proxy({ set_value() {}, value: () => '', focus() {}, is_focused: () => false }, { get: (o, k) => (k in o ? o[k] : () => {}) });
+    const darkTheme = { background: '#14171c', surface: '#1b1f26', hover: '#242933', border: '#2e3440', foreground: '#eef0f4', muted: '#9aa3b2', dim: '#6c7585', accent: '#4f8cff', working: '#4f8cff', blocked: '#e05a5a', done: '#3fb950', ansi2: '#3fb950', ansi3: '#d29922', solid: '#eef0f4', solid_foreground: '#14171c' };
+    const lightTheme = { background: '#f6f7f9', surface: '#ffffff', hover: '#ebedf2', border: '#d8dde6', foreground: '#1c212b', muted: '#5a6375', dim: '#8a93a6', accent: '#2b6cb0', working: '#2b6cb0', blocked: '#c53030', done: '#2f855a', ansi2: '#2f855a', ansi3: '#b7791f', solid: '#1c212b', solid_foreground: '#ffffff' };
+    let curTheme = darkTheme;
+    const sessionCalls = [];
+    const stubs = {
+      View: class {}, div: stub('div'), svg: stub('svg'), image: stub('image'),
+      v_flex: stub('v_flex'), h_flex: stub('h_flex'),
+      TextView: stub('TextView'), Textarea: stub('Textarea'), Input: stub('Input'), Popup: stub('Popup'),
+      Scrollbar: { vertical: id => makeEl('div').id(`scrollbar:${id}`) },
+      TextareaState: { new: stateStub }, InputState: { new: stateStub },
+      ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }) }) },
+      theme: () => curTheme, home: () => '/tmp', appHome: () => '/tmp',
+      readTextFile: async () => '', writeTextFile: async () => {}, watchFolder: () => new Promise(() => {}),
+      nextCommand: () => new Promise(() => {}),
+      execPython: async (fn, args, opts) => fn('python3', args, opts),
+      exec: async (...callArgs) => {
+        const argv = callArgs.flat().filter(x => typeof x === 'string');
+        if (argv.includes('session')) {
+          sessionCalls.push(argv[argv.indexOf('session') + 1]);
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              id: 'sess-agy-1',
+              items: [{ type: 'assistant', text: 'Done implementing', at: '2026-11-28 23:10' }],
+              from: 0, offset: 100, total: 100, context: 12000,
+            }),
+            stderr: '',
+          };
+        }
+        return { code: 0, stdout: JSON.stringify({ entries: [{ n: 0, at: '2026-11-28 23:10', by: 'hc:t1', text: 'status=in_progress' }], earlier: 0, total: 1 }), stderr: '' };
+      },
+      layout: () => ({ id: 'pm-stage', active: 'pm-project', children: [{ id: 'work' }, { id: 'pm-project' }] }),
+      run: () => {}, terminals: () => [], agents: () => [], panes: () => [], spaces: () => [],
+      shared: k => (k === 'pm-project' ? { pm: 'pm-dudu' } : undefined), setShared: () => {}, props: () => ({}),
+      openOverlay: () => 'ov-1', closeOverlay: () => {}, appWindow: () => ({ platform: 'macos' }),
+      renderThreadChangeView: () => makeEl('div'),
+      renderStepsCard: () => makeEl('div'),
+      renderDepsCard: () => makeEl('div'),
+      ...model,
+      ...searchMod,
+    };
+    const PmProject = new Function(...Object.keys(stubs), src)(...Object.values(stubs));
+    const cx = {
+      focus_handle: () => ({ focus() {}, is_focused: () => false }),
+      notify() {},
+      stop_propagation() {},
+      spawn(fn) { void fn(cx); },
+      timer: { after() { return { cancel() {} }; }, every() { return { cancel() {} }; } },
+    };
+    const view = new PmProject();
+    view.init({}, cx);
+    view.onStage = true; view.listShown = true; view.wide = true; view.measured = true;
+    view.viewWidth = 1280; view.panelSizes = { compactPx: 460, splitRatio: null };
+    view.pmName = 'pm-dudu'; view.machine = ''; view.stateFor = '';
+    view.terms = () => []; view.live = () => [];
+    view.state = {
+      lang: 'en',
+      pms: [{ name: 'pm-dudu', project: 'dudu', slug: 'dudu', repo: '/repos/dudu' }],
+      tasks: [
+        { id: 't-agy', number: 405, title: 'Supported Agy thread', pm: 'pm-dudu', status: 'in_progress', engine: { kind: 'agy', model: 'neon' } },
+        { id: 't-prop', number: 406, title: 'Proposed thread', pm: 'pm-dudu', status: 'proposed', engine: {} },
+        { id: 't-codex', number: 407, title: 'Supported Codex thread', pm: 'pm-dudu', status: 'in_progress', engine: { kind: 'codex' } },
+        { id: 't-pi', number: 408, title: 'Unsupported Pi thread', pm: 'pm-dudu', status: 'in_progress', engine: { kind: 'pi' } },
+      ],
+    };
+
+    // 1) Supported thread: defaults to Conversation on the left & auto-loads session
+    sessionCalls.length = 0;
+    view.openThread('t-agy', cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.ok(sessionCalls.length >= 1 && sessionCalls.every(x => x === 't-agy'), 'supported thread auto-fetches session');
+    const callsAfterAgy = sessionCalls.length;
+    for (const [lang, themeObj, leftLabel, rightLabel] of [
+      ['en', darkTheme, 'Conversation', 'Log'],
+      ['zh', lightTheme, '对话', '记录'],
+    ]) {
+      curTheme = themeObj;
+      view.state = { ...view.state, lang };
+      nodes.clear();
+      view.render(cx);
+      const tabs = nodes.get('thread-tabs');
+      assert.deepEqual(tabs.kids.map(k => k.idVal), ['thread-tab-session', 'thread-tab-log'], `Conversation left of Log (${lang})`);
+      assert.ok(tabs.kids[0].texts.includes(leftLabel), `left tab label is ${leftLabel}`);
+      assert.ok(tabs.kids[1].texts.includes(rightLabel), `right tab label is ${rightLabel}`);
+      assert.equal(nodes.has('thread-session'), true, `Conversation view active by default (${lang})`);
+    }
+
+    // 2) Manual switch to Log is remembered for this tab
+    view.selectThreadTab('log', cx);
+    assert.equal(view.threadTab, 'log');
+
+    // 3) Proposed thread falls back to Log and does NOT spawn project session
+    view.openThread('t-prop', cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(sessionCalls.length, callsAfterAgy, 'proposed thread must not spawn project session');
+    nodes.clear();
+    view.render(cx);
+    assert.equal(nodes.has('thread-tabs'), false);
+    assert.equal(nodes.has('thread-session'), false);
+
+    // 4) Supported Codex thread defaults to Conversation on the left and spawns project session
+    view.openThread('t-codex', cx);
+    await new Promise(r => setTimeout(r, 15));
+    const callsAfterCodex = sessionCalls.length;
+    assert.ok(callsAfterCodex > callsAfterAgy, 'supported codex thread must spawn project session');
+    nodes.clear();
+    view.render(cx);
+    assert.equal(nodes.has('thread-tabs'), true);
+    assert.equal(nodes.has('thread-session'), true);
+
+    // 5) Unsupported runtime (pi) falls back to Log and does NOT spawn project session
+    view.openThread('t-pi', cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(sessionCalls.length, callsAfterCodex, 'unsupported pi thread must not spawn project session');
+    nodes.clear();
+    view.render(cx);
+    assert.equal(nodes.has('thread-tabs'), false);
+    assert.equal(nodes.has('thread-session'), false);
+
+    // 6) Returning to t-agy preserves the user's manual Log choice
+    view.openThread('t-agy', cx);
+    assert.equal(view.threadTab, 'log', 're-activating a thread tab respects user manual switch to Log');
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('Inline floating quote remark model: state builder, IME guard, stage key actions, multi-quote reply stack, wire round-trip & escapeStep', () => {
+  // 1) State & anchor derivation across paragraph, message, selection, and composer edit scopes
+  const paraQ = {
+    id: 'pm:1#p1#1', targetKey: 'pm:1', kind: 'pm', author: 'PM', at: '2026-11-28 10:00:00', time: '10:00',
+    text: '第二段核心方案说明', scope: 'paragraph', range: { start: 20, end: 29, paragraph: 1, kind: 'paragraph' },
+  };
+  assert.equal(model.inlineRemarkAnchorKey(paraQ), 'pm:1#p1');
+  const paraState = model.createInlineRemarkState(paraQ, { now: 1700000000000 });
+  assert.equal(paraState.anchorKey, 'pm:1#p1');
+  assert.equal(paraState.anchorKind, 'paragraph');
+  assert.equal(paraState.quote.text, '第二段核心方案说明');
+  assert.equal(paraState.openedAt, 1700000000000);
+  assert.equal(paraState.editingId, '');
+
+  const msgQ = {
+    id: 'pm:1#all#2', targetKey: 'pm:1', kind: 'pm', author: 'PM', text: '整条消息内容', scope: 'message',
+  };
+  const msgState = model.createInlineRemarkState(msgQ);
+  assert.equal(msgState.anchorKey, 'pm:1');
+  assert.equal(msgState.anchorKind, 'message');
+
+  const selQ = {
+    id: 'pm:1#sel#3', targetKey: 'pm:1', kind: 'pm', author: 'PM', text: '已复制选区', scope: 'selection', exact: true,
+    range: { start: 3, end: 8, paragraph: 0 },
+  };
+  const selState = model.createInlineRemarkState(selQ);
+  assert.equal(selState.anchorKey, 'pm:1');
+  assert.equal(selState.quote.scope, 'selection');
+  assert.equal(selState.quote.exact, true);
+
+  const editState = model.createInlineRemarkState({ ...paraQ, reply: '原有备注' }, { anchorKind: 'composer', editingId: paraQ.id });
+  assert.equal(editState.anchorKind, 'composer');
+  assert.equal(editState.anchorKey, `composer-quote:${paraQ.id}`);
+  assert.equal(editState.editingId, paraQ.id);
+  assert.equal(editState.quote.reply, '原有备注');
+
+  // Invalid / empty quotes return null
+  assert.equal(model.createInlineRemarkState(null), null);
+  assert.equal(model.createInlineRemarkState({ targetKey: 'pm:1', text: '   ' }), null);
+  assert.equal(model.createInlineRemarkState({ targetKey: '', text: 'hello' }), null);
+
+  // 2) Responsive card width clamping
+  assert.equal(model.inlineRemarkCardWidth(0), 380);
+  assert.equal(model.inlineRemarkCardWidth(300), model.INLINE_REMARK_MIN_WIDTH);
+  assert.equal(model.inlineRemarkCardWidth(1200), model.INLINE_REMARK_MAX_WIDTH);
+  assert.equal(model.inlineRemarkCardWidth(390), 342);
+
+  // 3) IME composition protection & key actions (Enter stages into bottom With-reply stack!)
+  assert.equal(model.isImeComposingEvent({ is_composing: true }), true);
+  assert.equal(model.isImeComposingEvent({ isComposing: true }), true);
+  assert.equal(model.isImeComposingEvent({ composing: true }), true);
+  assert.equal(model.isImeComposingEvent({ keyCode: 229 }), true);
+  assert.equal(model.isImeComposingEvent({ which: 229 }), true);
+  assert.equal(model.isImeComposingEvent({ key: 'Process' }), true);
+  assert.equal(model.isImeComposingEvent({ keystroke: 'enter' }, { composing: true }), true);
+  assert.equal(model.isImeComposingEvent({ keystroke: 'enter' }), false);
+
+  // IME composing blocks Enter, submit, and Escape
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter', is_composing: true }, { draft: '你好', enabled: true }), 'ignore');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter', isComposing: true }, { draft: '你好', enabled: true }), 'ignore');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter', keyCode: 229 }, { draft: '你好', enabled: true }), 'ignore');
+  assert.equal(model.inlineRemarkKeyAction({ type: 'submit', is_composing: true }, { draft: '你好', enabled: true }), 'ignore');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'escape', is_composing: true }, { draft: '你好', enabled: true }), 'ignore');
+
+  // Plain Enter & submit stage (with or without reply text); Shift+Enter inserts newline; Esc closes
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter' }, { draft: '这段改一下', enabled: true }), 'stage');
+  assert.equal(model.inlineRemarkKeyAction({ type: 'submit', shift: false }, { draft: '这段改一下', enabled: true }), 'stage');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter' }, { draft: '   ', enabled: true }), 'stage');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter' }, { draft: '   ', enabled: true, allowEmpty: false }), 'ignore');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter' }, { draft: '这段改一下', enabled: false }), 'ignore');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'shift-enter' }, { draft: 'line1', enabled: true }), 'newline');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'enter', modifiers: { shift: true } }, { draft: 'line1', enabled: true }), 'newline');
+  assert.equal(model.inlineRemarkKeyAction({ type: 'submit', shift: true }, { draft: 'line1', enabled: true }), 'newline');
+  assert.equal(model.inlineRemarkKeyAction({ keystroke: 'escape' }, { draft: 'line1', enabled: true }), 'close');
+
+  // 4) Scroll-away dismissal threshold
+  const s1 = model.shouldCloseInlineRemarkOnScroll(0, 30);
+  assert.deepEqual(s1, { accum: 30, close: false });
+  const s2 = model.shouldCloseInlineRemarkOnScroll(s1.accum, 70);
+  assert.deepEqual(s2, { accum: 100, close: true });
+
+  // 5) Multi-quote staging, in-place edit, clearing reply, and draft persistence
+  const paraQ2 = {
+    id: 'pm:1#p2#2', targetKey: 'pm:1', kind: 'pm', author: 'PM', time: '10:00',
+    text: '第三段并发与锁策略', scope: 'paragraph',
+    range: { start: 35, end: 44, paragraph: 2, kind: 'paragraph' },
+  };
+  const r1 = model.commitInlineRemarkToQuotes([], paraState, '请优先处理这一段');
+  assert.equal(r1.quotes.length, 1);
+  assert.equal(r1.quotes[0].reply, '请优先处理这一段');
+  const r2 = model.commitInlineRemarkToQuotes(r1.quotes, model.createInlineRemarkState(paraQ2), '锁超时改成 30s\n再补个重试');
+  assert.equal(r2.quotes.length, 2);
+  assert.equal(r2.quotes[1].reply, '锁超时改成 30s\n再补个重试');
+  // Editing quote 0 in-place updates reply without duplicating or reordering
+  const r3 = model.commitInlineRemarkToQuotes(
+    r2.quotes,
+    model.createInlineRemarkState(r2.quotes[0], { anchorKind: 'composer', editingId: r2.quotes[0].id }),
+    '改完后补测',
+  );
+  assert.equal(r3.quotes.length, 2);
+  assert.equal(r3.quotes[0].id, r1.quotes[0].id);
+  assert.equal(r3.quotes[0].reply, '改完后补测');
+  assert.equal(r3.quotes[1].reply, '锁超时改成 30s\n再补个重试');
+  // Clearing reply keeps the quote in stack without reply property
+  const r4 = model.commitInlineRemarkToQuotes(
+    r3.quotes,
+    model.createInlineRemarkState(r3.quotes[0], { anchorKind: 'composer', editingId: r3.quotes[0].id }),
+    '   ',
+  );
+  assert.equal(r4.quotes.length, 2);
+  assert.equal(r4.quotes[0].reply, undefined);
+  // Draft round-trip preserves per-quote reply & afterSend restores/clears properly
+  const kept = model.keepDraft({}, 'pm:dudu', '', 1000, [], undefined, r3.quotes);
+  const restored = model.readDrafts(JSON.stringify(kept));
+  assert.equal(restored['pm:dudu'].quotes.length, 2);
+  assert.equal(restored['pm:dudu'].quotes[0].reply, '改完后补测');
+  assert.equal(restored['pm:dudu'].quotes[1].reply, '锁超时改成 30s\n再补个重试');
+  const afterFail = model.afterSend({}, { text: '', files: [], quotes: r3.quotes }, false);
+  assert.equal(afterFail.quotes[0].reply, '改完后补测');
+  const afterOk = model.afterSend({ text: '', files: [], quotes: r3.quotes }, { text: '', files: [], quotes: r3.quotes }, true);
+  assert.equal(afterOk.quotes.length, 0);
+
+  // 6) Wire format & splitQuotedMessage round-trip across all quote+reply combinations
+  // 6a) Multi-quote with per-quote replies and NO bottom overall text
+  const wireMultiNoBody = model.formatQuotedMessage(r3.quotes, '');
+  assert.ok(wireMultiNoBody.includes('#scope=paragraph&p=1&r=20-29&reply=1'), `wire: ${wireMultiNoBody}`);
+  assert.ok(wireMultiNoBody.includes('改完后补测'));
+  assert.ok(wireMultiNoBody.includes('锁超时改成 30s\n再补个重试'));
+  assert.equal(wireMultiNoBody.includes('\n---\n'), false, 'no divider when bottom body is empty');
+  const splitNoBody = model.splitQuotedMessage(wireMultiNoBody);
+  assert.equal(splitNoBody.quotes.length, 2);
+  assert.equal(splitNoBody.quotes[0].reply, '改完后补测');
+  assert.equal(splitNoBody.quotes[1].reply, '锁超时改成 30s\n再补个重试');
+  assert.equal(splitNoBody.text, '');
+
+  // 6b) Multi-quote with per-quote replies AND bottom overall summary
+  const wireMultiWithBody = model.formatQuotedMessage(r3.quotes, '整体没问题，按这两点改完发版');
+  assert.ok(wireMultiWithBody.includes('\n\n---\n\n整体没问题，按这两点改完发版'), `wire: ${wireMultiWithBody}`);
+  const splitWithBody = model.splitQuotedMessage(wireMultiWithBody);
+  assert.equal(splitWithBody.quotes.length, 2);
+  assert.equal(splitWithBody.quotes[0].reply, '改完后补测');
+  assert.equal(splitWithBody.quotes[1].reply, '锁超时改成 30s\n再补个重试');
+  assert.equal(splitWithBody.text, '整体没问题，按这两点改完发版');
+
+  // 6c) Mixed: quote 0 has reply, quote 1 is pure quote (no reply), plus bottom text
+  const mixedQuotes = [r3.quotes[0], { ...paraQ2 }];
+  const wireMixed = model.formatQuotedMessage(mixedQuotes, '第二条参考即可');
+  assert.equal(wireMixed.includes('\n---\n'), true, 'legacy App readers need a divider after the final quote');
+  const splitMixed = model.splitQuotedMessage(wireMixed);
+  assert.equal(splitMixed.quotes.length, 2);
+  assert.equal(splitMixed.quotes[0].reply, '改完后补测');
+  assert.equal(splitMixed.quotes[1].reply, undefined);
+  assert.equal(splitMixed.text, '第二条参考即可');
+
+  // 6d) Mixed: quote 0 is pure quote, quote 1 has reply, plus bottom text
+  const mixedRev = [{ ...paraQ }, r3.quotes[1]];
+  const wireMixedRev = model.formatQuotedMessage(mixedRev, '总体确认');
+  const splitMixedRev = model.splitQuotedMessage(wireMixedRev);
+  assert.equal(splitMixedRev.quotes.length, 2);
+  assert.equal(splitMixedRev.quotes[0].reply, undefined);
+  assert.equal(splitMixedRev.quotes[1].reply, '锁超时改成 30s\n再补个重试');
+  assert.equal(splitMixedRev.text, '总体确认');
+
+  // 6e) buildInlineRemarkPayload compatibility
+  const payload = model.buildInlineRemarkPayload(paraState, '请优先处理这一段');
+  assert.ok(payload, 'valid remark payload built');
+  assert.equal(payload.quotes.length, 1);
+  assert.equal(payload.quotes[0].reply, '请优先处理这一段');
+  assert.ok(payload.wire.includes('> [↩ PM · 10:00 · ¶2](quote:pm%3A1#scope=paragraph&p=1&r=20-29&reply=1&lines=1)'), `wire format: ${payload.wire}`);
+  assert.equal(model.buildInlineRemarkPayload(paraState, '   '), null);
+
+  // 7) escapeStep prioritizes inlineRemark before selectionBar, answering, typing, and detail
+  assert.equal(model.escapeStep({ inlineRemark: true, selectionBar: true, typing: true, detail: true }), 'inlineRemark');
+  assert.equal(model.escapeStep({ tabMenu: true, inlineRemark: true }), 'tabMenu');
+  assert.equal(model.escapeStep({ projectSearch: true, inlineRemark: true }), 'projectSearch');
+
+  // 8) Bilingual strings exist in zh & en
+  assert.equal(model.word('zh', 'inlineRemarkPlaceholder'), '针对这段备注…');
+  assert.equal(model.word('en', 'inlineRemarkPlaceholder'), 'Add a note on this…');
+  assert.equal(model.word('zh', 'quoteWithReply'), '已备注');
+  assert.equal(model.word('en', 'quoteWithReply'), 'With reply');
+  assert.equal(model.word('zh', 'inlineRemarkHint'), 'Enter 加入待发 · ⇧Enter 换行');
+  assert.equal(model.word('en', 'inlineRemarkHint'), 'Enter add to reply · ⇧Enter newline');
+});
+
+test('PmProject Claude multi-quote With-reply stack: Enter stages (no direct send), multi-annotate, edit/delete chips, merged single send & IME guard (zh & en, dark & light)', async () => {
+  const prevStorage = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+  };
+  try {
+    const nodes = new Map();
+    const makeEl = () => {
+      const rec = {
+        id: '', texts: [], kids: [], clicks: null, hovers: [], keyDowns: [],
+        mouseDowns: [], mouseDownOuts: [], wheels: [], borderL: 0, border1: false,
+      };
+      const allTexts = r => [...r.texts, ...r.kids.flatMap(allTexts)];
+      rec.allTexts = () => allTexts(rec);
+      const proxy = new Proxy(function () {}, {
+        get: (_, key) => {
+          if (key === Symbol.toPrimitive) return () => 0;
+          if (key === '__rec') return rec;
+          return (...args) => {
+            if (key === 'id') { rec.id = String(args[0]); nodes.set(rec.id, rec); }
+            else if (key === 'child') {
+              if (typeof args[0] === 'string') rec.texts.push(args[0]);
+              else if (args[0]?.__rec) rec.kids.push(args[0].__rec);
+            } else if (key === 'content' && args[0]?.__rec) {
+              rec.kids.push(args[0].__rec);
+            } else if (key === 'children' && Array.isArray(args[0])) {
+              for (const k of args[0]) {
+                if (typeof k === 'string') rec.texts.push(k);
+                else if (k?.__rec) rec.kids.push(k.__rec);
+              }
+            } else if (key === 'on_click') { rec.clicks = args[0]; }
+            else if (key === 'on_hover') { rec.hovers.push(args[0]); }
+            else if (key === 'on_key_down') { rec.keyDowns.push(args[0]); }
+            else if (key === 'on_mouse_down') { rec.mouseDowns.push(args); }
+            else if (key === 'on_mouse_down_out') { rec.mouseDownOuts.push(args[0]); }
+            else if (key === 'on_scroll_wheel') { rec.wheels.push(args[0]); }
+            else if (key === 'border_l') { rec.borderL = Number(args[0]) || 1; }
+            else if (key === 'border_1') { rec.border1 = true; }
+            else if (key === 'when') { if (args[0]) args[1](proxy); }
+            return proxy;
+          };
+        },
+        apply: () => proxy,
+      });
+      return proxy;
+    };
+    const makeBox = () => {
+      let val = '';
+      let focused = 0;
+      const handlers = {};
+      return {
+        set_auto_grow() {},
+        set_soft_wrap() {},
+        set_rows() {},
+        on(ev, fn) { (handlers[ev] ||= []).push(fn); },
+        value: () => val,
+        content: () => ({ text: val, tokens: [] }),
+        set_value: next => { val = typeof next === 'string' ? next : String(next?.text || ''); },
+        set_selected_range() {},
+        focus() { focused++; for (const fn of handlers.focus || []) fn({}, cx); },
+        blur() { for (const fn of handlers.blur || []) fn({}, cx); },
+        __focusCount: () => focused,
+        __type(next) { val = next; for (const fn of handlers.change || []) fn({}, cx); },
+        __submit(ev = {}) { for (const fn of handlers.submit || []) fn(ev, cx); },
+      };
+    };
+    const darkTheme = {
+      canvas: '#121417', background: '#17191d', surface: '#1e2127', popover: '#22262e', raised: '#252932',
+      hover: '#2c313b', border: '#343a46', input: '#3e4654', foreground: '#eef1f6', muted: '#9aa4b2',
+      dim: '#6c7584', accent: '#58a6ff', solid: '#eef1f6', solid_foreground: '#121417', blocked: '#f87171',
+    };
+    const lightTheme = {
+      canvas: '#f7f7f5', background: '#ffffff', surface: '#f2f1ed', popover: '#ffffff', raised: '#eae8e2',
+      hover: '#e2e0d9', border: '#d8d5cc', input: '#c7c3b8', foreground: '#1c1d20', muted: '#5a5f69',
+      dim: '#8a8f98', accent: '#2563eb', solid: '#1c1d20', solid_foreground: '#ffffff', blocked: '#dc2626',
+    };
+    let curTheme = darkTheme;
+    let clipText = '';
+    let liveTerminals = [{ address: 't1', state: 'live', labels: { pm: 'dudu' }, turn: 1 }];
+    const sentCmds = [];
+    const scrolledTo = [];
+    const timers = [];
+    let keyFocusCount = 0;
+    const svgStub = () => makeEl();
+    const stubs = {
+      View: class {}, ...model,
+      div: makeEl, v_flex: makeEl, h_flex: makeEl, svg: svgStub, image: makeEl,
+      TextView: { markdown: (id, md) => makeEl().id(id).child(String(md || '')), html: (id, html) => makeEl().id(id).child(String(html || '')) },
+      TextareaState: { new: () => makeBox() },
+      Textarea: { new: () => makeEl() },
+      Popup: { new: (id, trigger) => makeEl().id(id).child(trigger) },
+      InputState: { new: () => makeBox() },
+      Input: { new: () => makeEl() },
+      ScrollHandle: { new: () => ({ scroll_to_item: i => scrolledTo.push(i) }) },
+      Scrollbar: { vertical: id => makeEl().id(`scrollbar:${id}`) },
+      theme: () => curTheme,
+      home: () => '/Users/me', appHome: () => '/app',
+      exec: async (_cmd, args) => {
+        if (args.includes('send')) {
+          sentCmds.push(args);
+          return { code: 0, stdout: JSON.stringify({ ok: true, id: `msg-${sentCmds.length}`, sent_at: '2026-11-28 10:05:00' }), stderr: '' };
+        }
+        return { code: 0, stdout: '{}', stderr: '' };
+      },
+      execPython: async (_exec, argv) => {
+        if (argv.includes('send')) {
+          sentCmds.push(argv);
+          return { code: 0, stdout: JSON.stringify({ ok: true, id: `msg-${sentCmds.length}`, sent_at: '2026-11-28 10:05:00' }), stderr: '' };
+        }
+        return { code: 0, stdout: '{}', stderr: '' };
+      },
+      readTextFile: async () => '', writeTextFile: async () => {},
+      watchFolder: async () => new Promise(() => {}), nextCommand: async () => new Promise(() => {}),
+      layout: () => ({ type: 'stack', id: 'pm-stage', active: 'pm-project', children: [] }),
+      run: () => {},
+      terminals: () => liveTerminals,
+      agents: () => [],
+      panes: () => [{ terminal: 't1' }], spaces: () => [],
+      shared: () => ({ pm: 'pm-dudu' }), setShared: () => {},
+      props: () => ({}), openOverlay: () => '', closeOverlay: () => {}, pickFolder: async () => null,
+      appWindow: () => ({ visible: true, platform: 'macos' }),
+      window: () => ({ visible: true }),
+      renderThreadChangeView: () => makeEl(),
+      renderStepsCard: () => makeEl(),
+      renderDepsCard: () => makeEl(),
+      ...searchMod,
+      localStorage: globalThis.localStorage,
+    };
+    const src = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+      .replace(/^import[\s\S]*?;\n/gm, '')
+      .replace(/export default class PmProject/, 'class PmProject') + '\nreturn PmProject;';
+    const PmProject = new Function(...Object.keys(stubs), src)(...Object.values(stubs));
+    const today = '2026-11-28';
+    const at = t => `${today} ${t}`;
+    const pmText = [
+      '第一段：第 6a/6b 期的代码、设计稿和测试都留着，打开开关就能用。',
+      '第二段：点击段落引用图标后，悬浮备注按 Enter 应收入底部待发引用标签。',
+      '第三段：支持对长回复多处分别批注后，在底部点一次发送一次性发给 PM。',
+    ].join('\n\n');
+    const pmKey = `pm:${at('10:01:00')}:`;
+    const cx = {
+      notify() {},
+      stop_propagation() {},
+      read_from_clipboard: () => clipText,
+      focus_handle: () => ({ focus() { keyFocusCount++; } }),
+      timer: {
+        after: (ms, fn) => {
+          const entry = { ms, fn, cancelled: false };
+          timers.push(entry);
+          return { cancel() { entry.cancelled = true; } };
+        },
+        every: () => ({ cancel() {} }),
+      },
+      spawn: fn => { Promise.resolve().then(() => fn(cx)); },
+    };
+    const flushTimers = () => {
+      let guard = 0;
+      while (timers.length && guard++ < 40) {
+        const t = timers.shift();
+        if (!t.cancelled) t.fn(cx);
+      }
+    };
+    const view = new PmProject();
+    view.init({}, cx);
+    timers.length = 0;
+    Object.assign(view, {
+      pmName: 'pm-dudu', machine: '', stateFor: '', logSlug: 'dudu',
+      state: {
+        lang: 'zh',
+        pms: [{ name: 'pm-dudu', project: 'dudu', title: 'dudu', slug: 'dudu', repo: '/repo', pane: 'hc:t1', runtime: 'hc', status: 'live' }],
+        tasks: [],
+      },
+      events: [
+        { at: at('10:00:00'), type: 'user', text: '把引用改成 Claude Desktop 真实的 With reply 引用标签列' },
+        { at: at('10:01:00'), type: 'pm', text: pmText },
+      ],
+      pending: [], viewWidth: 1100, tall: 700, high: 700, mainKey: 'pm:pm-dudu',
+      onStage: true, refresh: () => {}, readLog: () => {},
+    });
+    const rerender = () => { nodes.clear(); view.render(cx); };
+
+    // (1) Hover paragraph 0 & click quote -> opens floating popover directly on paragraph 0
+    rerender();
+    nodes.get(`pm-msg-${pmKey}`).hovers.forEach(fn => fn(true, cx));
+    nodes.get(`para-${pmKey}-0`).hovers.forEach(fn => fn(true, cx));
+    flushTimers();
+    rerender();
+    view.settle = 0;
+    view.rise = 64;
+    assert.equal(nodes.has(`para-quote-btn-${pmKey}-0`), true);
+    const focusBefore = view.inlineRemarkInput.__focusCount();
+    nodes.get(`para-quote-btn-${pmKey}-0`).clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    assert.ok(view.inlineRemark, 'floating inline remark opens');
+    assert.equal(view.inlineRemark.anchorKey, `${pmKey}#p0`);
+    assert.equal(view.quotes.length, 0, 'not queued until Enter / confirm');
+    assert.ok(view.inlineRemarkInput.__focusCount() > focusBefore, 'auto-focuses inline remark input');
+    rerender();
+    assert.equal(nodes.has(`inline-remark-anchor-${pmKey}#p0`), true);
+    assert.equal(nodes.has('inline-remark-popover'), true);
+    assert.equal(nodes.get('inline-remark-quote-preview')?.borderL, 0, 'no border_l AI slop');
+
+    // (2) IME composing Enter & Shift+Enter do NOT stage and do NOT send; plain Enter stages into bottom chip stack WITHOUT sending or scrolling!
+    view.inlineRemarkInput.__type('第一处批注：开关保持默认关闭');
+    rerender();
+    const pop0 = nodes.get('inline-remark-popover');
+    pop0.keyDowns.forEach(fn => fn({ keystroke: 'enter', is_composing: true, stop_propagation() {} }, cx));
+    view.inlineRemarkInput.__submit({ shift: false, is_composing: true });
+    assert.equal(view.quotes.length, 0, 'IME composing Enter must not stage');
+    assert.equal(sentCmds.length, 0, 'IME composing Enter must not send');
+    pop0.keyDowns.forEach(fn => fn({ keystroke: 'shift-enter', modifiers: { shift: true }, stop_propagation() {} }, cx));
+    view.inlineRemarkInput.__submit({ shift: true });
+    assert.equal(view.quotes.length, 0, 'Shift+Enter must not stage');
+    assert.equal(sentCmds.length, 0, 'Shift+Enter must not send');
+
+    scrolledTo.length = 0;
+    const mainFocusBefore = view.input.__focusCount();
+    const kfBefore = keyFocusCount;
+    pop0.keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(sentCmds.length, 0, 'Enter in floating popover MUST NOT send directly to PM');
+    assert.equal(view.inlineRemark, null, 'floating popover closes after staging');
+    assert.equal(view.quotes.length, 1, 'quote + reply staged into bottom composer queue');
+    assert.equal(view.quotes[0].reply, '第一处批注：开关保持默认关闭');
+    assert.equal(view.draft || '', '', 'bottom composer textarea stays clean (reply stays attached to quote chip)');
+    assert.equal(view.input.value(), '', 'bottom composer input stays empty');
+    assert.equal(scrolledTo.length, 0, 'staging preserves current reading scroll position');
+    assert.equal(view.rise, 64, 'staging preserves reading scroll offset');
+    assert.ok(view.input.__focusCount() > mainFocusBefore, 'staging hands focus to bottom main composer for immediate second-Enter send');
+    assert.equal(keyFocusCount, kfBefore, 'staging focuses main composer instead of passive page keyFocus');
+
+    // (3) Bottom chip renders `↩ "..." + 已备注 / With reply + ×` in dark/light & zh/en
+    rerender();
+    const chip0 = nodes.get('say-quote-0');
+    assert.ok(chip0, 'bottom quote chip 0 rendered');
+    assert.equal(chip0.borderL, 0, 'chip has no border_l AI slop');
+    assert.ok(chip0.allTexts().join(' ').includes('↩'), 'chip shows return quote glyph');
+    assert.ok(chip0.allTexts().join(' ').includes('"第一段：第 6a/6b 期的代码'), 'chip shows quoted excerpt in quotes');
+    assert.equal(nodes.get('say-quote-reply-0')?.allTexts().join(''), '已备注', 'zh With reply badge rendered');
+
+    curTheme = lightTheme;
+    view.state = { ...view.state, lang: 'en' };
+    rerender();
+    assert.equal(nodes.get('say-quote-reply-0')?.allTexts().join(''), 'With reply', 'en With reply badge rendered in light theme');
+    curTheme = darkTheme;
+    view.state = { ...view.state, lang: 'zh' };
+    rerender();
+
+    // (4) Annotate paragraph 1 (works even if PM is temporarily offline!) AND stage paragraph 2 without a remark
+    liveTerminals = [];
+    nodes.get(`para-${pmKey}-1`).hovers.forEach(fn => fn(true, cx));
+    flushTimers();
+    rerender();
+    nodes.get(`para-quote-btn-${pmKey}-1`).clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    view.inlineRemarkInput.__type('第二处批注：点击标签要能改备注');
+    rerender();
+    nodes.get('inline-remark-popover').keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    assert.equal(sentCmds.length, 0, 'second Enter still stages, does not send');
+    assert.equal(view.quotes.length, 2, 'two annotated quotes stacked');
+    assert.equal(view.quotes[1].reply, '第二处批注：点击标签要能改备注');
+    liveTerminals = [{ address: 't1', state: 'live', labels: { pm: 'dudu' }, turn: 1 }];
+
+    // Stage paragraph 2 with empty remark -> pure quote chip WITHOUT `已备注` badge
+    nodes.get(`para-${pmKey}-2`).hovers.forEach(fn => fn(true, cx));
+    flushTimers();
+    rerender();
+    nodes.get(`para-quote-btn-${pmKey}-2`).clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    rerender();
+    nodes.get('inline-remark-popover').keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    assert.equal(view.quotes.length, 3);
+    assert.equal(view.quotes[2].reply, undefined);
+    rerender();
+    assert.equal(nodes.has('say-quote-reply-0'), true);
+    assert.equal(nodes.has('say-quote-reply-1'), true);
+    assert.equal(nodes.has('say-quote-reply-2'), false, 'pure quote chip without reply hides With reply badge');
+
+    // (5) Click bottom chip 1 to re-edit remark in-place; timeline scroll does NOT close composer edit; Esc cancels; Enter saves in-place without sending
+    const chip1Id = view.quotes[1].id;
+    nodes.get('say-quote-1').clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    assert.equal(view.inlineRemark?.anchorKind, 'composer');
+    assert.equal(view.inlineRemark?.editingId, chip1Id);
+    assert.equal(view.inlineRemarkInput.value(), '第二处批注：点击标签要能改备注', 'edit popover pre-fills existing reply');
+    rerender();
+    assert.equal(nodes.has(`inline-remark-anchor-composer-quote:${chip1Id}`), true, 'composer edit popover anchored above quote stack');
+    // Timeline wheel scroll must NOT close composer-anchored edit popover
+    nodes.get('pm-project-timeline').wheels.forEach(fn => fn({ delta: { y: 140 } }, cx));
+    assert.ok(view.inlineRemark, 'timeline scroll keeps composer chip edit popover open');
+    // Esc cancels edit without losing old reply
+    view.inlineRemarkInput.__type('临时改动但不保存');
+    view.escape({ keystroke: 'escape' }, cx);
+    assert.equal(view.inlineRemark, null);
+    assert.equal(view.quotes[1].reply, '第二处批注：点击标签要能改备注', 'Esc discards unsaved edit');
+    // Re-open chip 1, edit & press Enter -> saves in-place (still 3 quotes, NOT sent!)
+    rerender();
+    nodes.get('say-quote-1').clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    view.inlineRemarkInput.__type('第二处批注：已更新并验证 IME');
+    rerender();
+    // Pressing Enter inside composer edit popover must NOT bubble to boxRaw sendMain!
+    nodes.get('inline-remark-popover').keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    assert.equal(sentCmds.length, 0, 'saving edited chip must NOT send to PM');
+    assert.equal(view.inlineRemark, null);
+    assert.equal(view.quotes.length, 3, 'in-place edit does not duplicate chip');
+    assert.equal(view.quotes[1].id, chip1Id);
+    assert.equal(view.quotes[1].reply, '第二处批注：已更新并验证 IME');
+
+    // (6) Click `×` on chip 2 removes ONLY chip 2 and does not open editor
+    rerender();
+    nodes.get('say-quote-x-2').clicks({ stop_propagation() {} }, cx);
+    assert.equal(view.quotes.length, 2, 'single chip deleted');
+    assert.equal(view.inlineRemark, null, 'clicking x does not open editor');
+
+    // (7) Re-clicking paragraph quote button on already-queued paragraph 0 opens pre-filled edit popover in place!
+    rerender();
+    nodes.get(`para-${pmKey}-0`).hovers.forEach(fn => fn(true, cx));
+    flushTimers();
+    rerender();
+    nodes.get(`para-quote-btn-${pmKey}-0`).clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    assert.equal(view.inlineRemark?.editingId, view.quotes[0].id);
+    assert.equal(view.inlineRemarkInput.value(), '第一处批注：开关保持默认关闭');
+    view.closeInlineRemark(cx);
+
+    // (8) Send with EMPTY bottom composer -> sends ALL queued `{ quote, reply }` items in ONE merged message!
+    view.input.set_value('');
+    view.draft = '';
+    rerender();
+    assert.ok(nodes.get('say-send')?.clicks, 'send button enabled even when bottom textarea is empty');
+    nodes.get('say-send').clicks({ stop_propagation() {} }, cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(sentCmds.length, 1, 'bottom send delivers all stacked annotations in ONE message');
+    assert.equal(view.quotes.length, 0, 'pending quote stack cleared after send');
+    const sentArg1 = sentCmds[0][sentCmds[0].length - 1];
+    const wire1 = sentArg1.startsWith('--text=') ? sentArg1.slice('--text='.length) : sentArg1;
+    const parsed1 = model.splitQuotedMessage(wire1);
+    assert.equal(parsed1.quotes.length, 2);
+    assert.equal(parsed1.quotes[0].reply, '第一处批注：开关保持默认关闭');
+    assert.equal(parsed1.quotes[1].reply, '第二处批注：已更新并验证 IME');
+    assert.equal(parsed1.text, '');
+
+    // Sent user bubble pairs each clickable quote card directly with its own reply!
+    const sentAt1 = at('10:05:00');
+    const sentKey1 = `user:${sentAt1}:`;
+    view.pending = [];
+    view.events = [...view.events, { at: sentAt1, type: 'user', text: wire1 }];
+    rerender();
+    assert.equal(nodes.has(`bubble-quote-${sentKey1}-0`), true);
+    assert.equal(nodes.has(`bubble-quote-reply-${sentKey1}-0`), true);
+    assert.ok(nodes.get(`bubble-quote-reply-${sentKey1}-0`).allTexts().join(' ').includes('第一处批注：开关保持默认关闭'));
+    assert.equal(nodes.has(`bubble-quote-${sentKey1}-1`), true);
+    assert.equal(nodes.has(`bubble-quote-reply-${sentKey1}-1`), true);
+    assert.ok(nodes.get(`bubble-quote-reply-${sentKey1}-1`).allTexts().join(' ').includes('第二处批注：已更新并验证 IME'));
+
+    // (9) Second send: stacked `{ quote, reply }` + bottom overall note merged together cleanly
+    nodes.get(`para-${pmKey}-0`).hovers.forEach(fn => fn(true, cx));
+    flushTimers();
+    rerender();
+    nodes.get(`para-quote-btn-${pmKey}-0`).clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    view.inlineRemarkInput.__type('只留开关');
+    rerender();
+    nodes.get('inline-remark-confirm').clicks({ stop_propagation() {} }, cx);
+    view.input.__type('其余部分没意见，直接合入');
+    view.draft = '其余部分没意见，直接合入';
+    rerender();
+    nodes.get('say-send').clicks({ stop_propagation() {} }, cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(sentCmds.length, 2);
+    const sentArg2 = sentCmds[1][sentCmds[1].length - 1];
+    const wire2 = sentArg2.startsWith('--text=') ? sentArg2.slice('--text='.length) : sentArg2;
+    const parsed2 = model.splitQuotedMessage(wire2);
+    assert.equal(parsed2.quotes.length, 1);
+    assert.equal(parsed2.quotes[0].reply, '只留开关');
+    assert.equal(parsed2.text, '其余部分没意见，直接合入');
+
+    // (10) Outside click & scroll-away still dismiss message/paragraph-anchored popover cleanly
+    rerender();
+    nodes.get(`quote-btn-${pmKey}`).clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    assert.equal(view.inlineRemark?.anchorKey, pmKey);
+    rerender();
+    nodes.get('inline-remark-popover').mouseDownOuts.forEach(fn => fn({}, cx));
+    assert.equal(view.inlineRemark, null, 'clicking outside closes popover');
+
+    clipText = '打开开关就能用';
+    view.hoveredMsg = pmKey;
+    view.hoverClipboard = 'unrelated';
+    view._inlineRemarkClosedAnchor = '';
+    rerender();
+    nodes.get(`quote-btn-${pmKey}`).clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    assert.equal(view.inlineRemark?.quote?.scope, 'selection');
+    assert.equal(view.inlineRemark?.quote?.text, '打开开关就能用');
+    rerender();
+    const timelineEl = nodes.get('pm-project-timeline');
+    timelineEl.wheels.forEach(fn => fn({ delta: { y: 24 } }, cx));
+    assert.ok(view.inlineRemark, 'tiny wheel movement keeps popover open');
+    timelineEl.wheels.forEach(fn => fn({ delta: { y: 90 } }, cx));
+    assert.equal(view.inlineRemark, null, 'scrolling away closes message-anchored popover');
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+test('Staged With-reply quotes survive a draft save/reload (readDrafts → draftQuotes keeps reply; empty edit drops reply)', () => {
+  const staged = model.commitInlineRemarkToQuotes([], model.createInlineRemarkState(
+    { id: 'q1', targetKey: 'pm:k1', author: 'PM', time: '10:00', text: '第一段', scope: 'paragraph', range: { paragraph: 0 } }, {},
+  ), '  第一处批注\r\n第二行  ');
+  assert.equal(staged.quotes[0].reply, '第一处批注\n第二行', 'reply trimmed and CRLF normalized');
+  const reloaded = model.draftQuotes(model.readDrafts(JSON.stringify({ 'pm:pm-dudu': { text: '', quotes: staged.quotes } })), 'pm:pm-dudu');
+  assert.equal(reloaded.length, 1);
+  assert.equal(reloaded[0].reply, '第一处批注\n第二行', 'reply persisted across reload');
+  // Re-editing the same chip by id replaces its reply in place, clearing it drops the reply key.
+  const edited = model.commitInlineRemarkToQuotes(reloaded, model.createInlineRemarkState(reloaded[0], { anchorKind: 'composer', editingId: reloaded[0].id }), '');
+  assert.equal(edited.quotes.length, 1);
+  assert.equal(edited.quotes[0].id, reloaded[0].id);
+  assert.equal('reply' in edited.quotes[0], false, 'empty edit removes the note but keeps the quote chip');
+});
+
+test('No Workspace model & CLI argv: allQuickSessions, machine/model pickers, quickSessionTurns, and pmlib parser parity', () => {
+  assert.equal(model.isQuickRef({ mode: 'quick' }), true);
+  assert.equal(model.isQuickRef({ pm: 'pm-dudu' }), false);
+
+  const localState = {
+    quick_sessions: [
+      {
+        id: 'q-1', title: 'Local analysis', status: 'idle', kind: 'claude', model: 'opus',
+        terminal: 't10', pane: 'hc:t10', cwd: '/h/.dudu/quick/q-1/work',
+        scratch_files_count: 2, context_tokens: 19000, last_active_ms: 2000,
+      },
+      {
+        id: 'q-arch', title: 'Old quick', status: 'archived', archived_at: '2026-11-28 10:00:00',
+        last_active_ms: 500,
+      },
+    ],
+  };
+  const remoteStates = {
+    dev: {
+      quick_sessions: [
+        {
+          id: 'q-2', title: 'Inspect overlay2', status: 'idle', kind: 'agy', model: 'carbon',
+          terminal: 't22', pane: 'hc:t22', cwd: '/u/.dudu/quick/q-2/work',
+          question: { tool: 'AskUserQuestion', questions: [{ header: 'Clean', question: 'Prune?', options: [{ label: 'Yes', recommended: true }] }] },
+          last_active_ms: 3000,
+        },
+      ],
+    },
+  };
+  const terms = [
+    { state: 'live', address: 't10', status: 'working', labels: { quick: 'q-1' } },
+    { state: 'live', address: 'dev/t22', status: 'idle', labels: { quick: 'q-2' } },
+  ];
+  const live = [{ address: 't10', status: 'working' }];
+  const col = model.allQuickSessions(localState, remoteStates, terms, live);
+  assert.equal(col.active.length, 2);
+  assert.equal(col.archived.length, 1);
+  assert.equal(col.active[0].key, 'dev/q-2');
+  assert.equal(col.active[0].status, 'blocked', 'question marks idle terminal as blocked');
+  assert.equal(col.active[0].terminalAddress, 'dev/t22');
+  assert.equal(col.active[0].canPromote, true, 'remote session on dev can be promoted on dev');
+  assert.equal(col.active[1].key, 'q-1');
+  assert.equal(col.active[1].status, 'working', 'live terminal upgrades status');
+  assert.equal(col.active[1].canPromote, true);
+  const localStubCol = model.allQuickSessions({
+    quick_sessions: [{ id: 'q-stub', title: 'Stub', status: 'idle', machine: 'dev', last_active_ms: 1 }],
+  });
+  assert.equal(localStubCol.active[0].canPromote, false, 'local stub pointing to remote machine cannot be promoted locally');
+
+  assert.equal(model.quickEngineBadge({ kind: 'agy', model: 'carbon' }, 'en'), 'agy · Carbon');
+  assert.equal(model.quickEngineBadge({ kind: 'claude', model: 'opus' }, 'zh'), 'Claude · Opus');
+
+  const mOpts = model.quickMachineOptions([{ name: 'dev', state: 'connected' }, { name: 'off', state: 'offline' }], remoteStates, 'Workstation', 'zh');
+  assert.deepEqual(mOpts.map(o => [o.id, o.label]), [['', 'Workstation'], ['dev', 'dev']]);
+  const modOpts = model.quickModelOptions({ profiles: { 'neon-medium': { kind: 'agy', model: 'neon', effort: 'medium' } } }, 'en');
+  assert.equal(modOpts[0].key, 'auto');
+  assert.ok(modOpts.some(o => o.key === 'profile:neon-medium' && o.profile === 'neon-medium'));
+
+  // quickSessionTurns handles native items + fallback prompts_pending + pending_question + optimistic sends
+  const turnsOut = model.quickSessionTurns({
+    items: [
+      { role: 'user', text: 'First question', ts: '2026-11-29 01:00:00' },
+      { type: 'text', text: 'Answer text', at: '2026-11-29 01:00:05' },
+    ],
+    prompts_pending: [{ text: 'Follow up', ts: '2026-11-29 01:00:10' }],
+    pending_question: { tool: 'AskUserQuestion', questions: [{ header: 'Scope', question: 'Prune images?', options: [{ label: 'Prune >14d', recommended: true }] }] },
+  }, {
+    lang: 'zh',
+    pending: [{ msgId: 'm1', text: 'Follow up' }, { msgId: 'm2', text: 'Optimistic third' }],
+    sessionTurnsFn: model.sessionTurns,
+  });
+  assert.equal(turnsOut.filter(t => t.role === 'user').length, 3, 'dedupes prompts_pending against optimistic send');
+  assert.ok(turnsOut.some(t => t.role === 'assistant' && t.parts.some(p => p.kind === 'question' && p.questions[0].options[0].recommended === true)));
+  assert.equal(model.formatQuickQuestionReply({ header: 'Scope' }, { label: 'Prune >14d' }), '【Scope】Prune >14d');
+
+  // Verify every quick*Argv matches Python pmlib.cli.build_parser()
+  const argLists = [
+    model.quickStartArgv({ text: 'hello', profile: 'carbon', msgId: 'm1', asyncSend: true }),
+    model.quickSendArgv('q-1', { text: 'next', question: 'q1', attachments: ['/tmp/a.png'], msgId: 'm2', asyncSend: true }),
+    model.quickSessionArgv('q-1', { before: 100, limit: 80 }),
+    model.quickFilesArgv('q-1'),
+    model.quickFilesArgv('q-1', { path: 'out/report.md' }),
+    model.quickRenameArgv('q-1', 'New Title'),
+    model.quickStopArgv('q-1', { close: true }),
+    model.quickArchiveArgv('q-1'),
+    model.quickRestoreArgv('q-1'),
+    model.quickDeleteArgv('q-1'),
+    model.quickPromoteArgv('q-1', { name: 'My Proj', folders: ['/tmp/p'], gitInit: true }),
+  ];
+  const pyCheck = spawnSync('python3', [
+    '-c',
+    'import json, sys; sys.path.insert(0, "mods/pm-dash/skill/scripts"); from pmlib.cli import build_parser; p = build_parser(); [p.parse_args(a) for a in json.loads(sys.argv[1])]',
+    JSON.stringify(argLists),
+  ], { encoding: 'utf8' });
+  assert.equal(pyCheck.status, 0, pyCheck.stderr);
+});
+
+test('PmProject No Workspace UI: split header+body, tabs, tool calls, Question Card, Scratch Files, Promote & Delete (dark/zh & light/en)', async () => {
+  const nodes = new Map();
+  const makeEl = (tag, src = '') => {
+    const rec = {
+      tag, src, id: '', kids: [], texts: [], clicks: [], bordered: false, borderLeft: false,
+      dropHandlers: [], keyDowns: [],
+      allTexts() {
+        const out = [...this.texts];
+        for (const k of this.kids) if (k && typeof k.allTexts === 'function') out.push(...k.allTexts());
+        return out;
+      },
+    };
+    const proxy = new Proxy({}, {
+      get(_t, key) {
+        if (key === '__rec') return rec;
+        if (key === 'then') return undefined;
+        return (...args) => {
+          if (key === 'id') { rec.id = String(args[0] || ''); nodes.set(rec.id, rec); }
+          else if (key === 'when') { if (args[0]) args[1](proxy); }
+          else if (key === 'child') {
+            if (args[0]?.__rec) rec.kids.push(args[0].__rec);
+            else if (typeof args[0] === 'string') rec.texts.push(args[0]);
+          }
+          else if (key === 'children') { for (const c of (args[0] || [])) if (c?.__rec) rec.kids.push(c.__rec); }
+          else if (key === 'on_click') { rec.clicks.push(args[0]); }
+          else if (key === 'on_drop') { rec.dropHandlers.push(args[0]); }
+          else if (key === 'on_key_down') { rec.keyDowns.push(args[0]); }
+          else if (key === 'border_1' || key === 'border') { rec.bordered = true; }
+          else if (key === 'border_l') { rec.borderLeft = true; }
+          return proxy;
+        };
+      },
+    });
+    return proxy;
+  };
+  const stub = (name) => Object.assign((...a) => makeEl(name, typeof a[0] === 'string' ? a[0] : ''), {
+    new: (id, trigger) => { const p = makeEl(name); if (id) p.id(id); if (trigger) p.child(trigger); return p; },
+    markdown: (id) => makeEl('md').id(id),
+    html: (id, html) => makeEl('html').id(id).child(html),
+  });
+  const stateStub = () => {
+    let val = '';
+    const listeners = {};
+    return {
+      set_value(v) { val = String(v ?? ''); },
+      value() { return val; },
+      focus() {},
+      is_focused() { return false; },
+      set_auto_grow() {},
+      set_soft_wrap() {},
+      token() {},
+      on(ev, fn) { (listeners[ev] ||= []).push(fn); },
+      emit(ev, e, cx) { for (const fn of listeners[ev] || []) fn(e, cx); },
+    };
+  };
+  const sharedMap = new Map([
+    ['pm-project', { mode: 'quick', quickId: 'q-91c4' }],
+    ['pm-quick-shortcut', '⇧⌘N'],
+  ]);
+  const execCalls = [];
+  let curLang = 'zh';
+  const darkTheme = { canvas: '#111318', background: '#161920', chrome: '#111318', surface: '#1b1f27', raised: '#232833', popover: '#262b36', border: '#2c3240', input: '#2f3646', foreground: '#eef1f6', muted: '#9aa3b2', dim: '#697282', accent: '#60a5fa', blocked: '#f59e0b', working: '#34d399', ansi2: '#34d399', ansi3: '#f59e0b', hover: '#2a303d', selected: '#2b3240', solid: '#eef1f6', solid_foreground: '#111318' };
+  const lightTheme = { canvas: '#f7f6f3', background: '#ffffff', chrome: '#f0efe9', surface: '#ffffff', raised: '#f2f1ec', popover: '#ffffff', border: '#e2dfd7', input: '#d8d4ca', foreground: '#191918', muted: '#5c5b57', dim: '#8c8a82', accent: '#2563eb', blocked: '#d97706', working: '#16a34a', ansi2: '#16a34a', ansi3: '#d97706', hover: '#eceae3', selected: '#e8e5dc', solid: '#191918', solid_foreground: '#ffffff' };
+  let curTheme = darkTheme;
+  const overlays = [];
+  const source = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];$/gm, '')
+    .replace('export default class PmProject', 'class PmProject');
+  const bindings = {
+    ...model, ...changeView, ...searchMod, ...stepsView,
+    View: class {},
+    div: stub('div'), svg: stub('svg'), image: stub('image'),
+    v_flex: stub('v_flex'), h_flex: stub('h_flex'),
+    TextView: stub('TextView'), Textarea: stub('Textarea'), Input: stub('Input'), Popup: stub('Popup'),
+    TextareaState: { new: stateStub }, InputState: { new: stateStub },
+    ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }) }) },
+    Scrollbar: stub('Scrollbar'),
+    theme: () => curTheme, home: () => '/h', appHome: () => '/a',
+    exec: async (cmd, args) => { execCalls.push([cmd, args]); return { code: 0, stdout: '{}' }; },
+    execPython: async (_run, args) => {
+      execCalls.push(['python3', args]);
+      if (args.includes('session')) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            kind: 'claude',
+            items: [
+              { type: 'user', text: '> [↩ user](quote:event1)\n> quoted line\n\nremark on CSV\n\n---\n\nExport weekly savings CSV', at: '2026-11-29 01:00:00' },
+              { type: 'tool', id: 't1', name: 'Bash', input: 'sqlite3 token-usage.db', output: 'ok', error: false },
+              { type: 'text', text: 'Done. Generated **cache_savings_7d.csv** in work/.', at: '2026-11-29 01:00:05' },
+              { type: 'tool', id: 'q1', name: 'AskUserQuestion', input: JSON.stringify({ questions: [{ header: 'Clean', question: 'Delete old logs?', options: [{ label: 'Keep 14 days', description: 'Safe' }] }] }), output: '' },
+            ],
+          }),
+        };
+      }
+      if (args.includes('files') && args.includes('--read')) {
+        return { code: 0, stdout: JSON.stringify({ id: 'q-91c4', path: 'cache_savings_7d.csv', binary: false, text: 'date,saved\n2026-11-28,3.18\n' }) };
+      }
+      if (args.includes('files')) {
+        return { code: 0, stdout: JSON.stringify({ id: 'q-91c4', cwd: '/h/.dudu/quick/q-91c4/work', files: [{ path: 'cache_savings_7d.csv', size: 1840, mtime_ms: 1 }] }) };
+      }
+      if (args.includes('promote')) {
+        return { code: 0, stdout: JSON.stringify({ ok: true, id: 'q-91c4', slug: 'savings-cli', name: 'pm-savings-cli' }) };
+      }
+      return { code: 0, stdout: '{}' };
+    },
+    readTextFile: async () => '', writeTextFile: async () => {}, watchFolder: () => new Promise(() => {}),
+    nextCommand: () => new Promise(() => {}),
+    layout: () => ({ id: 'root', children: [{ id: 'pm-stage', type: 'stack', active: 'pm-project', children: [{ id: 'pm-project' }] }] }),
+    run: () => {},
+    terminals: () => [{ state: 'live', address: 't2c8', status: 'idle', labels: { quick: 'q-91c4' } }],
+    agents: () => [{ address: 't2c8', status: 'idle' }],
+    panes: () => [], spaces: () => [],
+    shared: k => sharedMap.get(k), setShared: (k, v) => sharedMap.set(k, v),
+    props: () => ({ body: true }), openOverlay: spec => { overlays.push(spec); return 'ov-1'; },
+    closeOverlay: () => {}, pickFolder: async () => null,
+    window: () => ({ platform: 'macos', set_title() {} }),
+    createErrorLogger: null,
+  };
+  const PmProject = new Function(...Object.keys(bindings), `${source}; return PmProject;`)(...Object.values(bindings));
+  const afterTimers = [];
+  const cx = {
+    notify() {}, spawn(fn) { return fn(cx); }, stop_propagation() {},
+    timer: {
+      after(_ms, fn) { afterTimers.push(fn); return { cancel() {} }; },
+      every() { return { cancel() {} }; },
+    },
+    focus_handle: () => ({ focus() {}, is_focused: () => false }),
+    write_to_clipboard() {},
+  };
+  const flushAfter = async () => {
+    while (afterTimers.length) {
+      const fn = afterTimers.shift();
+      fn(cx);
+    }
+    await new Promise(r => setTimeout(r, 0));
+  };
+
+  // Body instance + Split header instance
+  const body = new PmProject();
+  body.init({ body: true }, cx);
+  body.viewWidth = 1320; body.wide = true;
+  body.state = {
+    lang: curLang,
+    host: 'Workstation',
+    pms: [], tasks: [],
+    quick_sessions: [
+      {
+        id: 'q-91c4', title: '解析 token-usage.db 导出 CSV', status: 'blocked',
+        kind: 'claude', model: 'opus', terminal: 't2c8', pane: 'hc:t2c8',
+        cwd: '/h/.dudu/quick/q-91c4/work', scratch_files_count: 1, context_tokens: 19000,
+        last_active_ms: 5000, created_at: '2026-11-29 01:00:00', updated_at: '2026-11-29 01:00:05',
+      },
+      {
+        id: 'q-arch', title: '旧对比草稿', status: 'archived', archived_at: '2026-11-28 12:00:00',
+        kind: 'codex', model: 'gpt-5', terminal: '', pane: '', cwd: '/h/.dudu/quick/q-arch/work',
+        scratch_files_count: 0, last_active_ms: 1000,
+      },
+    ],
+  };
+
+  // Render body in dark + zh
+  nodes.clear();
+  body.render(cx);
+  await flushAfter();
+  assert.ok(nodes.get('pm-quick-root'), 'renders Quick root');
+  assert.ok(nodes.get('quick-tab-q-91c4'), 'renders active session tab');
+  assert.ok(nodes.get('quick-archived-toggle'), 'renders archived toggle');
+  assert.equal(nodes.get('quick-tab-q-91c4').borderLeft, false, 'tab uses borderless micro-surface without left bar');
+  assert.equal(body.quickSessionData?.items?.length, 4, 'loads quick session transcript');
+  nodes.clear();
+  body.render(cx);
+  const bubbleTexts = nodes.get('quick-user-u:0').allTexts();
+  assert.deepEqual(bubbleTexts.filter(text => /quoted line|remark on CSV|Export weekly/.test(text)),
+    ['quoted line', model.plainTextToHtml('remark on CSV'), model.plainTextToHtml('Export weekly savings CSV')]);
+  assert.ok(nodes.get('quick-question-q:3'), 'renders inline Question Card');
+  assert.ok(nodes.get('quick-tools-g:1'), 'renders collapsible tool group');
+
+  // Split headerOnly renders quick header bar
+  const headerView = new PmProject();
+  headerView.init({ header: true }, cx);
+  nodes.clear();
+  headerView.renderHeaderOnly(cx);
+  assert.ok(nodes.get('pm-quick-header-bar'), 'headerOnly renders quick header bar');
+  assert.ok(nodes.get('quick-promote-btn'), 'headerOnly renders Promote button');
+  assert.ok(nodes.get('quick-files-toggle'), 'headerOnly renders Scratch Files toggle');
+  assert.ok(nodes.get('quick-terminal-btn'), 'headerOnly renders live terminal peek button');
+
+  // Open Scratch Files side panel & verify read-only preview + light/en theme
+  curLang = 'en';
+  curTheme = lightTheme;
+  body.state.lang = 'en';
+  body.toggleQuickFiles(cx);
+  await new Promise(r => setTimeout(r, 0));
+  nodes.clear();
+  body.render(cx);
+  assert.ok(nodes.get('quick-files-panel'), 'renders Scratch Files panel');
+  assert.ok(nodes.get('quick-file-row-0'), 'lists scratch file row');
+  assert.ok(nodes.get('quick-prev-md-0'), 'renders read-only file content preview');
+
+  // Toggle live terminal floating small window
+  body.toggleQuickTerminal(cx);
+  assert.ok(overlays.some(o => o.kind === 'window' && o.key === 'pm-agent:quick:q-91c4'), 'opens floating terminal small window without creating Space');
+
+  // Open Promote modal and submit
+  body.openQuickPromote(cx);
+  nodes.clear();
+  body.render(cx);
+  assert.ok(nodes.get('quick-promote-modal'), 'renders Promote to Project modal');
+  await body.submitQuickPromote(body.activeQuickSession(), cx);
+  assert.equal(sharedMap.get('pm-project')?.pm, 'pm-savings-cli', 'promoting switches straight into the newly created Project');
+});
+
+test('remote Chinese tilde/absolute paths, multi-folder nesting, non-git old-remote fallback, git octal unquoting, and containment security', async () => {
+  const { parseRefLink, normalizeRepoDocTarget, resolveContextLink, parseGitLsFiles, resolveHelperResultPath } = model;
+
+  // 1) Exact dev/pm-issues remote metadata shape (~/project/issues/案例A/1128负载高/问题报告.md)
+  const devIssuesCtx = {
+    repo: '/home/dev/project/issues',
+    folders: [{ alias: 'issues', path: '/home/dev/project/issues' }],
+    ledgerHome: '/home/dev/.claude/pm',
+    homeDir: '', // remote must NEVER use local homeDir
+    worktrees: '/home/dev/.herdr/worktrees/issues',
+    slug: 'issues',
+    conversation: '/home/dev/.claude/pm/projects/issues/conversation.jsonl',
+  };
+
+  assert.deepEqual(
+    parseRefLink('~/project/issues/案例A/1128负载高/问题报告.md', devIssuesCtx),
+    { kind: 'file', target: '案例A/1128负载高/问题报告.md', path: '案例A/1128负载高/问题报告.md' },
+  );
+  assert.deepEqual(
+    parseRefLink('~/project/issues/%E6%A1%88%E4%BE%8BA/1128%20%E8%B4%9F%E8%BD%BD%E9%AB%98/%E9%97%AE%E9%A2%98%E6%8A%A5%E5%91%8A.md#L10-L20', devIssuesCtx),
+    { kind: 'file', target: '案例A/1128 负载高/问题报告.md', path: '案例A/1128 负载高/问题报告.md' },
+  );
+  assert.deepEqual(
+    parseRefLink('file:~/project/issues/案例A/1128负载高/问题报告.md', devIssuesCtx),
+    { kind: 'file', target: '案例A/1128负载高/问题报告.md', path: '案例A/1128负载高/问题报告.md' },
+  );
+  assert.deepEqual(
+    parseRefLink('/home/dev/project/issues/案例A/1128负载高/问题报告.md', devIssuesCtx),
+    { kind: 'file', target: '案例A/1128负载高/问题报告.md', path: '案例A/1128负载高/问题报告.md' },
+  );
+  assert.deepEqual(
+    parseRefLink('~/project/issues/scripts/check.py', devIssuesCtx),
+    { kind: 'file', target: 'scripts/check.py', path: 'scripts/check.py' },
+  );
+  // Tilde ledger paths work for both ~/.claude/pm and ~/.dudu aliases
+  assert.deepEqual(
+    parseRefLink('~/.claude/pm/projects/issues/docs/复盘.md', devIssuesCtx),
+    { kind: 'library', target: 'docs/复盘.md', root: 'docs', path: '复盘.md' },
+  );
+  assert.deepEqual(
+    parseRefLink('~/.dudu/projects/issues/docs/复盘.md', devIssuesCtx),
+    { kind: 'library', target: 'docs/复盘.md', root: 'docs', path: '复盘.md' },
+  );
+
+  // Local project with explicit homeDir & single-folder without repo field
+  const localSingleFolderCtx = {
+    repo: '',
+    folders: [{ alias: 'notes', path: '/Users/alice/notes/工作 文档' }],
+    ledgerHome: '/Users/alice/.dudu',
+    homeDir: '/Users/alice',
+    slug: 'notes',
+  };
+  assert.deepEqual(
+    parseRefLink('~/notes/工作 文档/周报.md', localSingleFolderCtx),
+    { kind: 'file', target: '周报.md', path: '周报.md' },
+  );
+
+  // Multi-folder with nested prefix prefers longest matching folder path
+  const multiNestedCtx = {
+    repo: '/home/dev/project',
+    folders: [
+      { alias: 'project', path: '/home/dev/project' },
+      { alias: 'issues', path: '/home/dev/project/issues' },
+    ],
+    ledgerHome: '/home/dev/.claude/pm',
+    slug: 'issues',
+  };
+  assert.deepEqual(
+    parseRefLink('~/project/issues/案例A/1128负载高/问题报告.md', multiNestedCtx),
+    { kind: 'file', target: 'issues/案例A/1128负载高/问题报告.md', path: 'issues/案例A/1128负载高/问题报告.md' },
+  );
+  assert.deepEqual(
+    parseRefLink('~/project/README.md', multiNestedCtx),
+    { kind: 'file', target: 'project/README.md', path: 'project/README.md' },
+  );
+
+  // Containment & traversal security boundaries must NEVER regress
+  assert.equal(parseRefLink('~/other-dir/secret.md', devIssuesCtx), null);
+  assert.equal(parseRefLink('~/project/issues/../secret.md', devIssuesCtx), null);
+  assert.equal(parseRefLink('~/project/issues/.git/HEAD', devIssuesCtx), null);
+  assert.equal(parseRefLink('~/.dudu/projects/other/docs/secret.md', devIssuesCtx), null);
+  assert.equal(parseRefLink('file:~/other-dir/secret.md', devIssuesCtx), null);
+  assert.equal(parseRefLink('~', devIssuesCtx), null);
+  assert.equal(parseRefLink('~/project/issues/案例A/1128负载高/问题报告.md', null), null);
+  assert.equal(parseRefLink('/etc/passwd', devIssuesCtx), null);
+  assert.equal(parseRefLink('/home/dev/other/secret.md', devIssuesCtx), null);
+
+  // resolveContextLink must not treat ~/... as a relative repo_docs path
+  assert.equal(
+    resolveContextLink({ root: 'repo_docs', path: 'docs/README.md' }, '~/project/issues/案例A/1128负载高/问题报告.md', []),
+    null,
+  );
+
+  // parseGitLsFiles decodes C-style octal-escaped Chinese paths on non-NUL fallback while keeping -z intact
+  const octalQuoted = '"\\346\\241\\210\\344\\276\\213A/1128\\350\\264\\237\\350\\275\\275\\351\\253\\230/\\351\\227\\256\\351\\242\\230\\346\\212\\245\\345\\221\\212.md"\nREADME.md\n';
+  assert.deepEqual(parseGitLsFiles(octalQuoted), ['案例A/1128负载高/问题报告.md', 'README.md']);
+  assert.deepEqual(
+    parseGitLsFiles('案例A/1128负载高/问题报告.md\0'),
+    ['案例A/1128负载高/问题报告.md'],
+  );
+
+  // resolveHelperResultPath infers remote homeDir from ledgerHome when homeDir is empty
+  assert.equal(
+    resolveHelperResultPath('~/project/issues/案例A/1128负载高/问题报告.md', {
+      ledgerHome: '/home/dev/.claude/pm',
+      slug: 'issues',
+      homeDir: '',
+    }),
+    '/home/dev/project/issues/案例A/1128负载高/问题报告.md',
+  );
+
+  // normalizeRepoDocTarget self-heals persisted ~/... repo targets, leaves out-of-bounds untouched
+  assert.deepEqual(
+    normalizeRepoDocTarget({ tab: 'library', root: 'repo', path: '~/project/issues/案例A/1128负载高/问题报告.md' }, devIssuesCtx),
+    { tab: 'library', root: 'repo', path: '案例A/1128负载高/问题报告.md' },
+  );
+  assert.deepEqual(
+    normalizeRepoDocTarget({ tab: 'library', root: 'repo', path: '~/outside/secret.md' }, devIssuesCtx),
+    { tab: 'library', root: 'repo', path: '~/outside/secret.md' },
+  );
+
+  // End-to-end PmProject test:
+  // (a) remote followLink with ~/project/issues/案例A/1128负载高/问题报告.md runs remote pm.py project file with relative path
+  // (b) stale persisted ~/... tab self-heals on readDoc
+  // (c) old remote pm.py fallback on a non-git plain directory (folder.git omitted -> git ls-files returns 128) still previews Chinese untracked file while rejecting .env / node_modules
+  const pmMainSrc = readFileSync(new URL('./main.js', import.meta.url), 'utf8');
+  const bodySrc = pmMainSrc
+    .replace(/^\s*import[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/\bexport\s+default\s+class\b/, 'return class');
+  const prevStorage = globalThis.localStorage;
+  const memStore = new Map();
+  globalThis.localStorage = {
+    getItem: k => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => memStore.set(k, String(v)),
+    removeItem: k => memStore.delete(k),
+  };
+  try {
+    let oldRemote = false;
+    const remoteExecCalls = [];
+    const readTextCalls = [];
+    const remoteFiles = new Map([
+      ['/home/dev/project/issues/案例A/1128负载高/问题报告.md', '# 案例A master 负载升高\n'],
+      ['/home/dev/project/issues/.env', 'SECRET=1\n'],
+      ['/home/dev/project/issues/node_modules/pkg/index.js', 'module.exports = 1;\n'],
+    ]);
+    const makeEl = () => new Proxy({}, { get: () => () => makeEl() });
+    const makeInput = () => new Proxy({ value: () => '' }, {
+      get(target, prop) { return prop in target ? target[prop] : () => {}; },
+    });
+    const cx = {
+      notify() {},
+      stop_propagation() {},
+      focus_handle: () => ({ focus() {}, is_focused: () => false }),
+      spawn(fn) { void fn(cx); },
+      timer: { after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    };
+    const stubs = {
+      View: class {},
+      div: () => makeEl(), svg: () => makeEl(), image: () => makeEl(),
+      v_flex: () => makeEl(), h_flex: () => makeEl(),
+      TextView: () => makeEl(), Textarea: () => makeEl(), Input: () => makeEl(), Popup: () => makeEl(),
+      TextareaState: { new: () => makeInput() }, InputState: { new: () => makeInput() },
+      ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }) }) },
+      Scrollbar: () => makeEl(),
+      theme: () => ({
+        background: '#111', foreground: '#eee', muted: '#888', border: '#333',
+        surface: '#1a1a1a', accent: '#3b82f6', active: '#262626', error: '#ef4444',
+        blocked: '#ff5f56', ansi2: '#27c93f', ansi3: '#f5a623', solid: '#eeeeee', solid_foreground: '#111111',
+      }),
+      home: () => '/Users/alice', // local Mac home must NOT be used for dev remote!
+      appHome: () => '/app',
+      readTextFile: async (p, opts) => {
+        readTextCalls.push({ p, on: opts?.on || '' });
+        return remoteFiles.has(p) ? remoteFiles.get(p) : null;
+      },
+      writeTextFile: async () => {},
+      watchFolder: () => new Promise(() => {}),
+      nextCommand: () => new Promise(() => {}),
+      layout: () => ({ id: 'root', children: [{ id: 'pm-stage', active: 'pm-project' }] }),
+      run: () => {},
+      terminals: () => [], agents: () => [], panes: () => [], spaces: () => [],
+      shared: () => null, setShared: () => {},
+      props: () => ({}), openOverlay: () => '', closeOverlay: () => {},
+      pickFolder: async () => null,
+      appWindow: () => ({ platform: 'macos' }),
+      createErrorLogger: () => ({ record() {}, log() {} }),
+      execPython: async () => ({ code: 1, stdout: '', stderr: 'should not run locally for remote project' }),
+      exec: async (cmd, args, opts) => {
+        const a = Array.isArray(args) ? args : [];
+        remoteExecCalls.push({ cmd, args: a, on: opts?.on || '' });
+        if (cmd === 'git' && a.includes('ls-files')) {
+          return { code: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git' };
+        }
+        if (a.includes('file') && a.includes('repo')) {
+          if (oldRemote) return { code: 1, stdout: '', stderr: "invalid document root: 'repo'" };
+          const relPath = a[a.length - 1];
+          const full = `/home/dev/project/issues/${relPath}`;
+          if (remoteFiles.has(full)) {
+            return { code: 0, stdout: JSON.stringify({ root: 'repo', path: relPath, text: remoteFiles.get(full), size: 30, version: 'v1' }), stderr: '' };
+          }
+          return { code: 1, stdout: '', stderr: `no such document: repo/${relPath}` };
+        }
+        return { code: 0, stdout: JSON.stringify({ pms: [], tasks: [] }), stderr: '' };
+      },
+      ...model, ...changeView, ...searchMod, ...stepsView,
+    };
+
+    const PmProject = new Function(...Object.keys(stubs), bodySrc)(...Object.values(stubs));
+    const view = new PmProject();
+    view.init({}, cx);
+    view.machine = 'dev';
+    view.stateFor = 'dev';
+    view.pmName = 'pm-issues';
+    view.remoteHome = '/home/dev/.claude/pm';
+    view.state = {
+      lang: 'en',
+      home: '/home/dev/.claude/pm',
+      pms: [{
+        name: 'pm-issues',
+        project: 'issues',
+        slug: 'issues',
+        display_name: '工单系统',
+        repo: '/home/dev/project/issues',
+        folders: [{ alias: 'issues', path: '/home/dev/project/issues' }],
+        conversation: '/home/dev/.claude/pm/projects/issues/conversation.jsonl',
+        worktrees: '/home/dev/.herdr/worktrees/issues',
+      }],
+      tasks: [],
+      events: [],
+    };
+
+    // (a) followLink with ~/project/issues/案例A/1128负载高/问题报告.md
+    view.followLink('~/project/issues/案例A/1128负载高/问题报告.md', cx);
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(view.docError, '', 'no error when opening remote Chinese tilde doc');
+    assert.deepEqual(view.activeDoc, { tab: 'library', root: 'repo', path: '案例A/1128负载高/问题报告.md' });
+    assert.equal(view.docCache.get('repo/案例A/1128负载高/问题报告.md')?.text, '# 案例A master 负载升高\n');
+    const pmFileCall = remoteExecCalls.find(c => c.args.includes('file') && c.args.includes('repo'));
+    assert.ok(pmFileCall, 'ran remote pm.py project file');
+    assert.equal(pmFileCall.on, 'dev', 'executed on remote machine dev');
+    assert.equal(pmFileCall.args[pmFileCall.args.length - 1], '案例A/1128负载高/问题报告.md', 'passed repo-relative Chinese path, not ~/...');
+
+    // (b) stale persisted broken ~/... tab self-heals on readDoc
+    view.docCache.clear();
+    view.docFailed.clear();
+    view.activeDoc = { tab: 'library', root: 'repo', path: '~/project/issues/案例A/1128负载高/问题报告.md' };
+    view.readDoc('repo', '~/project/issues/案例A/1128负载高/问题报告.md', cx, { force: true });
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(view.docError, '', 'stale persisted ~/... tab heals cleanly');
+    assert.equal(view.activeDoc?.path, '案例A/1128负载高/问题报告.md');
+    assert.equal(view.docCache.get('repo/案例A/1128负载高/问题报告.md')?.text, '# 案例A master 负载升高\n');
+
+    // (c) old remote pm.py fallback on non-git plain directory (folder.git omitted)
+    oldRemote = true;
+    view.docCache.clear();
+    view.docFailed.clear();
+    readTextCalls.length = 0;
+    view.followLink('~/project/issues/案例A/1128负载高/问题报告.md', cx);
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(view.docError, '', 'non-git old-remote fallback opens Chinese file');
+    assert.equal(view.docCache.get('repo/案例A/1128负载高/问题报告.md')?.text, '# 案例A master 负载升高\n');
+    assert.ok(
+      readTextCalls.some(c => c.p === '/home/dev/project/issues/案例A/1128负载高/问题报告.md' && c.on === 'dev'),
+      'readTextFile ran on remote machine dev with exact remote fullPath',
+    );
+
+    // Non-git old-remote fallback still refuses dotfiles and skipped build dirs
+    for (const bad of ['.env', 'node_modules/pkg/index.js']) {
+      view.openRepoFile(bad, cx);
+      await new Promise(r => setTimeout(r, 20));
+      assert.equal(view.docCache.has(`repo/${bad}`), false, `non-git fallback refuses ${bad}`);
+      assert.equal(view.docError, 'File is no longer in the repository.');
+    }
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('remote & local doc preview polling: repo/ caches survive reconcile, stale background refresh never flashes loading, and bad tabs heal once', async () => {
+  const {
+    makeDocCacheEntry, makeDocFailEntry, isFreshDocEntry, isSameDocContent,
+    reconcileDocCache, reconcileDocFailures, createSideTabsState, openSideTab,
+    healSideDocTab, sideTabKey,
+  } = model;
+
+  // 1) Pure model rules: reconcileDocCache & reconcileDocFailures preserve repo/, cross-scope entries, and active preserveKeys
+  const d1 = { root: 'docs', path: 'plan.md', kind: 'md', size: 12, modified: '2026-11-30T00:00:00Z', version: 'v1', show: 'text' };
+  const d1v2 = { ...d1, version: 'v2' };
+  const m1 = { root: 'memory', path: 'note.md', kind: 'md', size: 10, modified: '2026-11-30T00:00:00Z', version: 'm1', show: 'text' };
+  const cache = new Map([
+    ['repo/案例A/1128负载高/问题报告.md', makeDocCacheEntry({ text: '# 报告', size: 8, version: 'rv1' }, null)],
+    ['docs/plan.md', makeDocCacheEntry({ text: '# Plan v1', size: 9, version: 'v1' }, d1)],
+    ['memory/note.md', makeDocCacheEntry({ text: 'note', size: 4, version: 'm1' }, m1)],
+  ]);
+
+  const afterLibPoll = reconcileDocCache(cache, [d1], {
+    roots: ['docs', 'repo_docs', 'research', 'instructions'],
+  });
+  assert.equal(afterLibPoll.has('repo/案例A/1128负载高/问题报告.md'), true, 'repo/ entry must NEVER be evicted by library reconcile');
+  assert.equal(afterLibPoll.has('memory/note.md'), true, 'memory/ entry must not be evicted by library-scoped reconcile');
+  assert.equal(afterLibPoll.has('docs/plan.md'), true);
+
+  // Even when called without roots (legacy callers), repo/ entries remain preserved
+  assert.equal(reconcileDocCache(cache, []).has('repo/案例A/1128负载高/问题报告.md'), true);
+
+  // Active open doc with changed version stays in cache when listed in preserveKeys (no loading flash), while remaining stale
+  const afterStaleLib = reconcileDocCache(cache, [d1v2], {
+    roots: ['docs', 'repo_docs', 'research', 'instructions'],
+    preserveKeys: new Set(['docs/plan.md']),
+  });
+  assert.equal(afterStaleLib.get('docs/plan.md')?.text, '# Plan v1', 'preserved active doc keeps previous content during background refresh');
+  assert.equal(isFreshDocEntry(afterStaleLib.get('docs/plan.md'), d1v2), false, 'preserved stale entry still reports stale so background readDoc triggers');
+
+  // Deleted active doc (missing from files) is still evicted
+  const afterDeletedLib = reconcileDocCache(cache, [], {
+    roots: ['docs', 'repo_docs', 'research', 'instructions'],
+    preserveKeys: new Set(['docs/plan.md']),
+  });
+  assert.equal(afterDeletedLib.has('docs/plan.md'), false, 'deleted doc is evicted even if in preserveKeys');
+
+  // Failures preserve repo/ and cross-scope entries too
+  const fails = new Map([
+    ['repo/missing.md', makeDocFailEntry('File is no longer in the repository.', null)],
+    ['memory/err.md', makeDocFailEntry('err', m1)],
+    ['docs/plan.md', makeDocFailEntry('err', d1)],
+  ]);
+  const failsAfterLib = reconcileDocFailures(fails, [d1v2], {
+    roots: ['docs', 'repo_docs', 'research', 'instructions'],
+  });
+  assert.equal(failsAfterLib.has('repo/missing.md'), true);
+  assert.equal(failsAfterLib.has('memory/err.md'), true);
+  assert.equal(failsAfterLib.has('docs/plan.md'), false);
+
+  // isSameDocContent
+  assert.equal(isSameDocContent({ text: 'abc', version: 'v1' }, { text: 'abc', version: 'v2' }), true);
+  assert.equal(isSameDocContent({ text: 'abc', version: 'v1' }, { text: 'xyz', version: 'v2' }), false);
+
+  // healSideDocTab heals root/path/key/title once, keeps tab.id, is idempotent, and deduplicates existing target tabs
+  let ts = createSideTabsState();
+  const openedBad = openSideTab(ts, {
+    kind: 'doc',
+    tab: 'library',
+    root: 'repo',
+    path: '~/project/issues/案例A/1128负载高/问题报告.md',
+    title: '问题报告.md',
+  });
+  ts = openedBad.state;
+  const badId = openedBad.tab.id;
+  const healed1 = healSideDocTab(ts, badId, {
+    tab: 'library',
+    root: 'repo',
+    path: '案例A/1128负载高/问题报告.md',
+    title: '问题报告.md',
+  });
+  assert.equal(healed1.changed, true);
+  assert.equal(healed1.removedTabId, null);
+  assert.equal(healed1.tab.id, badId, 'healing preserves tab id and ScrollHandle');
+  assert.equal(healed1.tab.key, sideTabKey({ kind: 'doc', root: 'repo', path: '案例A/1128负载高/问题报告.md' }));
+  assert.equal(healed1.tab.path, '案例A/1128负载高/问题报告.md');
+
+  // Second call is a strict no-op
+  const healed2 = healSideDocTab(healed1.state, badId, {
+    tab: 'library',
+    root: 'repo',
+    path: '案例A/1128负载高/问题报告.md',
+    title: '问题报告.md',
+  });
+  assert.equal(healed2.changed, false, 'already-normalized tab must not mutate again');
+  assert.deepEqual(healed2.state, healed1.state);
+
+  // Deduplication when both bad tab and already-normalized tab exist
+  const withDup = openSideTab(openedBad.state, {
+    kind: 'doc',
+    tab: 'library',
+    root: 'repo',
+    path: '案例A/1128负载高/问题报告.md',
+    title: '问题报告.md',
+  });
+  const deduped = healSideDocTab(withDup.state, badId, {
+    tab: 'library',
+    root: 'repo',
+    path: '案例A/1128负载高/问题报告.md',
+    title: '问题报告.md',
+  });
+  assert.equal(deduped.changed, true);
+  assert.equal(deduped.removedTabId, badId);
+  assert.equal(deduped.state.tabs.length, 1);
+  assert.equal(deduped.state.tabs[0].key, sideTabKey({ kind: 'doc', root: 'repo', path: '案例A/1128负载高/问题报告.md' }));
+
+  // 2) End-to-end PmProject continuous remote polling regression test
+  const pmMainSrc = readFileSync(new URL('./main.js', import.meta.url), 'utf8');
+  const bodySrc = pmMainSrc
+    .replace(/^\s*import[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/\bexport\s+default\s+class\b/, 'return class');
+  const prevStorage = globalThis.localStorage;
+  const memStore = new Map();
+  let persistWrites = 0;
+  globalThis.localStorage = {
+    getItem: k => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => {
+      if (k === model.SIDE_TABS_KEY) persistWrites += 1;
+      memStore.set(k, String(v));
+    },
+    removeItem: k => memStore.delete(k),
+  };
+  try {
+    const execLog = [];
+    let planDoc = { text: '# Plan v1\nBody line', version: 'pv1', modified: '2026-11-30T00:00:00Z' };
+    let repoDocText = '# 案例A master 负载升高\n\n详细排查报告内容\n';
+    let holdNextPlanRead = null;
+    const makeEl = () => new Proxy({}, { get: () => () => makeEl() });
+    const makeInput = () => new Proxy({ value: () => '' }, {
+      get(target, prop) { return prop in target ? target[prop] : () => {}; },
+    });
+    const notifyEvents = [];
+    const cx = {
+      notify() {
+        notifyEvents.push({
+          docLoading: view.docLoading,
+          hasRepoCache: view.docCache.has('repo/案例A/1128负载高/问题报告.md'),
+          hasPlanCache: view.docCache.has('docs/plan.md'),
+        });
+      },
+      stop_propagation() {},
+      focus_handle: () => ({ focus() {}, is_focused: () => false }),
+      spawn(fn) { void fn(cx); },
+      timer: { after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    };
+    const stubs = {
+      View: class {},
+      div: () => makeEl(), svg: () => makeEl(), image: () => makeEl(),
+      v_flex: () => makeEl(), h_flex: () => makeEl(),
+      TextView: () => makeEl(), Textarea: () => makeEl(), Input: () => makeEl(), Popup: () => makeEl(),
+      TextareaState: { new: () => makeInput() }, InputState: { new: () => makeInput() },
+      ScrollHandle: { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }) }) },
+      Scrollbar: () => makeEl(),
+      theme: () => ({
+        background: '#111', foreground: '#eee', muted: '#888', border: '#333',
+        surface: '#1a1a1a', accent: '#3b82f6', active: '#262626', error: '#ef4444',
+        blocked: '#ff5f56', ansi2: '#27c93f', ansi3: '#f5a623', solid: '#eeeeee', solid_foreground: '#111111',
+      }),
+      home: () => '/Users/alice',
+      appHome: () => '/app',
+      readTextFile: async () => null,
+      writeTextFile: async () => {},
+      watchFolder: () => new Promise(() => {}),
+      nextCommand: () => new Promise(() => {}),
+      layout: () => ({ id: 'root', children: [{ id: 'pm-stage', active: 'pm-project' }] }),
+      run: () => {},
+      terminals: () => [], agents: () => [], panes: () => [], spaces: () => [],
+      shared: () => null, setShared: () => {},
+      props: () => ({}), openOverlay: () => '', closeOverlay: () => {},
+      pickFolder: async () => null,
+      appWindow: () => ({ platform: 'macos' }),
+      createErrorLogger: () => ({ record() {}, log() {} }),
+      execPython: async (_exec, argv) => {
+        execLog.push({ local: true, argv });
+        if (argv.includes('library')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              roots: ['docs'],
+              files: [{
+                root: 'docs', path: 'plan.md', kind: 'md', size: planDoc.text.length,
+                modified: planDoc.modified, version: planDoc.version, show: 'text',
+              }],
+            }),
+            stderr: '',
+          };
+        }
+        if (argv.includes('file') && argv.includes('docs')) {
+          const snap = { ...planDoc };
+          if (holdNextPlanRead) {
+            const wait = holdNextPlanRead;
+            holdNextPlanRead = null;
+            await wait;
+          }
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              root: 'docs', path: 'plan.md', text: snap.text, size: snap.text.length, version: snap.version,
+            }),
+            stderr: '',
+          };
+        }
+        if (argv.includes('file') && argv.includes('repo')) {
+          const rel = argv[argv.length - 1];
+          if (rel === '案例A/1128负载高/问题报告.md') {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ root: 'repo', path: rel, text: repoDocText, size: repoDocText.length, version: '' }),
+              stderr: '',
+            };
+          }
+          return { code: 1, stdout: '', stderr: `no such document: repo/${rel}` };
+        }
+        return { code: 0, stdout: JSON.stringify({ pms: view.state?.pms || [], tasks: [] }), stderr: '' };
+      },
+      exec: async (cmd, args, opts) => {
+        const a = Array.isArray(args) ? args : [];
+        execLog.push({ cmd, args: a, on: opts?.on || '' });
+        if (a.includes('library')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              roots: ['docs'],
+              files: [{
+                root: 'docs', path: 'plan.md', kind: 'md', size: planDoc.text.length,
+                modified: planDoc.modified, version: planDoc.version, show: 'text',
+              }],
+            }),
+            stderr: '',
+          };
+        }
+        if (a.includes('file') && a.includes('repo')) {
+          const rel = a[a.length - 1];
+          if (rel === '案例A/1128负载高/问题报告.md') {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ root: 'repo', path: rel, text: repoDocText, size: repoDocText.length, version: 'rv1' }),
+              stderr: '',
+            };
+          }
+          return { code: 1, stdout: '', stderr: `no such document: repo/${rel}` };
+        }
+        if (a.includes('file') && a.includes('docs')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              root: 'docs', path: 'plan.md', text: planDoc.text, size: planDoc.text.length, version: planDoc.version,
+            }),
+            stderr: '',
+          };
+        }
+        return { code: 0, stdout: JSON.stringify({ pms: [], tasks: [] }), stderr: '' };
+      },
+      ...model, ...changeView, ...searchMod, ...stepsView,
+    };
+
+    const PmProject = new Function(...Object.keys(stubs), bodySrc)(...Object.values(stubs));
+    const view = new PmProject();
+    view.init({}, cx);
+    view.machine = 'dev';
+    view.stateFor = 'dev';
+    view.pmName = 'dev/pm-issues';
+    view.remoteHome = '/home/dev/.claude/pm';
+    view.listShown = true;
+    view.sideTab = 'library';
+    view.state = {
+      lang: 'zh',
+      home: '/home/dev/.claude/pm',
+      pms: [{
+        name: 'pm-issues',
+        project: 'issues',
+        slug: 'issues',
+        display_name: '工单系统',
+        repo: '/home/dev/project/issues',
+        folders: [{ alias: 'issues', path: '/home/dev/project/issues' }],
+        conversation: '/home/dev/.claude/pm/projects/issues/conversation.jsonl',
+        worktrees: '/home/dev/.herdr/worktrees/issues',
+      }],
+      tasks: [],
+      events: [],
+    };
+
+    // Seed a legacy broken persisted ~/... tab and hydrate it
+    const badTabKey = sideTabKey({ kind: 'doc', root: 'repo', path: '~/project/issues/案例A/1128负载高/问题报告.md' });
+    const goodTabKey = sideTabKey({ kind: 'doc', root: 'repo', path: '案例A/1128负载高/问题报告.md' });
+    memStore.set(model.SIDE_TABS_KEY, JSON.stringify({
+      v: 1,
+      projects: {
+        'dev/pm-issues': {
+          activeKey: badTabKey,
+          updatedAt: Date.now(),
+          tabs: [{
+            key: badTabKey,
+            kind: 'doc',
+            tab: 'library',
+            root: 'repo',
+            path: '~/project/issues/案例A/1128负载高/问题报告.md',
+            title: '问题报告.md',
+          }],
+        },
+      },
+    }));
+    persistWrites = 0;
+    view.hydrateSideTabs('dev/pm-issues', cx);
+    await new Promise(r => setTimeout(r, 25));
+
+    assert.equal(view.docError, '');
+    assert.equal(view.activeDoc?.root, 'repo');
+    assert.equal(view.activeDoc?.path, '案例A/1128负载高/问题报告.md');
+    assert.equal(view.docCache.get('repo/案例A/1128负载高/问题报告.md')?.text, repoDocText);
+    const healedTab = view.activeSideTab();
+    assert.ok(healedTab, 'active side tab exists');
+    assert.equal(healedTab.key, goodTabKey, 'healed tab updates key as well as path');
+    assert.equal(persistWrites, 1, 'bad tab heals and persists exactly once');
+    const origScrollHandle = view.tabScrollHandle('doc');
+
+    // Simulate 5 consecutive remote readLibrary polls (every 10s in production) while repo doc content is UNCHANGED:
+    // MUST NOT evict repo docCache, MUST NOT set docLoading, MUST NOT emit extra readDoc notifies, MUST NOT re-persist or reset scroll handle!
+    execLog.length = 0;
+    notifyEvents.length = 0;
+    const writesBeforePolls = persistWrites;
+    for (let i = 0; i < 5; i += 1) {
+      view.readLibrary(cx);
+      await new Promise(r => setTimeout(r, 15));
+    }
+    const repoFileChecks = execLog.filter(c => c.args?.includes('file') && c.args?.includes('repo'));
+    assert.equal(repoFileChecks.length, 5, 'active repo doc performs silent background check on each poll');
+    assert.equal(notifyEvents.length, 5, 'unchanged repo doc background checks must emit 0 extra readDoc cx.notify() calls (only 1 per readLibrary)');
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false, 'repeated polls must NEVER flash docLoading');
+    assert.equal(notifyEvents.some(e => !e.hasRepoCache), false, 'repeated polls must NEVER evict active repo doc from cache');
+    assert.equal(view.docCache.get('repo/案例A/1128负载高/问题报告.md')?.text, repoDocText);
+    assert.equal(persistWrites, writesBeforePolls, 'healed tab must NOT re-persist on subsequent polls');
+    assert.equal(view.tabState.tabs.length, 1, 'no duplicate tabs created');
+    assert.equal(view.tabScrollHandle('doc'), origScrollHandle, 'ScrollHandle identity preserved across polls');
+
+    // Direct background readDoc on unchanged repo doc produces 0 notifies and never flashes docLoading
+    notifyEvents.length = 0;
+    view.readDoc('repo', '案例A/1128负载高/问题报告.md', cx, { force: true, background: true });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(notifyEvents.length, 0, 'unchanged repo doc background refresh must skip redraw completely');
+
+    // Now remote agent modifies `问题报告.md` -> next poll updates preview IN PLACE without loading flash or losing cache!
+    repoDocText = '# 案例A master 负载升高\n\n已定位根因：连接池打满并修复\n';
+    notifyEvents.length = 0;
+    view.readLibrary(cx);
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false, 'repo doc live update must NEVER flash docLoading');
+    assert.equal(notifyEvents.some(e => !e.hasRepoCache), false, 'repo doc live update must keep cached content while fetching');
+    assert.equal(notifyEvents.length, 2, 'readLibrary notify + 1 in-place readDoc notify on real content change');
+    assert.equal(view.docCache.get('repo/案例A/1128负载高/问题报告.md')?.text, repoDocText);
+    assert.equal(view.tabScrollHandle('doc'), origScrollHandle, 'ScrollHandle identity preserved after live update');
+
+    // Subsequent poll after update is silent again (0 extra readDoc notifies)
+    notifyEvents.length = 0;
+    view.readLibrary(cx);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(notifyEvents.length, 1, 'only readLibrary notify; unchanged updated repo doc skips readDoc redraw');
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false);
+
+    // 3) Remote Library doc (`docs/plan.md`): unchanged -> skip; mtime-only bump -> silent; real content edit -> in-place update without loading flash
+    view.openDoc({ tab: 'library', root: 'docs', path: 'plan.md' }, cx);
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(view.docCache.get('docs/plan.md')?.text, '# Plan v1\nBody line');
+
+    // (3a) Unchanged version across 3 polls -> zero file calls
+    execLog.length = 0;
+    notifyEvents.length = 0;
+    for (let i = 0; i < 3; i += 1) {
+      view.readLibrary(cx);
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.equal(execLog.filter(c => c.args?.includes('file') && c.args?.includes('docs')).length, 0,
+      'unchanged remote library doc skips project file fetch');
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false);
+
+    // (3b) Version bumped but text is identical -> background refresh keeps cache, never sets docLoading, updates cached version
+    planDoc = { ...planDoc, version: 'pv2', modified: '2026-11-30T00:01:00Z' };
+    execLog.length = 0;
+    notifyEvents.length = 0;
+    view.readLibrary(cx);
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(execLog.filter(c => c.args?.includes('file') && c.args?.includes('docs')).length, 1);
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false, 'background refresh must never flash docLoading');
+    assert.equal(notifyEvents.some(e => !e.hasPlanCache), false, 'background refresh must never clear cached doc');
+    assert.equal(view.docCache.get('docs/plan.md')?.version, 'pv2');
+
+    // Next poll at pv2 skips completely
+    execLog.length = 0;
+    view.readLibrary(cx);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(execLog.filter(c => c.args?.includes('file') && c.args?.includes('docs')).length, 0);
+
+    // Direct background readDoc with identical text does ZERO cx.notify() calls and never sets docLoading
+    notifyEvents.length = 0;
+    view.readDoc('docs', 'plan.md', cx, { force: true, background: true });
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(notifyEvents.length, 0, 'background readDoc with identical text must not trigger cx.notify()');
+    assert.equal(view.docLoading, '');
+
+    // (3c) Real content change -> updates in place without loading flash or losing cache
+    planDoc = { text: '# Plan v3\nUpdated line', version: 'pv3', modified: '2026-11-30T00:02:00Z' };
+    notifyEvents.length = 0;
+    view.readLibrary(cx);
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false, 'in-place content update must never flash docLoading');
+    assert.equal(notifyEvents.some(e => !e.hasPlanCache), false, 'in-place content update must keep old content visible until replaced');
+    assert.equal(view.docCache.get('docs/plan.md')?.text, '# Plan v3\nUpdated line');
+
+    // 4) Local watcher change (`onLocalLibraryChange`) must NOT blank active doc or flash docLoading
+    view.machine = '';
+    view.stateFor = '';
+    view.pmName = 'pm-issues';
+    planDoc = { text: '# Plan v4\nLocal edit', version: 'pv4', modified: '2026-11-30T00:03:00Z' };
+    notifyEvents.length = 0;
+    view.onLocalLibraryChange(cx);
+    assert.equal(view.docCache.has('docs/plan.md'), true, 'local watcher must not synchronously wipe open doc cache');
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false, 'local watcher update must not flash docLoading');
+    assert.equal(view.docCache.get('docs/plan.md')?.text, '# Plan v4\nLocal edit');
+
+    // 5) docInFlight deduplication must NOT drop a `force: true` read arriving while a non-force read is in-flight
+    let releaseSlowRead;
+    holdNextPlanRead = new Promise(resolve => { releaseSlowRead = resolve; });
+    view.docCache.delete('docs/plan.md');
+    planDoc = { text: '# Plan stale in-flight', version: 'pv5-old', modified: '2026-11-30T00:04:00Z' };
+    view.readDoc('docs', 'plan.md', cx, { force: false });
+    // Before slow read resolves, file is saved to fresh v5-new and a forced read arrives
+    planDoc = { text: '# Plan fresh after save', version: 'pv5-new', modified: '2026-11-30T00:04:05Z' };
+    view.readDoc('docs', 'plan.md', cx, { force: true });
+    releaseSlowRead();
+    await new Promise(r => setTimeout(r, 35));
+    assert.equal(view.docCache.get('docs/plan.md')?.text, '# Plan fresh after save',
+      'queued force: true read must re-run after in-flight read completes so stale text never sticks');
+    assert.equal(view.docInFlight.size, 0, 'docInFlight clears after follow-up read finishes');
+
+    // 6) Local `refresh(cx)` also silently background-refreshes active `repo/` doc when `readLibrary` is not triggered
+    view.openDoc({ tab: 'library', root: 'repo', path: '案例A/1128负载高/问题报告.md' }, cx);
+    await new Promise(r => setTimeout(r, 20));
+    view.libraryRead = true;
+    view.libraryStale = false;
+    repoDocText = '# 案例A master 负载升高\n\n本地刷新也同步更新\n';
+    notifyEvents.length = 0;
+    view.refresh(cx);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(notifyEvents.some(e => e.docLoading !== ''), false, 'local refresh of repo doc must not flash docLoading');
+    assert.equal(view.docCache.get('repo/案例A/1128负载高/问题报告.md')?.text, repoDocText);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('Advisor state/profiles parsing, advise config argv assembly, and extensible / slash command registry', () => {
+  // 1) pm state parsing: global default, per-project override, explicit project off, legacy fallback
+  const profiles = [
+    { name: 'opus-high', kind: 'claude', model: 'opus', effort: 'high' },
+    { name: 'fable', kind: 'claude', model: 'fable', effort: 'high' },
+    { name: 'opus-high', kind: 'claude', model: 'dup', effort: 'low' }, // deduplicated
+    null,
+  ];
+  const baseState = {
+    advisor: { profile: 'opus-high', max_calls: 2 },
+    profiles,
+    pms: [
+      {
+        name: 'pm-dudu',
+        project: 'dudu',
+        advisor: {
+          profile: 'fable',
+          max_calls: 3,
+          source: 'project',
+          override: { profile: 'fable', max_calls: 3 },
+        },
+      },
+      {
+        name: 'pm-off',
+        project: 'offproj',
+        advisor: {
+          profile: '',
+          max_calls: 2,
+          source: 'none',
+          override: { profile: '', max_calls: null },
+        },
+      },
+      {
+        name: 'pm-legacy',
+        project: 'legacy',
+        advisor: { calls: 1, helper: 'advisor' }, // legacy runtime usage dict ignored
+      },
+    ],
+  };
+
+  const projAdv = model.parseStateAdvisor(baseState, baseState.pms[0]);
+  assert.deepEqual(projAdv.global, { profile: 'opus-high', max_calls: 2 });
+  assert.equal(projAdv.profiles.length, 2);
+  assert.deepEqual(projAdv.profiles.map(p => p.name), ['opus-high', 'fable']);
+  assert.deepEqual(projAdv.effective, { profile: 'fable', max_calls: 3, source: 'project' });
+  assert.deepEqual(projAdv.override, { profile: 'fable', max_calls: 3 });
+  assert.equal(projAdv.hasExplicitState, true);
+
+  const offAdv = model.parseStateAdvisor(baseState, baseState.pms[1]);
+  assert.deepEqual(offAdv.effective, { profile: '', max_calls: 2, source: 'none' });
+  assert.deepEqual(offAdv.override, { profile: '', max_calls: null });
+  assert.deepEqual(model.advisorDraftForScope(offAdv, 'project'), {
+    scope: 'project',
+    profile: model.ADVISOR_PROFILE_OFF,
+    maxCalls: 2,
+  });
+
+  const legacyAdv = model.parseStateAdvisor(baseState, baseState.pms[2]);
+  assert.deepEqual(legacyAdv.effective, { profile: 'opus-high', max_calls: 2, source: 'global' });
+  assert.equal(legacyAdv.override, null);
+  assert.deepEqual(model.advisorDraftForScope(legacyAdv, 'project'), {
+    scope: 'project',
+    profile: model.ADVISOR_PROFILE_INHERIT,
+    maxCalls: 2,
+  });
+
+  // Missing advisor everywhere (old pm.py)
+  const emptyAdv = model.parseStateAdvisor({ pms: [{ name: 'pm-old' }] }, { name: 'pm-old' });
+  assert.deepEqual(emptyAdv.effective, { profile: '', max_calls: 2, source: 'none' });
+  assert.equal(emptyAdv.hasExplicitState, false);
+
+  // parseAdviseConfigPayload + applyAdvisorConfigToState (global propagation preserves project override)
+  const parsedCfg = model.parseAdviseConfigPayload(JSON.stringify({
+    global: { profile: 'fable', max_calls: 4 },
+    project: null,
+    effective: { profile: 'fable', max_calls: 4, source: 'global' },
+    available_profiles: [{ name: 'opus-high', kind: 'claude', model: 'opus', effort: 'high' }, { name: 'fable', kind: 'claude', model: 'fable', effort: 'high' }],
+  }));
+  assert.deepEqual(parsedCfg.global, { profile: 'fable', max_calls: 4 });
+  assert.equal(parsedCfg.override, null);
+  const updatedState = model.applyAdvisorConfigToState(baseState, 'pm-legacy', parsedCfg, { scope: 'global' });
+  assert.deepEqual(updatedState.advisor, { profile: 'fable', max_calls: 4 });
+  assert.equal(updatedState.pms[0].advisor.profile, 'fable');
+  assert.equal(updatedState.pms[0].advisor.source, 'project', 'project override stays project after global update');
+  assert.equal(updatedState.pms[1].advisor.profile, '', 'explicit project off stays off after global update');
+  assert.equal(updatedState.pms[2].advisor.profile, 'fable');
+  assert.equal(updatedState.pms[2].advisor.source, 'global');
+
+  // 2) Global & per-project advise config argv assembly + remote wrapping
+  assert.deepEqual(model.adviseConfigShowArgv('dudu'), ['advise', 'config', '--project', 'dudu', '--show', '--json']);
+  assert.deepEqual(model.adviseConfigShowArgv(''), ['advise', 'config', '--show', '--json']);
+
+  assert.deepEqual(
+    model.buildAdviseConfigArgv({ scope: 'project', slug: 'dudu', profile: 'fable', maxCalls: 3 }),
+    ['advise', 'config', '--project', 'dudu', '--profile', 'fable', '--max-calls', '3', '--json'],
+  );
+  assert.deepEqual(
+    model.buildAdviseConfigArgv({ scope: 'project', slug: 'dudu', profile: model.ADVISOR_PROFILE_OFF, maxCalls: 3 }),
+    ['advise', 'config', '--project', 'dudu', '--profile', 'off', '--json'],
+  );
+  assert.deepEqual(
+    model.buildAdviseConfigArgv({ scope: 'project', slug: 'dudu', profile: model.ADVISOR_PROFILE_INHERIT }),
+    ['advise', 'config', '--project', 'dudu', '--clear', '--json'],
+  );
+  assert.deepEqual(
+    model.buildAdviseConfigArgv({ scope: 'project', slug: 'dudu', clear: true }),
+    ['advise', 'config', '--project', 'dudu', '--clear', '--json'],
+  );
+  assert.throws(
+    () => model.buildAdviseConfigArgv({ scope: 'project', slug: '', profile: 'fable' }),
+    /slug/,
+    'project scope without slug must throw rather than silently editing global',
+  );
+
+  assert.deepEqual(
+    model.buildAdviseConfigArgv({ scope: 'global', profile: 'opus-high', maxCalls: 4 }),
+    ['advise', 'config', '--profile', 'opus-high', '--max-calls', '4', '--json'],
+  );
+  assert.deepEqual(
+    model.buildAdviseConfigArgv({ scope: 'global', profile: model.ADVISOR_PROFILE_OFF, maxCalls: 2 }),
+    ['advise', 'config', '--clear', '--json'],
+  );
+  assert.deepEqual(
+    model.buildAdviseConfigArgv({ scope: 'global', profile: model.ADVISOR_PROFILE_OFF, maxCalls: 5 }),
+    ['advise', 'config', '--profile', 'off', '--max-calls', '5', '--json'],
+  );
+  const remoteWrapped = model.remotePmArgv(model.buildAdviseConfigArgv({ scope: 'project', slug: 'dudu', profile: 'opus-high', maxCalls: 2 }));
+  assert.equal(remoteWrapped[0], 'sh');
+  assert.ok(remoteWrapped[1].includes('advise') && remoteWrapped[1].includes('config') && remoteWrapped[1].includes('--project'));
+
+  // 3) Slash command query detection, filtering, completion, extensibility & submission parsing
+  assert.deepEqual(model.detectSlashCommandQuery('/', 1), { start: 0, end: 1, query: '' });
+  assert.deepEqual(model.detectSlashCommandQuery('/adv', 4), { start: 0, end: 4, query: 'adv' });
+  assert.deepEqual(model.detectSlashCommandQuery('/adv', 4, [], true), null, 'dismissed suppresses menu');
+  assert.equal(model.detectSlashCommandQuery('hello /advisor', 14), null, 'mid-line slash does not trigger');
+  assert.equal(model.detectSlashCommandQuery('/advise what is best?', 21), null, 'trailing space closes slash menu');
+  assert.equal(model.detectSlashCommandQuery('/Users/alice/file.js', 20), null, 'Unix path does not trigger slash menu');
+  assert.equal(model.detectSlashCommandQuery('/advisor', 4, [{ range: { start: 0, end: 8 } }]), null, 'overlapping token ignored');
+
+  const menuAllEn = model.buildSlashCommandMenu({ lang: 'en', query: '', context: { advisor: projAdv } });
+  assert.deepEqual(menuAllEn.items.map(i => i.name), ['advisor', 'advise']);
+  assert.equal(menuAllEn.items[0].badge, 'fable');
+  assert.equal(menuAllEn.items[0].mode, 'action');
+  assert.equal(menuAllEn.items[1].mode, 'arg');
+  assert.equal(menuAllEn.items[1].insertText, '/advise ');
+
+  const menuZhAlias = model.buildSlashCommandMenu({ lang: 'zh', query: '顾问', context: { advisor: emptyAdv } });
+  assert.equal(menuZhAlias.items[0].name, 'advisor');
+  assert.equal(menuZhAlias.items[0].badge, '未开启');
+
+  const menuFilter = model.buildSlashCommandMenu({ lang: 'en', query: 'adviso' });
+  assert.deepEqual(menuFilter.items.map(i => i.name), ['advisor']);
+
+  // Extensibility: registering a future `/rotate` command works without changing core parser/menu logic
+  const extended = [
+    ...model.SLASH_COMMANDS,
+    { name: 'rotate', command: '/rotate', mode: 'action', icon: 'refresh', aliases: ['reset'], desc: 'Rotate PM session' },
+  ];
+  const rotMenu = model.buildSlashCommandMenu({ lang: 'en', query: 'rot', commands: extended });
+  assert.deepEqual(rotMenu.items.map(i => i.name), ['rotate']);
+  const rotSub = model.parseSlashCommandSubmission('/rotate', extended);
+  assert.equal(rotSub?.name, 'rotate');
+
+  // Submission parsing
+  assert.equal(model.parseSlashCommandSubmission('/advisor')?.name, 'advisor');
+  assert.deepEqual(
+    { name: model.parseSlashCommandSubmission('/advise How should we shard state?')?.name, args: model.parseSlashCommandSubmission('/advise How should we shard state?')?.rawArgs },
+    { name: 'advise', args: 'How should we shard state?' },
+  );
+  assert.equal(model.parseSlashCommandSubmission('/advise   ')?.rawArgs, '');
+  assert.equal(model.parseSlashCommandSubmission('/Users/alice/dudu'), null, 'unknown slash path passes through as normal text');
+  assert.equal(model.parseSlashCommandSubmission('normal text'), null);
+
+  // PM advise message formatting (EN & ZH)
+  const msgEn = model.formatAdvisePmMessage('en', 'Compare locking strategies', { profile: 'opus-high' });
+  assert.ok(msgEn.includes('pm.py advise --pm') && msgEn.includes('opus-high') && msgEn.includes('Compare locking strategies'));
+  const msgZh = model.formatAdvisePmMessage('zh', '评估双写方案', { profile: '' });
+  assert.ok(msgZh.includes('pm.py advise --pm') && msgZh.includes('评估双写方案'));
+
+  // Keybindings & Esc stack
+  for (const keystroke of ['up', 'down', 'tab', 'enter', 'escape']) {
+    assert.ok(model.SLASH_KEY_BINDINGS.some(b => b.keystroke === keystroke && b.context === 'PmSlashOpen > Input'));
+    assert.ok(model.SLASH_KEY_BINDINGS.some(b => b.keystroke === keystroke && b.context === 'PmSlashOpen'));
+  }
+  assert.equal(model.escapeStep({ slash: true, advisorPopover: true }), 'slash');
+  assert.equal(model.escapeStep({ advisorPopover: true, foldersPopover: true }), 'advisorPopover');
+
+  // 4) Advisor profile list adaptive height, row density & overflow hint calculation
+  const desktop10Proj = model.advisorProfileListLayout(900, 12); // Inherit + Off + 10 profiles
+  assert.equal(desktop10Proj.rowHeight, 28);
+  assert.equal(desktop10Proj.maxHeight, 340);
+  assert.equal(desktop10Proj.estimatedHeight, 358);
+  assert.equal(desktop10Proj.overflows, true);
+
+  const desktop10Glob = model.advisorProfileListLayout(900, 11); // Off + 10 profiles
+  assert.equal(desktop10Glob.maxHeight, 340);
+  assert.equal(desktop10Glob.estimatedHeight, 328);
+  assert.equal(desktop10Glob.overflows, false);
+
+  const fallbackLayout = model.advisorProfileListLayout(0, 6); // fallback 720 -> 340, 4 profiles
+  assert.equal(fallbackLayout.maxHeight, 340);
+  assert.equal(fallbackLayout.overflows, false);
+
+  const midWindow = model.advisorProfileListLayout(580, 10); // 580 - 320 = 260
+  assert.equal(midWindow.maxHeight, 260);
+  assert.equal(midWindow.overflows, true);
+
+  const shortWindow = model.advisorProfileListLayout(480, 10); // clamped to 220
+  assert.equal(shortWindow.maxHeight, 220);
+  assert.equal(shortWindow.overflows, true);
+
+  assert.equal(model.word('en', 'advisorScrollMore', 10), '↓ Scroll for more (10 total)');
+  assert.equal(model.word('zh', 'advisorScrollMore', 10), '↓ 滚动查看更多（共 10 个）');
+});
+
+test('PmProject Advisor popover (local & remote, split header) and composer / slash menu with IME guard', async () => {
+  const src = readFileSync(new URL('./main.js', import.meta.url), 'utf8');
+  const bodySrc = src.replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\n/gm, '').replace(/export default /, 'return ');
+  const nodes = new Map();
+  const makeNode = (kind, id = '') => {
+    const node = {
+      kind, _id: id, _children: [], texts: [], actions: new Map(), keyDowns: [], clicks: null, mouseDowns: [], ctx: '', popupContent: null,
+      allTexts() { return [...node.texts, ...node._children.flatMap(c => (c?.allTexts ? c.allTexts() : [])), ...(node.popupContent?.allTexts ? node.popupContent.allTexts() : [])]; },
+    };
+    const proxy = new Proxy(node, {
+      get(target, prop) {
+        if (prop === 'id') return v => { target._id = v; nodes.set(v, target); return proxy; };
+        if (prop === 'max_h') return v => { target.maxH = v; return proxy; };
+        if (prop === 'min_h') return v => { target.minH = v; return proxy; };
+        if (prop === 'key_context') return v => { target.ctx = v; return proxy; };
+        if (prop === 'on_action') return (act, fn) => { target.actions.set(act, fn); return proxy; };
+        if (prop === 'on_key_down') return fn => { target.keyDowns.push(fn); return proxy; };
+        if (prop === 'on_click') return fn => { target.clicks = fn; return proxy; };
+        if (prop === 'on_mouse_down') return (_btn, fn) => { target.mouseDowns.push(fn); return proxy; };
+        if (prop === 'content') return c => { target.popupContent = c; return proxy; };
+        if (prop === 'child') return c => {
+          if (typeof c === 'string' || typeof c === 'number') target.texts.push(String(c));
+          else if (c) target._children.push(c);
+          return proxy;
+        };
+        if (prop === 'children') return arr => { for (const c of arr || []) proxy.child(c); return proxy; };
+        if (prop === 'when') return (cond, fn) => (cond ? (fn(proxy), proxy) : proxy);
+        if (prop in target) return target[prop];
+        return () => proxy;
+      },
+    });
+    if (id) nodes.set(id, node);
+    return proxy;
+  };
+  const makeBox = () => {
+    const h = new Map();
+    let val = '';
+    let sel = { start: 0, end: 0 };
+    return {
+      value: () => val,
+      set_value: v => { val = String(v ?? ''); sel = { start: val.length, end: val.length }; },
+      selected_range: () => ({ ...sel }),
+      set_selected_range: r => { sel = { start: r.start, end: r.end }; },
+      set_auto_grow() {},
+      set_soft_wrap() {},
+      set_placeholder() {},
+      focus() {},
+      on: (ev, fn) => h.set(ev, fn),
+      __type: (text, cx) => { val = text; sel = { start: val.length, end: val.length }; h.get('change')?.({}, cx); },
+      __submit: (e, cx) => h.get('submit')?.(e || {}, cx),
+      __focus: cx => h.get('focus')?.({}, cx),
+    };
+  };
+
+  let curTheme = {
+    canvas: '#16161a', surface: '#1e1e24', raised: '#282830', popover: '#222229', background: '#16161a',
+    foreground: '#f0f0f5', muted: '#a0a0b0', dim: '#707080', border: '#343440', hover: '#2e2e38',
+    accent: '#5b8def', blocked: '#e05252', solid: '#5b8def', solid_foreground: '#ffffff',
+  };
+  const sharedMap = new Map([['pm-project', { pm: 'pm-dudu' }]]);
+  const execCalls = [];
+  const sentMessages = [];
+  let remoteOldPm = false;
+  let globalAdvisor = { profile: 'opus-high', max_calls: 2 };
+  let projectOverride = null;
+  const profilesList = [
+    { name: 'opus-high', kind: 'claude', model: 'opus', effort: 'high' },
+    { name: 'fable', kind: 'claude', model: 'fable', effort: 'high' },
+    { name: 'neon', kind: 'agy', model: 'gemini-4-neon', effort: 'high' },
+  ];
+  const buildAdvisorPayload = () => {
+    const effProfile = projectOverride && projectOverride.profile !== null ? projectOverride.profile : globalAdvisor.profile;
+    const effMc = projectOverride && projectOverride.max_calls !== null ? projectOverride.max_calls : globalAdvisor.max_calls;
+    const source = !effProfile ? 'none' : projectOverride ? 'project' : 'global';
+    return {
+      global: { ...globalAdvisor },
+      project: projectOverride ? { ...projectOverride } : null,
+      effective: { profile: effProfile, max_calls: effMc, source },
+      available_profiles: profilesList,
+    };
+  };
+  const buildStatePayload = () => {
+    const adv = buildAdvisorPayload();
+    return {
+      lang: 'zh',
+      home: '/here',
+      advisor: adv.global,
+      profiles: profilesList,
+      pms: [{
+        name: 'pm-dudu', slug: 'dudu', project: 'dudu', repo: '/work/dudu',
+        folders: [{ path: '/work/dudu', alias: 'dudu', git: true, default_branch: 'main' }],
+        pane: 'hc:tpm', runtime: 'hc', status: 'idle',
+        advisor: { ...adv.effective, override: adv.project },
+      }],
+      tasks: [],
+      events: [],
+    };
+  };
+
+  const changeView = await import('./change_view.js');
+  const searchMod = await import('./search.js');
+  const stepsView = await import('./steps.js');
+  const stubs = {
+    View: class {},
+    div: () => makeNode('div'),
+    svg: () => makeNode('svg'),
+    image: () => makeNode('image'),
+    v_flex: () => makeNode('v_flex'),
+    h_flex: () => makeNode('h_flex'),
+    TextView: { markdown: id => makeNode('md', id), html: id => makeNode('html', id) },
+    TextareaState: { new: () => makeBox() },
+    Textarea: { new: () => makeNode('textarea') },
+    InputState: { new: () => makeBox() },
+    Input: { new: () => makeNode('input') },
+    ScrollHandle: { new: () => ({ scroll_to_item() {}, scroll_to_bottom() {} }) },
+    Scrollbar: { vertical: () => makeNode('scrollbar') },
+    Popup: { new: (id, trigger) => { const p = makeNode('popup', id); p.child(trigger); return p; } },
+    theme: () => curTheme,
+    home: () => '/Users/tester',
+    appHome: () => '/app',
+    readTextFile: async () => '',
+    writeTextFile: async () => {},
+    watchFolder: () => new Promise(() => {}),
+    nextCommand: () => new Promise(() => {}),
+    layout: () => ({ id: 'pm-stage', active: 'pm-project', children: [{ id: 'pm-project' }] }),
+    run: () => {},
+    terminals: () => [{ address: 'tpm', state: 'live', labels: { pm: 'dudu' } }],
+    agents: () => [],
+    panes: () => [{ terminal: 'tpm' }],
+    spaces: () => [],
+    shared: k => sharedMap.get(k),
+    setShared: (k, v) => sharedMap.set(k, v),
+    props: () => ({}),
+    openOverlay: () => {},
+    closeOverlay: () => {},
+    pickFolder: async () => null,
+    appWindow: () => ({ platform: 'macos' }),
+    execPython: async (_exec, argv, opts) => stubs.exec('python3', argv, opts),
+    createErrorLogger: () => () => {},
+    exec: async (cmd, args, opts = {}) => {
+      execCalls.push({ cmd, args: [...(args || [])], opts: { ...opts } });
+      const joined = (args || []).join(' ');
+      if (joined.includes('advise') && joined.includes('config')) {
+        if (opts.on && remoteOldPm) {
+          return { code: 2, stdout: '', stderr: "pm.py: error: invalid choice: 'config'" };
+        }
+        const isProject = joined.includes('--project');
+        if (joined.includes('--clear')) {
+          if (isProject) projectOverride = null;
+          else globalAdvisor = { profile: '', max_calls: 2 };
+        } else if (!joined.includes('--show')) {
+          const profMatch = joined.match(/--profile\s+['"]?([^\s'"]+)/);
+          const mcMatch = joined.match(/--max-calls\s+['"]?(\d+)/);
+          if (isProject) {
+            const next = projectOverride ? { ...projectOverride } : { profile: null, max_calls: null };
+            if (profMatch) next.profile = profMatch[1] === 'off' ? '' : profMatch[1];
+            if (mcMatch) next.max_calls = Number(mcMatch[1]);
+            projectOverride = next;
+          } else {
+            if (profMatch) globalAdvisor.profile = profMatch[1] === 'off' ? '' : profMatch[1];
+            if (mcMatch) globalAdvisor.max_calls = Number(mcMatch[1]);
+          }
+        }
+        return { code: 0, stdout: JSON.stringify(buildAdvisorPayload()), stderr: '' };
+      }
+      if (joined.includes(' state') || args?.includes('state')) {
+        return { code: 0, stdout: JSON.stringify(buildStatePayload()), stderr: '' };
+      }
+      if (joined.includes('events')) {
+        return { code: 0, stdout: JSON.stringify({ events: [], from: 0, offset: 0, earlier: false }), stderr: '' };
+      }
+      return { code: 0, stdout: '{}', stderr: '' };
+    },
+    ...model, ...changeView, ...searchMod, ...stepsView,
+  };
+
+  const PmProject = new Function(...Object.keys(stubs), bodySrc)(...Object.values(stubs));
+  const prevStorage = globalThis.localStorage;
+  const storeMap = new Map();
+  globalThis.localStorage = { getItem: k => storeMap.get(k) ?? null, setItem: (k, v) => storeMap.set(k, String(v)), removeItem: k => storeMap.delete(k) };
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    bind_keys() {},
+    spawn: fn => fn(cx),
+    timer: { after: () => {}, every: () => {} },
+    notify() {},
+    stop_propagation() {},
+  };
+
+  try {
+    const view = new PmProject();
+    view.init({}, cx);
+    view.viewWidth = 1160;
+    view.wide = true;
+    view.say = text => { sentMessages.push(text); return true; };
+    await new Promise(r => setTimeout(r, 20));
+    nodes.clear();
+    view.render(cx);
+
+    // 1) Header bar shows current effective advisor profile (`opus-high`) in Plan B micro-surface style
+    assert.equal(nodes.has('pm-header-advisor'), true);
+    assert.ok(nodes.get('pm-header-advisor').allTexts().includes('opus-high'));
+
+    // 2) Typing `/` opens slash menu with PmSlashOpen context; IME composing keys are strictly ignored
+    view.input.__focus(cx);
+    view.input.__type(' /adv', cx);
+    nodes.clear();
+    view.render(cx);
+    assert.equal(nodes.get('say')?.ctx, 'PmSlashOpen');
+    assert.deepEqual([view.slash.start, view.slash.end, view.slash.query], [1, 5, 'adv']);
+    assert.equal(nodes.has('say-slash-card'), true);
+    assert.ok(nodes.get('say-slash-row-0').allTexts().includes('/advisor'));
+    assert.ok(nodes.get('say-slash-row-1').allTexts().includes('/advise'));
+
+    // IME composing Enter/Down/Escape must NOT move, accept, or submit
+    const sayNode = nodes.get('say');
+    sayNode.actions.get('pm-slash-down')({ is_composing: true }, cx);
+    assert.equal(view.slash?.index, 0, 'IME composing down must not move slash selection');
+    sayNode.actions.get('pm-slash-accept')({ is_composing: true }, cx);
+    assert.equal(view.advisorOpen, false, 'IME composing enter must not trigger /advisor');
+    view.input.__submit({ keyCode: 229 }, cx);
+    assert.equal(view.advisorOpen, false, 'IME keyCode 229 submit must not trigger /advisor');
+    assert.equal(sentMessages.length, 0);
+
+    // Arrow down wraps to `/advise`, Tab completes `/advise ` and closes slash menu
+    sayNode.actions.get('pm-slash-down')({}, cx);
+    assert.equal(view.slash?.index, 1);
+    await Promise.resolve();
+    sayNode.keyDowns[0]({ keystroke: 'tab' }, cx);
+    await Promise.resolve();
+    assert.equal(view.input.value(), '/advise ');
+    assert.equal(view.slash, null);
+
+    // Submitting `/advise ` without question shows warning feedback without sending to PM
+    view.sendMain(cx);
+    assert.equal(sentMessages.length, 0);
+    assert.equal(view.pmActionFeedback?.tone, 'warn');
+
+    // Submitting `/advise 对比双写和单写架构` sends structured advisor consultation instruction to PM and clears composer
+    view.input.__type('/advise 对比双写和单写架构', cx);
+    view.sendMain(cx);
+    assert.equal(sentMessages.length, 1);
+    assert.ok(sentMessages[0].includes('pm.py advise --pm'));
+    assert.ok(sentMessages[0].includes('对比双写和单写架构'));
+    assert.equal(view.input.value(), '');
+    assert.equal(view.pmActionFeedback?.action, 'advise');
+    assert.equal(view.pmActionFeedback?.tone, 'info');
+
+    // 3) Selecting `/advisor` from slash menu opens Advisor popover and clears composer
+    view.input.__type('/adviso', cx);
+    nodes.clear();
+    view.render(cx);
+    assert.equal(nodes.has('say-slash-card'), true);
+    nodes.get('say').actions.get('pm-slash-accept')({}, cx);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(view.advisorOpen, true);
+    assert.equal(view.input.value(), '', '/advisor must clear composer');
+
+    // Render Advisor popover (dark + zh), select `fable` + bump max_calls to 3 for `仅本项目`, save via local pm.py advise config
+    nodes.clear();
+    view.render(cx);
+    assert.equal(nodes.has('pm-advisor-popover'), true);
+    assert.ok(nodes.get('advisor-scope-project').allTexts().includes('仅本项目'));
+    assert.ok(nodes.get('advisor-scope-global').allTexts().includes('全局默认'));
+    assert.ok(nodes.get('advisor-profile-header').allTexts().includes('顾问模型 · 3'));
+    assert.equal(nodes.get('advisor-profile-list').maxH, 340);
+    assert.equal(nodes.get('advisor-opt-fable').minH, 28);
+    assert.equal(nodes.has('advisor-profile-scroll-hint'), false, '3 profiles fit without scroll hint');
+
+    // When 10 profiles are present, header shows total count and scroll hint appears when overflowing
+    const tenProfiles = [
+      ...profilesList,
+      ...Array.from({ length: 7 }, (_, i) => ({
+        name: `prof-${i + 4}`, kind: 'claude', model: 'opus', effort: 'high',
+      })),
+    ];
+    const savedLive = view.advisorLive;
+    view.advisorLive = { ...savedLive, profiles: tenProfiles };
+    view.viewHeight = 560;
+    nodes.clear();
+    view.render(cx);
+    assert.ok(nodes.get('advisor-profile-header').allTexts().includes('顾问模型 · 10'));
+    assert.equal(nodes.get('advisor-profile-list').maxH, 240);
+    assert.equal(nodes.has('advisor-profile-scroll-hint'), true);
+    assert.ok(nodes.get('advisor-profile-scroll-hint').allTexts().includes('↓ 滚动查看更多（共 10 个）'));
+    view.state.lang = 'en';
+    nodes.clear();
+    view.render(cx);
+    assert.ok(nodes.get('advisor-profile-header').allTexts().includes('Advisor model · 10'));
+    assert.ok(nodes.get('advisor-profile-scroll-hint').allTexts().includes('↓ Scroll for more (10 total)'));
+    view.state.lang = 'zh';
+    view.advisorLive = savedLive;
+    view.viewHeight = 720;
+    nodes.clear();
+    view.render(cx);
+
+    nodes.get('advisor-opt-fable').clicks({ stop_propagation() {} }, cx);
+    nodes.clear();
+    view.render(cx);
+    nodes.get('advisor-max-inc').clicks({ stop_propagation() {} }, cx);
+    assert.equal(view.advisorDraftMaxCalls, 3);
+    nodes.clear();
+    view.render(cx);
+    execCalls.length = 0;
+    nodes.get('advisor-save-btn').clicks({ stop_propagation() {} }, cx);
+    await new Promise(r => setTimeout(r, 25));
+
+    const localWrite = execCalls.find(c => c.args.join(' ').includes('advise') && c.args.join(' ').includes('--profile'));
+    assert.ok(localWrite, 'local save invoked pm.py advise config');
+    assert.ok(localWrite.args.includes('--project') && localWrite.args.includes('dudu'));
+    assert.ok(localWrite.args.includes('fable') && localWrite.args.includes('3'));
+    assert.equal(view.advisorOpen, false, 'popover closes after successful save');
+    assert.equal(view.pmActionFeedback?.action, 'advisor');
+
+    // Header reflects updated project override (`fable` + override dot)
+    nodes.clear();
+    view.render(cx);
+    assert.ok(nodes.get('pm-header-advisor').allTexts().includes('fable'));
+    assert.equal(nodes.has('pm-header-advisor-dot'), true);
+
+    // 4) Switch to Global scope & clear project override; also verify light theme + English
+    curTheme = {
+      canvas: '#fafafa', surface: '#ffffff', raised: '#f1f2f5', popover: '#ffffff', background: '#fafafa',
+      foreground: '#18181b', muted: '#52525b', dim: '#71717a', border: '#e4e4e7', hover: '#f4f4f5',
+      accent: '#2563eb', blocked: '#dc2626', solid: '#2563eb', solid_foreground: '#ffffff',
+    };
+    view.state.lang = 'en';
+    view.openAdvisorPopover(cx);
+    await new Promise(r => setTimeout(r, 15));
+    nodes.clear();
+    view.render(cx);
+    assert.ok(nodes.get('advisor-clear-btn').allTexts().includes('Clear override'));
+    nodes.get('advisor-clear-btn').clicks({ stop_propagation() {} }, cx);
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(projectOverride, null, 'Clear override removed project override');
+
+    // 5) Remote project (`remote-a`): save passes `{ on: 'remote-a' }` via remotePmArgv, and split header-block `toggle-advisor` works
+    sharedMap.set('pm-project', { pm: 'remote-a/pm-dudu', machine: 'remote-a' });
+    view.render(cx);
+    await new Promise(r => setTimeout(r, 20));
+    view.state = buildStatePayload();
+    view.stateFor = 'remote-a';
+    view.handleHeaderAction({ kind: 'toggle-advisor' }, cx);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(view.advisorOpen, true);
+    nodes.clear();
+    view.render(cx);
+    nodes.get('advisor-scope-global').clicks({ stop_propagation() {} }, cx);
+    nodes.clear();
+    view.render(cx);
+    nodes.get('advisor-opt-neon').clicks({ stop_propagation() {} }, cx);
+    nodes.clear();
+    view.render(cx);
+    execCalls.length = 0;
+    nodes.get('advisor-save-btn').clicks({ stop_propagation() {} }, cx);
+    await new Promise(r => setTimeout(r, 25));
+    const remoteWrite = execCalls.find(c => c.opts?.on === 'remote-a' && c.args.join(' ').includes('advise') && c.args.join(' ').includes('neon'));
+    assert.ok(remoteWrite, 'remote save executed pm.py advise config on target machine remote-a');
+    assert.equal(globalAdvisor.profile, 'neon');
+
+    // 6) Old remote pm.py gracefully shows unsupported hint instead of crashing
+    remoteOldPm = true;
+    view.openAdvisorPopover(cx);
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(view.advisorUnsupported.includes('remote-a'));
+    view.escape({ keystroke: 'escape' }, cx);
+    assert.equal(view.advisorOpen, false, 'Esc closes Advisor popover');
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('Floating selection quote bar & inline remark model: resolveSelectionAnchor, viewport clamping, flip-below, fallback & composerEnterAction', () => {
+  const {
+    SELECTION_BAR_WIDTH, SELECTION_BAR_HEIGHT, INLINE_REMARK_EST_HEIGHT, INLINE_REMARK_MAX_GROW_HEIGHT,
+    resolveSelectionAnchor, floatingOverlayPosition, selectionToolbarState, createInlineRemarkState, composerEnterAction,
+  } = model;
+
+  // 1) Native TextView selection.position (window px) translated into container-local layout px (zoom = 1 and zoom = 1.25)
+  const convBounds = { x: 240, y: 52, width: 760, height: 640 };
+  const a1 = resolveSelectionAnchor({ position: { x: 540, y: 210 } }, { containerBounds: convBounds, zoom: 1 });
+  assert.deepEqual(a1, { x: 300, y: 158, width: 0, height: 0, source: 'selection-position' });
+
+  const aZoom = resolveSelectionAnchor({ position: { x: 490, y: 177 } }, { containerBounds: convBounds, zoom: 1.25 });
+  assert.deepEqual(aZoom, { x: 200, y: 100, width: 0, height: 0, source: 'selection-position' });
+
+  // 2) Bounds fallback (local & window-space) and pointer fallback; null when no coords exist (Cmd+A select-all)
+  const aBounds = resolveSelectionAnchor({ bounds: { x: 100, y: 180, width: 80, height: 20 } });
+  assert.deepEqual(aBounds, { x: 140, y: 180, width: 80, height: 20, source: 'selection-bounds' });
+  const aWinBounds = resolveSelectionAnchor(
+    { bounds: { x: 340, y: 232, width: 80, height: 20 }, boundsSpace: 'window' },
+    { containerBounds: convBounds, zoom: 1 },
+  );
+  assert.deepEqual(aWinBounds, { x: 140, y: 180, width: 80, height: 20, source: 'selection-bounds' });
+  const aPtr = resolveSelectionAnchor({}, { containerBounds: convBounds, pointer: { localX: 250, localY: 190 }, zoom: 1 });
+  assert.deepEqual(aPtr, { x: 250, y: 190, width: 0, height: 0, source: 'pointer' });
+  assert.equal(resolveSelectionAnchor({}, { containerBounds: convBounds }), null);
+  assert.equal(resolveSelectionAnchor({ position: { x: 540, y: 210 } }, {}), null, 'raw window position without containerBounds waits for bounds instead of misplacing');
+
+  // 3) selectionToolbarState carries position + resolved anchor when opts passed
+  const barState = selectionToolbarState(
+    { text: 'selected text', position: { x: 540, y: 210 } },
+    { key: 'pm:1', kind: 'pm', author: 'PM', time: '10:00' },
+    { containerBounds: convBounds, zoom: 1 },
+  );
+  assert.deepEqual(barState.position, { x: 540, y: 210 });
+  assert.deepEqual(barState.anchor, a1);
+
+  // 4) floatingOverlayPosition: centered above selection, left/right clamping, top flip-below, bottom composer clearance
+  const vp = { width: 760, height: 640, topInset: 8, bottomInset: 78, margin: 10 };
+  const mid = floatingOverlayPosition(a1, { width: SELECTION_BAR_WIDTH, height: SELECTION_BAR_HEIGHT }, vp, { gapAbove: 16, gapBelow: 14 });
+  assert.equal(mid.placement, 'above');
+  assert.equal(mid.left, Math.round(300 - SELECTION_BAR_WIDTH / 2));
+  assert.equal(mid.top, Math.round(158 - 16 - SELECTION_BAR_HEIGHT));
+  assert.equal(mid.clampedX, false);
+  assert.equal(mid.clampedY, false);
+
+  const leftEdge = floatingOverlayPosition({ x: 8, y: 200 }, { width: SELECTION_BAR_WIDTH, height: SELECTION_BAR_HEIGHT }, vp);
+  assert.equal(leftEdge.left, 10, 'clamps left edge to viewport margin');
+  assert.equal(leftEdge.clampedX, true);
+
+  const rightEdge = floatingOverlayPosition({ x: 755, y: 200 }, { width: SELECTION_BAR_WIDTH, height: SELECTION_BAR_HEIGHT }, vp);
+  assert.equal(rightEdge.left, 760 - SELECTION_BAR_WIDTH - 10, 'clamps right edge inside viewport');
+  assert.equal(rightEdge.clampedX, true);
+
+  const topEdge = floatingOverlayPosition({ x: 300, y: 18 }, { width: SELECTION_BAR_WIDTH, height: SELECTION_BAR_HEIGHT }, vp, { gapAbove: 16, gapBelow: 14 });
+  assert.equal(topEdge.placement, 'below', 'flips below selection when top room is insufficient');
+  assert.equal(topEdge.top, 32);
+
+  const nearBottom = floatingOverlayPosition({ x: 300, y: 610 }, { width: SELECTION_BAR_WIDTH, height: SELECTION_BAR_HEIGHT }, vp, { gapAbove: 16, gapBelow: 14 });
+  assert.ok(nearBottom.top + SELECTION_BAR_HEIGHT <= vp.height - vp.bottomInset, 'keeps bar clear of bottom composer');
+
+  // Floating remark popover: uses bottom anchor when plenty of room above, flips below near top, clamps horizontally
+  const remarkVp = { width: 760, height: 640, topInset: 8, bottomInset: 12, margin: 12 };
+  const remAbove = floatingOverlayPosition({ x: 380, y: 420 }, { width: 380, height: INLINE_REMARK_EST_HEIGHT }, remarkVp, { gapAbove: 14, gapBelow: 14, maxHeight: INLINE_REMARK_MAX_GROW_HEIGHT });
+  assert.equal(remAbove.placement, 'above');
+  assert.equal(remAbove.useBottom, true, 'pins bottom edge above selection when ample headroom for auto-grow');
+  assert.equal(remAbove.bottom, 640 - (420 - 14));
+
+  const remTop = floatingOverlayPosition({ x: 740, y: 80 }, { width: 380, height: INLINE_REMARK_EST_HEIGHT }, remarkVp, { gapAbove: 14, gapBelow: 14, maxHeight: INLINE_REMARK_MAX_GROW_HEIGHT });
+  assert.equal(remTop.placement, 'below', 'flips remark popover below selection near top edge');
+  assert.equal(remTop.useBottom, false);
+  assert.equal(remTop.left, 760 - 380 - 12, 'clamps remark popover right edge');
+  assert.ok(remTop.top >= remarkVp.topInset && remTop.top + INLINE_REMARK_EST_HEIGHT <= remarkVp.height - remarkVp.bottomInset);
+
+  // 5) createInlineRemarkState selection anchorKind vs fallback
+  const selRemark = createInlineRemarkState(
+    { id: 'q1', targetKey: 'pm:1', author: 'PM', time: '10:00', text: 'excerpt', scope: 'selection', exact: true },
+    { anchorKind: 'selection', anchorPoint: a1 },
+  );
+  assert.equal(selRemark.anchorKind, 'selection');
+  assert.deepEqual(selRemark.anchorPoint, a1);
+  const selFallback = createInlineRemarkState(
+    { id: 'q2', targetKey: 'pm:1', author: 'PM', time: '10:00', text: 'excerpt', scope: 'selection', exact: true },
+    { anchorKind: 'selection' },
+  );
+  assert.equal(selFallback.anchorKind, 'message', 'selection remark without coordinates safely falls back to message anchor');
+
+  // 6) composerEnterAction: empty text + pending quotes sends on plain Enter, respects Shift+Enter, IME & guards
+  assert.equal(composerEnterAction({ keystroke: 'enter' }, { enabled: true, text: '   ', quotesCount: 1 }), 'send');
+  assert.equal(composerEnterAction({ type: 'submit', shift: false }, { enabled: true, text: '', quotesCount: 2 }), 'send');
+  assert.equal(composerEnterAction({ keystroke: 'enter' }, { enabled: true, text: '', quotesCount: 0, filesCount: 0 }), 'ignore');
+  assert.equal(composerEnterAction({ keystroke: 'shift-enter' }, { enabled: true, text: '', quotesCount: 1 }), 'newline');
+  assert.equal(composerEnterAction({ keystroke: 'enter', modifiers: { shift: true } }, { enabled: true, text: '', quotesCount: 1 }), 'newline');
+  assert.equal(composerEnterAction({ type: 'submit', shift: true }, { enabled: true, text: '', quotesCount: 1 }), 'newline');
+  assert.equal(composerEnterAction({ keystroke: 'enter', is_composing: true }, { enabled: true, text: '', quotesCount: 1 }), 'ignore');
+  assert.equal(composerEnterAction({ keystroke: 'enter', keyCode: 229 }, { enabled: true, text: '', quotesCount: 1 }), 'ignore');
+  assert.equal(composerEnterAction({ type: 'submit', isComposing: true }, { enabled: true, text: '', quotesCount: 1 }), 'ignore');
+  assert.equal(composerEnterAction({ keystroke: 'enter' }, { enabled: true, text: '', quotesCount: 1, inlineRemarkOpen: true }), 'ignore');
+  assert.equal(composerEnterAction({ keystroke: 'enter' }, { enabled: true, text: '', quotesCount: 1, consumedKey: true }), 'ignore');
+  assert.equal(composerEnterAction({ keystroke: 'enter' }, { enabled: false, text: '', quotesCount: 1 }), 'ignore');
+});
+
+test('PmProject UI: floating selection quote bar near selection (clamped/flipped/scroll-hide/fallback), floating remark, Enter auto-focuses main composer & second Enter sends empty-text With-reply stack', async () => {
+  const prevStorage = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+  };
+  try {
+    const nodes = new Map();
+    const makeEl = () => {
+      const rec = {
+        id: '', texts: [], kids: [], clicks: null, hovers: [], keyDowns: [],
+        mouseDowns: [], mouseMoves: [], mouseUps: [], windowMouseUps: [],
+        mouseDownOuts: [], wheels: [], sizeChanges: [],
+        left: undefined, top: undefined, bottom: undefined, isAbsolute: false,
+      };
+      const allTexts = r => [...r.texts, ...r.kids.flatMap(allTexts)];
+      rec.allTexts = () => allTexts(rec);
+      const proxy = new Proxy(function () {}, {
+        get: (_, key) => {
+          if (key === Symbol.toPrimitive) return () => 0;
+          if (key === '__rec') return rec;
+          return (...args) => {
+            if (key === 'id') { rec.id = String(args[0]); nodes.set(rec.id, rec); }
+            else if (key === 'child') {
+              if (typeof args[0] === 'string') rec.texts.push(args[0]);
+              else if (args[0]?.__rec) rec.kids.push(args[0].__rec);
+            } else if (key === 'content' && args[0]?.__rec) {
+              rec.kids.push(args[0].__rec);
+            } else if (key === 'children' && Array.isArray(args[0])) {
+              for (const k of args[0]) {
+                if (typeof k === 'string') rec.texts.push(k);
+                else if (k?.__rec) rec.kids.push(k.__rec);
+              }
+            } else if (key === 'left') { rec.left = args[0]; }
+            else if (key === 'top') { rec.top = args[0]; }
+            else if (key === 'bottom') { rec.bottom = args[0]; }
+            else if (key === 'absolute') { rec.isAbsolute = true; }
+            else if (key === 'on_click') { rec.clicks = args[0]; }
+            else if (key === 'on_hover') { rec.hovers.push(args[0]); }
+            else if (key === 'on_key_down') { rec.keyDowns.push(args[0]); }
+            else if (key === 'on_mouse_down') { rec.mouseDowns.push(args); }
+            else if (key === 'on_mouse_move') { rec.mouseMoves.push(args[0]); }
+            else if (key === 'on_mouse_up') { rec.mouseUps.push(args); }
+            else if (key === 'on_window_mouse_up') { rec.windowMouseUps.push(args); }
+            else if (key === 'on_mouse_down_out') { rec.mouseDownOuts.push(args[0]); }
+            else if (key === 'on_scroll_wheel') { rec.wheels.push(args[0]); }
+            else if (key === 'on_size_change') { rec.sizeChanges.push(args[0]); }
+            else if (key === 'when') { if (args[0]) args[1](proxy); }
+            return proxy;
+          };
+        },
+        apply: () => proxy,
+      });
+      return proxy;
+    };
+    const makeBox = () => {
+      let val = '';
+      let focused = 0;
+      const handlers = {};
+      return {
+        set_auto_grow() {}, set_soft_wrap() {}, set_rows() {},
+        on(ev, fn) { (handlers[ev] ||= []).push(fn); },
+        value: () => val,
+        content: () => ({ text: val, tokens: [] }),
+        set_value: next => { val = typeof next === 'string' ? next : String(next?.text || ''); },
+        set_selected_range() {},
+        focus() { focused++; for (const fn of handlers.focus || []) fn({}, cx); },
+        blur() { for (const fn of handlers.blur || []) fn({}, cx); },
+        __focusCount: () => focused,
+        __type(next) { val = next; for (const fn of handlers.change || []) fn({}, cx); },
+        __submit(ev = {}) { for (const fn of handlers.submit || []) fn(ev, cx); },
+      };
+    };
+    const darkTheme = {
+      canvas: '#121417', background: '#17191d', surface: '#1e2127', popover: '#22262e', raised: '#252932',
+      hover: '#2c313b', border: '#343a46', input: '#3e4654', foreground: '#eef1f6', muted: '#9aa4b2',
+      dim: '#6c7584', accent: '#58a6ff', solid: '#eef1f6', solid_foreground: '#121417', blocked: '#f87171',
+    };
+    const sentCmds = [];
+    const scrolledTo = [];
+    const timers = [];
+    let notifyCount = 0;
+    const stubs = {
+      View: class {}, ...model,
+      div: makeEl, v_flex: makeEl, h_flex: makeEl, svg: makeEl, image: makeEl,
+      TextView: { markdown: (id, md) => makeEl().id(id).child(String(md || '')), html: (id, html) => makeEl().id(id).child(String(html || '')) },
+      TextareaState: { new: () => makeBox() },
+      Textarea: { new: () => makeEl() },
+      Popup: { new: (id, trigger) => makeEl().id(id).child(trigger) },
+      InputState: { new: () => makeBox() },
+      Input: { new: () => makeEl() },
+      ScrollHandle: { new: () => ({ scroll_to_item: i => scrolledTo.push(i) }) },
+      Scrollbar: { vertical: id => makeEl().id(`scrollbar:${id}`) },
+      theme: () => darkTheme,
+      home: () => '/Users/me', appHome: () => '/app',
+      exec: async (_cmd, args) => {
+        if (args.includes('send')) {
+          sentCmds.push(args);
+          return { code: 0, stdout: JSON.stringify({ ok: true, id: `msg-${sentCmds.length}`, sent_at: '2026-11-30 10:55:00' }), stderr: '' };
+        }
+        return { code: 0, stdout: '{}', stderr: '' };
+      },
+      execPython: async (_exec, argv) => {
+        if (argv.includes('send')) {
+          sentCmds.push(argv);
+          return { code: 0, stdout: JSON.stringify({ ok: true, id: `msg-${sentCmds.length}`, sent_at: '2026-11-30 10:55:00' }), stderr: '' };
+        }
+        return { code: 0, stdout: '{}', stderr: '' };
+      },
+      readTextFile: async () => '', writeTextFile: async () => {},
+      watchFolder: async () => new Promise(() => {}), nextCommand: async () => new Promise(() => {}),
+      layout: () => ({ type: 'stack', id: 'pm-stage', active: 'pm-project', children: [] }),
+      run: () => {},
+      terminals: () => [{ address: 't1', state: 'live', labels: { pm: 'dudu' }, turn: 1 }],
+      agents: () => [], panes: () => [{ terminal: 't1' }], spaces: () => [],
+      shared: () => ({ pm: 'pm-dudu' }), setShared: () => {},
+      props: () => ({ body: true }), openOverlay: () => '', closeOverlay: () => {}, pickFolder: async () => null,
+      settings: () => ({ zoom: 1 }),
+      appWindow: () => ({ visible: true, platform: 'macos' }),
+      window: () => ({ visible: true }),
+      renderThreadChangeView: () => makeEl(), renderStepsCard: () => makeEl(), renderDepsCard: () => makeEl(),
+      ...searchMod, localStorage: globalThis.localStorage,
+    };
+    const src = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+      .replace(/^import[\s\S]*?;\n/gm, '')
+      .replace(/export default class PmProject/, 'class PmProject') + '\nreturn PmProject;';
+    const PmProject = new Function(...Object.keys(stubs), src)(...Object.values(stubs));
+    const today = '2026-11-30';
+    const at = t => `${today} ${t}`;
+    const cx = {
+      notify: () => { notifyCount++; },
+      stop_propagation: () => {},
+      phase: () => 'event',
+      focus_handle: () => ({ focus() {} }),
+      bind_keys: () => {},
+      read_from_clipboard: () => '',
+      timer: {
+        after: (_ms, fn) => { const item = { fn, cancelled: false }; timers.push(item); return { cancel() { item.cancelled = true; } }; },
+        every: () => ({ cancel() {} }),
+      },
+      spawn: fn => Promise.resolve(fn(cx)),
+    };
+    const flushTimers = () => {
+      while (timers.length) {
+        const next = timers.shift();
+        if (!next.cancelled) next.fn(cx);
+      }
+    };
+
+    const view = new PmProject();
+    view.init({ body: true }, cx);
+    timers.length = 0;
+    const pmText = '#479 的输入框链接胶囊已完成，刚提交时还没带上补充的 MobileWorkbenchSheet 两项小修（MEMORY.md 和 Library 图片预览），已通知 Leo 一并补上。';
+    const pmKey = `pm:${at('10:50:00')}:`;
+    Object.assign(view, {
+      pmName: 'pm-dudu', machine: '', stateFor: '', logSlug: 'dudu', lang: 'zh',
+      state: {
+        lang: 'zh',
+        pms: [{ name: 'pm-dudu', project: 'dudu', title: 'dudu', slug: 'dudu', repo: '/repo', pane: 'hc:t1', runtime: 'hc', status: 'live' }],
+        tasks: [],
+      },
+      events: [
+        { at: at('10:49:00'), type: 'user', text: '看看进度' },
+        { at: at('10:50:00'), type: 'pm', text: pmText },
+      ],
+      pending: [], viewWidth: 1000, viewHeight: 700, tall: 620, high: 640, mainKey: 'pm:pm-dudu',
+      onStage: true, refresh: () => {}, readLog: () => {},
+    });
+    const rerender = () => { nodes.clear(); view.render(cx); };
+    rerender();
+
+    // Simulate layout size and mouse interaction inside pm-conv-pane (offset by sidebar x=240, header y=52)
+    const convPane = nodes.get('pm-conv-pane');
+    assert.ok(convPane, 'pm-conv-pane container rendered');
+    convPane.sizeChanges.forEach(fn => fn({ width: 760, height: 640 }, cx));
+    const convBounds = { x: 240, y: 52, width: 760, height: 640 };
+    convPane.mouseMoves.forEach(fn => fn({
+      position: { x: 540, y: 210 },
+      local_position: { x: 300, y: 158 },
+      bounds: convBounds,
+    }, cx));
+
+    // (1) TextView emits native selection.position -> `❞ ×` floats directly above the selection, NOT in bottom-right footer!
+    const source = { key: pmKey, kind: 'pm', author: 'PM', at: at('10:50:00'), time: '10:50', rawText: pmText };
+    view.onTextSelection(source, { text: 'MobileWorkbenchSheet 两项小修', position: { x: 540, y: 210 } }, cx);
+    rerender();
+    const floatBar = nodes.get('selection-quote-float');
+    assert.ok(floatBar, 'selection bar floats inside pm-conv-pane near selection');
+    assert.equal(floatBar.isAbsolute, true);
+    assert.equal(floatBar.left, Math.round(300 - model.SELECTION_BAR_WIDTH / 2));
+    assert.equal(floatBar.top, Math.round(158 - 16 - model.SELECTION_BAR_HEIGHT));
+
+    // Near top-right edge -> clamps right edge and flips below selection so it never clips
+    view.onTextSelection(source, { text: 'MEMORY.md', position: { x: 995, y: 66 } }, cx);
+    rerender();
+    const edgeBar = nodes.get('selection-quote-float');
+    assert.ok(edgeBar, 'edge selection still renders floating bar');
+    assert.equal(edgeBar.left, 760 - model.SELECTION_BAR_WIDTH - 10, 'clamped to right viewport margin');
+    assert.ok(edgeBar.top > 14, 'flipped below selection near top edge');
+
+    // Timeline scroll hides the floating selection bar and notifies UI immediately
+    const nBeforeScroll = notifyCount;
+    nodes.get('pm-project-timeline').wheels.forEach(fn => fn({ delta: { y: 36 } }, cx));
+    assert.equal(view.selectionBar, null, 'scrolling hides selection bar');
+    assert.ok(notifyCount > nBeforeScroll, 'scrolling triggers immediate re-render when hiding selection bar');
+
+    // Selection firing BEFORE mouse-up still resolves float coordinates on window mouse-up
+    view._convBounds = null;
+    view._lastConvPointer = null;
+    view.onTextSelection(source, { text: 'Library 图片预览', position: { x: 500, y: 260 } }, cx);
+    assert.equal(view.selectionBar.anchor, undefined, 'waits when container bounds not yet known');
+    rerender();
+    assert.equal(nodes.has('selection-quote-float'), false, 'falls back safely before bounds arrive');
+    assert.equal(nodes.has('selection-quote-bar'), true, 'fallback bar still accessible in footer');
+    nodes.get('pm-conv-pane').windowMouseUps.forEach(([_btn, fn]) => fn({
+      position: { x: 500, y: 260 },
+      local_position: { x: 260, y: 208 },
+      bounds: convBounds,
+    }, cx));
+    assert.deepEqual(view.selectionBar.anchor, { x: 260, y: 208, width: 0, height: 0, source: 'selection-position' });
+
+    // (2) Clicking `❞` opens floating inline remark popover right near the selection (clamped to viewport)
+    rerender();
+    assert.ok(nodes.get('selection-quote-float'), 'selection bar now floating near selection');
+    view.settle = 0;
+    view.rise = 88;
+    nodes.get('selection-quote-btn').clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    assert.equal(view.selectionBar, null, 'selection bar closes when remark popover opens');
+    assert.equal(view.inlineRemark?.anchorKind, 'selection');
+    assert.deepEqual(view.inlineRemark?.anchorPoint, { x: 260, y: 208, width: 0, height: 0, source: 'selection-position' });
+    rerender();
+    const floatRemark = nodes.get('inline-remark-float');
+    assert.ok(floatRemark, 'selection remark popover floats near selection');
+    assert.equal(floatRemark.isAbsolute, true);
+    assert.ok(floatRemark.left >= 12 && floatRemark.left <= 760 - 380 - 12, 'floating remark clamped horizontally');
+
+    // (3) Enter in floating remark stages into With-reply chip stack, auto-focuses bottom composer WITHOUT scrolling,
+    //     does NOT send on 1st Enter, and 2nd Enter with empty bottom composer sends immediately!
+    view.inlineRemarkInput.__type('这两个小修合入后同步验证一下');
+    rerender();
+    scrolledTo.length = 0;
+    const focusBeforeCommit = view.input.__focusCount();
+    nodes.get('inline-remark-popover').keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    // Even if composer receives the same Enter synchronously in the same tick, consumed guard prevents premature send!
+    nodes.get('say').keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    view.input.__submit({ shift: false });
+    assert.equal(sentCmds.length, 0, '1st Enter stages only and never double-sends in same tick');
+    assert.equal(view.inlineRemark, null, 'floating remark closed');
+    assert.equal(view.quotes.length, 1, 'remark staged into bottom With-reply stack');
+    assert.equal(view.quotes[0].reply, '这两个小修合入后同步验证一下');
+    assert.equal(view.input.value(), '', 'bottom composer text remains empty');
+    assert.ok(view.input.__focusCount() > focusBeforeCommit, '1st Enter automatically returns focus to bottom main composer');
+    assert.equal(view.typing, 'main', 'main composer active focus state set');
+    assert.equal(scrolledTo.length, 0, 'auto-focus does not force scroll away from reading position');
+    assert.equal(view.rise, 88, 'reading scroll offset preserved');
+
+    // Flush microtask/timer so `_inlineRemarkConsumedKey` clears before user's 2nd Enter
+    await Promise.resolve();
+    flushTimers();
+    rerender();
+
+    // IME composing & Shift+Enter on empty bottom composer must NOT send
+    view.input.__submit({ shift: false, is_composing: true });
+    nodes.get('say').keyDowns.forEach(fn => fn({ keystroke: 'enter', is_composing: true, stop_propagation() {} }, cx));
+    nodes.get('say').keyDowns.forEach(fn => fn({ keystroke: 'shift-enter', modifiers: { shift: true }, stop_propagation() {} }, cx));
+    view.input.__submit({ shift: true });
+    assert.equal(sentCmds.length, 0, 'IME composing and Shift+Enter do not send');
+
+    // 2nd Enter with EMPTY text + pending With-reply quote stack sends immediately!
+    view.input.__submit({ shift: false });
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(sentCmds.length, 1, '2nd Enter sends empty-text composer with pending With-reply stack');
+    assert.equal(view.quotes.length, 0, 'pending quote stack cleared after send');
+    const sentArg = sentCmds[0][sentCmds[0].length - 1];
+    const wire = sentArg.startsWith('--text=') ? sentArg.slice('--text='.length) : sentArg;
+    const parsed = model.splitQuotedMessage(wire);
+    assert.equal(parsed.quotes.length, 1);
+    assert.equal(parsed.quotes[0].text, 'Library 图片预览');
+    assert.equal(parsed.quotes[0].reply, '这两个小修合入后同步验证一下');
+    assert.equal(parsed.text, '');
+
+    // Also verify 2nd Enter via composer on_key_down path (in case Textarea does not fire submit when empty)
+    view.onTextSelection(source, { text: 'MobileWorkbenchSheet', position: { x: 460, y: 240 } }, cx);
+    rerender();
+    nodes.get('selection-quote-btn').clicks({ stop_propagation() {} }, cx);
+    flushTimers();
+    view.inlineRemarkInput.__type('再补测一次 keyDown 二次回车');
+    rerender();
+    nodes.get('inline-remark-popover').keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    await Promise.resolve();
+    flushTimers();
+    rerender();
+    assert.equal(view.quotes.length, 1);
+    assert.equal(view.input.value(), '');
+    nodes.get('say').keyDowns.forEach(fn => fn({ keystroke: 'enter', stop_propagation() {} }, cx));
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(sentCmds.length, 2, '2nd Enter via composer on_key_down also sends empty-text quote stack');
+    assert.equal(view.quotes.length, 0);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('operation receipts keep owner IDs and distinguish queued, verified and unknown outcomes', () => {
+  const target = { machine: 'remote-a', project: 'project-a' };
+  const now = 1800000000000;
+  const states = ['received', 'accepted', 'claimed', 'running', 'verifying', 'succeeded', 'failed',
+    'cancelled', 'uncertain', 'needs_input'];
+  const operations = states.map((state, i) => ({
+    operation_id: 'operation-' + i, operation: 'pm.set_agent', target, state, result_version: i + 1,
+    updated_at: now / 1000, summary: 'pi', receipt_published: i !== 0,
+  }));
+  const rows = model.operationRows({ operations }, 'zh', now);
+  assert.deepEqual(rows.map(r => r.label), ['已收', '排队中', '已领取', '执行中', '验证中', '已验证',
+    '失败', '已取消', '结果待核实', '待答复']);
+  assert.deepEqual(rows.map(r => r.operation_id), operations.map(op => op.operation_id));
+  assert.deepEqual(model.operationRows({}, 'en', now), []);
+  assert.deepEqual(model.operationRows({ operations: [null, {}] }, 'en', now), []);
+  assert.equal(model.operationRows({ operations }, 'en', now + 3600001).length, 5);
+  const [pending] = model.operationRows({ operations: [{ ...operations[3], cancel_requested: true }] }, 'en', now);
+  assert.equal(pending.label, 'Cancellation requested');
+  assert.equal(pending.cancellable, false);
+});
+
+test('explicit operation controls submit with one source ID across duplicate clicks and uncertain delivery', async () => {
+  const src = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?;\n/gm, '')
+    .replace(/export default class PmProject/, 'class PmProject') + '\nreturn PmProject;';
+  const bindings = { View: class {}, ...model };
+  const Project = new Function(...Object.keys(bindings), src)(...Object.values(bindings));
+  const view = Object.create(Project.prototype);
+  const target = { machine: 'remote-a', project: 'project-b' };
+  const calls = [];
+  let refreshes = 0;
+  Object.assign(view, {
+    pmName: 'pm-project-a', machine: 'remote-a', pm: () => ({ slug: 'project-a' }),
+    runProjectWrite: async argv => {
+      calls.push(argv);
+      return calls.length === 1 ? { code: 1, stderr: 'timeout' } : { code: 0, stdout: '{"operation_id":"operation-1"}' };
+    },
+    showCustomPmFeedback() {}, notifyPanes() {}, refresh() { refreshes++; },
+  });
+  let work;
+  const cx = { spawn(fn) { work = fn(cx); } };
+  const cancel = () => view.submitOperation(cx, 'operation.cancel', target, { operation_id: 'operation-1' });
+  cancel();
+  cancel();
+  await work;
+  cancel();
+  await work;
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[0].slice(0, 4), ['project', 'submit', 'project-a', '--msg-id']);
+  assert.deepEqual(JSON.parse(calls[0][6]), {
+    action: 'submit', source_message_id: calls[0][4], operation: 'operation.cancel', target,
+    desired: { operation_id: 'operation-1' },
+  });
+  assert.equal(refreshes, 1);
+  view.submitOperation(cx, 'pm.set_agent', { machine: 'local', project: 'project-a' }, { agent_kind: 'pi' });
+  await work;
+  assert.notEqual(calls[2][4], calls[0][4]);
+  assert.equal(JSON.parse(calls[2][6]).operation, 'pm.set_agent');
+});
+
+test('project refresh negotiates operation state with new and legacy owners', async () => {
+  const src = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?;\n/gm, '')
+    .replace(/export default class PmProject/, 'class PmProject') + '\nreturn PmProject;';
+  for (const legacy of [false, true]) {
+    const calls = [];
+    const record = { name: 'pm-project-a', slug: 'project-a', ...(legacy ? {} : { operations: [] }) };
+    const bindings = { ...model, View: class {}, remotePmArgv: args => ['peer', args], exec: async (_cmd, args) => {
+      calls.push(args);
+      if (legacy && args.includes('--operations')) return { code: 2, stderr: 'unrecognized arguments: --operations' };
+      return { code: 0, stdout: JSON.stringify({ pms: [record], tasks: [] }) };
+    } };
+    const Project = new Function(...Object.keys(bindings), src)(...Object.values(bindings));
+    const view = Object.assign(Object.create(Project.prototype), {
+      machine: 'remote-a', pm: () => null, nowMs: () => 1, libraryProbed: true,
+      _enterGate: () => 1, _leaveGate: () => ({}), readLog() {}, readThread() {},
+      libraryVisible: () => false, listResting: () => true, memoryVisible: () => false,
+    });
+    let done;
+    const cx = { notify() {}, spawn(fn) { done = fn(cx); } };
+    view.refresh(cx);
+    await done;
+    assert.deepEqual(view.state.pms, [record]);
+    assert.deepEqual(calls, legacy ? [['state', '--operations'], ['state']] : [['state', '--operations']]);
+  }
+});
+
+test('change format negotiation only retries explicitly unsupported selectors', async () => {
+  const legacy = { project: 'project-a', task: 'task-a', state: 'ok', files: [] };
+  const query = async (first, calls) => model.readChangePage(async args => {
+    calls.push(args);
+    return calls.length === 1 ? first : { code: 0, stdout: JSON.stringify(legacy) };
+  }, 'project-a', 'task-a', { view: 'summary' });
+  const calls = [];
+  assert.equal((await query({ code: 2, stderr: 'unrecognized arguments: --format task-diff-v1 --view summary' }, calls)).legacy, true);
+  assert.deepEqual(calls[1], ['project', 'change', 'project-a', 'task-a']);
+  for (const first of [{ code: 1, stderr: 'denied' }, { code: 0, stdout: '{' },
+    { code: 0, stdout: JSON.stringify(legacy) }, { code: 0, stdout: '{"schema":"other"}' }]) {
+    const sent = [];
+    await assert.rejects(query(first, sent));
+    assert.equal(sent.length, 1);
+  }
+  const read = [];
+  await model.readChangePage(async args => {
+    read.push(args);
+    if (read.length === 1) return { code: 2, stderr: 'unrecognized arguments: --stage staged' };
+    return { code: 0, stdout: JSON.stringify({ ...legacy, schema: 'task-diff/v1', view: 'patch', snapshot: 's-a',
+      repo_id: 'r-a', file_id: 'f-a', stage: 'staged', lines: [], next_cursor: null }) };
+  }, 'project-a', 'task-a', { view: 'patch', snapshot: 's-a', repoId: 'r-a', fileId: 'f-a', stage: 'staged' });
+  assert.ok(read[0].includes('--stage'));
+  assert.ok(!read[1].includes('--stage'));
+  assert.ok(read[1].includes('f-a'));
+});
+
+function changeViewerFixture() {
+  const source = readFileSync(new URL('./main.js', import.meta.url), 'utf8')
+    .replace(/^import [\s\S]*?;$/gm, '').replace('export default class PmProject extends View', 'return class');
+  const stubs = { ...model, View: class {} };
+  const scope = new Proxy(stubs, { has: (o, k) => k in o || !(k in globalThis), get: (o, k) => o[k] });
+  const Mod = new Function('scope', `with (scope) { ${source} }`)(scope);
+  const sent = [];
+  const pending = [];
+  const cx = { notify() {}, spawn: fn => pending.push(fn(cx)) };
+  const view = Object.assign(Object.create(Mod.prototype), {
+    thread: 'task-a', machine: '', lang: 'zh', change: model.createChangeState(),
+    pm: () => ({ project: 'project-a' }), notifyPanes() {}, tabScrollHandle: () => null, readThread() {},
+    runProject: args => new Promise(resolve => sent.push({ args, resolve })),
+  });
+  const answer = async (body, code = 0, i = sent.length - 1) => {
+    sent[i].resolve({ code, stdout: JSON.stringify(body) });
+    await pending[i];
+  };
+  const body = { schema: 'task-diff/v1', project: 'project-a', task: 'task-a', snapshot: 's-a', state: 'ok', next_cursor: null };
+  const card = { repo_id: 'r-a', alias: 'repo-a', branch: 'branch-a', state: 'ok', ownership: 'exclusive',
+    files: 1, counts: { committed: 0, working: 0, untracked: 1 }, plus: null, minus: null };
+  const detected = { ...card, repo_id: 'r-b', alias: 'repo-b', state: 'detected_only', ownership: 'shared',
+    files: 0, counts: { committed: 0, working: 0, untracked: 0 }, unconfirmed: 0 };
+  const touched = { path: 'notes-a', operation: 'write', availability: 'metadata_only', evidence: 'tool_success' };
+  const summary = { ...body, view: 'summary', repos: [card, detected], touched: [touched], warnings: [], next_cursor: 'c-a' };
+  const file = { attribution: 'observed', path: 'file-a', path_key: 'p-a', scope: 'untracked', status: '??',
+    parts: [{ file_id: 'f-a', stage: 'untracked', preview: 'text' }] };
+  const files = { ...body, view: 'files', repo_id: 'r-b', files: [file] };
+  const patch = { ...body, view: 'patch', repo_id: 'r-b', file_id: 'f-a', stage: 'untracked',
+    lines: [{ kind: 'add', text: 'first', new_line: 1, old_line: null, eol: 'lf' }], next_cursor: 'c-b' };
+  const shown = [];
+  const clicks = new Map();
+  function element() {
+    let id;
+    const el = new Proxy({}, { get: (_, key) => (...args) => {
+      if (key === 'id') id = args[0];
+      if (key === 'child' && typeof args[0] === 'string') shown.push(args[0]);
+      if (key === 'on_click') clicks.set(id, args[0]);
+      if (key === 'when' && args[0]) return args[1](el);
+      return el;
+    } });
+    return el;
+  }
+  const render = () => {
+    shown.length = 0;
+    clicks.clear();
+    changeView.renderThreadChangeView({
+      ui: { div: element, h_flex: element, v_flex: element, icon: element, svg: element,
+        iconButton: (id, _icon, _tip, action) => element().id(id).on_click((_e, cx) => action(cx)) },
+      state: view.change, lang: 'zh', theme: {}, actions: {
+        onRefresh: cx => view.refreshThreadChange(cx),
+        onPickCommit: (commit, cx) => view.pickChangeCommit(commit, cx),
+        onPickRepo: (r, cx) => view.pickChangeRepo(r.repo_id, cx, { observed: r.state === 'detected_only' }),
+        onMoreFiles: cx => view.readRepoChangePage('files', cx, view.change.filesPage.next_cursor),
+        onFilter: (filter, cx) => view.pickChangeRepo(view.change.repoId, cx, { filter, observed: view.change.observed }),
+        onRepoCommit: (commitHash, cx) => view.pickChangeRepo(view.change.repoId, cx,
+          { filter: 'commits', commitHash, observed: view.change.observed }),
+        onPickPart: (f, p, cx) => view.pickChangePart(f, p, cx),
+        onMoreTouched: cx => view.readThreadChangeSummary(cx, { cursor: view.change.manifest.next_cursor }),
+        onLoadMore: cx => view.loadMoreThreadChangeDiff(cx),
+      },
+    });
+  };
+  const click = id => clicks.get(id)(null, cx);
+  return { view, sent, pending, cx, answer, body, card, summary, file, files, patch, touched, render, shown, clicks, click };
+}
+
+test('change viewer selects repos and stages, ignores late responses, and refreshes stale pages', async () => {
+  const { view, sent, cx, answer, body, summary, file, files, patch, touched, render, shown, clicks, click } = changeViewerFixture();
+  view.openThreadChange(cx);
+  await answer(summary);
+  assert.equal(sent.length, 1);
+  render();
+  assert.ok(shown.includes('普通目录触达文件清单'));
+  assert.ok(shown.includes('仅探测到 · 查看该仓当前改动'));
+  click('change-more-touched');
+  assert.ok(sent.at(-1).args.includes('c-a'));
+  await answer({ ...summary, next_cursor: null, touched: [{ ...touched, path: 'notes-b' }] });
+  assert.equal(view.change.manifest.touched.length, 2);
+  click('change-repo-r-a');
+  render();
+  click('change-switch-r-b');
+  assert.ok(sent.at(-1).args.includes('observed'));
+  await answer({ ...files, next_cursor: 'c-files' });
+  await answer({ ...files, repo_id: 'r-a', files: [] }, 0, 2);
+  assert.equal(view.change.filesPage.repo_id, 'r-b');
+  render();
+  assert.ok(shown.some(text => text.includes('行归属未确认')));
+  click('change-more-files');
+  assert.ok(sent.at(-1).args.includes('c-files') && sent.at(-1).args.includes('observed'));
+  await answer({ ...files, files: [{ ...file, path: 'file-b', path_key: 'p-b',
+    parts: [{ stage: 'untracked', file_id: 'f-b', preview: 'binary' }] }] });
+  render();
+  assert.equal(view.change.filesPage.files.length, 2);
+  assert.equal(clicks.has('change-part-f-b'), false);
+  click('change-part-f-a');
+  assert.ok(sent.at(-1).args.includes('--stage'));
+  assert.ok(sent.at(-1).args.includes('f-a'));
+  assert.ok(!sent.at(-1).args.includes('file-a'));
+  await answer(patch);
+  render();
+  assert.ok(shown.includes('first'));
+  click('change-load-more');
+  assert.ok(sent.at(-1).args.includes('c-b'));
+  await answer({ ...patch, next_cursor: 'c-c', lines: [{ kind: 'add', text: 'second', new_line: 2, eol: 'lf' }] });
+  render();
+  assert.ok(shown.includes('first') && shown.includes('second'));
+  click('change-load-more');
+  assert.ok(sent.at(-1).args.includes('c-c'));
+  await answer({ schema: body.schema, error: { code: 'stale_snapshot', retryable: true } }, 1);
+  render();
+  assert.ok(shown.includes('工作区已变化，请刷新后读取新快照。'));
+  assert.equal(clicks.has('change-load-more'), false);
+  view.refreshThreadChange(cx);
+  await answer({ ...summary, snapshot: 's-b' });
+  assert.ok(sent.at(-1).args.includes('s-b'));
+  await answer({ ...files, snapshot: 's-b' });
+  await answer({ ...patch, snapshot: 's-b', next_cursor: null, lines: [{ kind: 'add', text: 'new', new_line: 1, eol: 'none' }] });
+  render();
+  assert.ok(shown.includes('new') && shown.includes('末行无换行') && !shown.includes('first'));
+  view.stepBackThreadChange(cx);
+  assert.equal(view.change.filesPage.repo_id, 'r-b');
+  render();
+  click('change-filter-commits');
+  assert.ok(sent.at(-1).args.includes('--list'));
+  const index = { ...body, snapshot: 's-b', repo_id: 'r-b', view: 'files', commits: [{ oid: 'abc1234' }] };
+  await answer(index);
+  render();
+  click('change-commit-abc1234');
+  assert.ok(sent.at(-1).args.includes('--commit') && !sent.at(-1).args.includes('--list'));
+  await answer({ ...files, snapshot: 's-b', files: [] });
+  view.stepBackThreadChange(cx);
+  assert.deepEqual(view.change.filesPage.commits, index.commits);
+  view.stepBackThreadChange(cx);
+  assert.equal(view.change.level, 'commits');
+  view.refreshThreadChange(cx);
+  await answer({ ...summary, repos: [], state: 'touched_only', next_cursor: null });
+  render();
+  assert.ok(shown.includes('notes-a · 写入 · 仅有文件记录'));
+  assert.equal(clicks.has('change-repo-r-a'), false);
+});
+
+test('linked repositories preserve the historical recorded commit and its files', async () => {
+  const { view, cx, sent, pending, summary, render, shown, click } = changeViewerFixture();
+  view.threadTask = { branch: 'branch-a', commit: 'abc1234' };
+  view.openThreadChange(cx);
+  sent.at(-1).resolve({ code: 0, stdout: JSON.stringify(summary) });
+  await new Promise(resolve => setImmediate(resolve));
+  const legacy = { project: 'project-a', task: 'task-a', state: 'branch_deleted', branch: 'branch-a',
+    recorded_commit: { hash: 'abc1234', short: 'abc1234', subject: 'change a' }, files: [] };
+  assert.deepEqual(sent.at(-1).args, ['project', 'change', 'project-a', 'task-a']);
+  sent.at(-1).resolve({ code: 0, stdout: JSON.stringify(legacy) });
+  await pending.at(-1);
+  render();
+  assert.ok(shown.includes('repo-a · branch-a') && shown.includes('repo-b · branch-a') && shown.includes('change a'));
+  click('change-recorded-commit');
+  assert.deepEqual(sent.at(-1).args.slice(-2), ['--commit', 'abc1234']);
+  sent.at(-1).resolve({ code: 0, stdout: JSON.stringify({ ...legacy, state: 'ok', files: [{ path: 'file-a' }] }) });
+  await pending.at(-1);
+  assert.equal(view.change.commitData.files[0].path, 'file-a');
+});
+
+test('leaving a repository during a refresh clears the spinner and discards the late summary', async () => {
+  const { view, cx, answer, summary, files, sent, render, clicks, click } = changeViewerFixture();
+  view.openThreadChange(cx);
+  await answer(summary);
+  view.pickChangeRepo('r-b', cx, { observed: true });
+  await answer(files);
+  view.refreshThreadChange(cx);
+  assert.equal(view.change.summaryLoading, true);
+  render();
+  assert.ok(!clicks.has('change-refresh'));
+  view.stepBackThreadChange(cx);
+  assert.equal(view.change.level, 'commits');
+  assert.equal(view.change.summaryLoading, false);
+  render();
+  click('change-refresh');
+  await answer({ ...summary, snapshot: 's-new' });
+  await answer({ ...summary, snapshot: 's-old' }, 0, 2);
+  assert.equal(view.change.manifest.snapshot, 's-new');
+  assert.equal(view.change.summaryLoading, false);
+  assert.equal(sent.length, 4);
+});
+
+test('reopening reuses a summary for less than five seconds', async () => {
+  let now = 1000000;
+  const { view, cx, sent, answer, summary } = changeViewerFixture();
+  view._now = () => now;
+  view.openThreadChange(cx);
+  await answer({ ...summary, collected_at: now / 1000 });
+  for (const [elapsed, expected] of [[4999, 1], [1, 2], [60000, 3]]) {
+    view.closeThreadChange(cx);
+    now += elapsed;
+    view.openThreadChange(cx);
+    assert.equal(sent.length, expected);
+    if (expected > 1) await answer({ ...summary, collected_at: now / 1000 });
+  }
+});
+
+test('shared repository cards, file stages and patches distinguish verified commits from observed changes', async () => {
+  const { view, cx, answer, summary, card, file, files, patch, render, shown, click } = changeViewerFixture();
+  const shared = { ...card, repo_id: 'r-b', ownership: 'shared', unconfirmed: 0, counts: { committed: 1, working: 0, untracked: 0 } };
+  view.openThreadChange(cx);
+  await answer({ ...summary, repos: [shared] });
+  render();
+  assert.ok(shown.includes('共享工作区') && shown.every(s => !s.includes('归属未确认')));
+  view.refreshThreadChange(cx);
+  await answer({ ...summary, repos: [{ ...shared, files: 2, unconfirmed: 1, counts: { ...shared.counts, working: 1 } }] });
+  render();
+  assert.ok(shown.some(s => s.includes('1 项行归属未确认')));
+  click('change-repo-r-b');
+  const committed = { ...file, attribution: 'task', scope: 'committed', status: 'M',
+    parts: [{ file_id: 'f-c', stage: 'committed', preview: 'text' }] };
+  const working = { ...file, scope: 'working', status: ' M',
+    parts: [{ file_id: 'f-d', stage: 'unstaged', preview: 'text' }] };
+  await answer({ ...files, files: [committed, working] });
+  render();
+  assert.ok(shown.some(s => s.includes('已提交') && s.includes('已验证的任务提交') && !s.includes('归属未确认')));
+  assert.ok(shown.some(s => s.includes('未暂存') && s.includes('行归属未确认')));
+  click('change-part-f-c');
+  await answer({ ...patch, file_id: 'f-c', stage: 'committed', next_cursor: null });
+  render();
+  assert.ok(shown.includes('已验证的任务提交') && shown.every(s => !s.includes('归属未确认')));
+  view.stepBackThreadChange(cx);
+  render();
+  click('change-part-f-d');
+  await answer({ ...patch, file_id: 'f-d', stage: 'unstaged', next_cursor: null });
+  render();
+  assert.ok(shown.some(s => s.includes('行归属未确认')) && !shown.includes('已验证的任务提交'));
+});
+
+test('a patch ending mid-line shows the loaded text and truncation notice', async () => {
+  const { view, cx, answer, summary, files, patch, render, shown, clicks, click } = changeViewerFixture();
+  view.openThreadChange(cx);
+  await answer(summary);
+  view.pickChangeRepo('r-b', cx, { observed: true });
+  await answer(files);
+  render();
+  click('change-part-f-a');
+  const fragment = { kind: 'add', new_line: 1, part_index: 0, continued: true, text: 'first' };
+  await answer({ ...patch, lines: [fragment] });
+  render();
+  assert.ok(clicks.has('change-load-more') && !shown.includes('部分超长行已截断显示。'));
+  click('change-load-more');
+  await answer({ ...patch, next_cursor: null, lines: [{ ...fragment, part_index: 1, text: 'second' }] });
+  render();
+  assert.ok(shown.includes('firstsecond') && shown.includes('部分超长行已截断显示。'));
+  assert.ok(!clicks.has('change-load-more'));
 });

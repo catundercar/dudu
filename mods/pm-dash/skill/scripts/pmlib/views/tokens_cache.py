@@ -15,6 +15,7 @@ import sqlite3
 from typing import Any, Callable, Iterable
 from urllib.parse import unquote, urlparse
 
+from ..agents.agy_prompt import extract_agy_user_text
 from ..agents.sessions import HELPER_PROMPT, PM_PROMPT, PM_SESSION_MARK, REVIEW_PROMPT, claude_folder
 from ..home import project_slug
 from ..project.project import in_scope
@@ -24,9 +25,6 @@ SCHEMA_VERSION = "4"
 TAIL_SEEN_CAP = 512
 HEAD_BYTES_META = 256 << 10
 
-_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-_USER_REQUEST_OPEN_RE = re.compile(r"^\s*<USER_REQUEST>\s*", re.S)
-_TRAILING_META_RE = re.compile(r"\n<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b.*$", re.S)
 _EXEC_HELPER_RE = re.compile(
     r"\[Execution Helper\b[^\]]*\]"
     r"|【执行 helper\b[^】]*】"
@@ -174,18 +172,6 @@ def _extract_content_text(content: Any) -> str:
                     parts.append(item["content"])
         return "\n".join(parts)
     return ""
-
-
-def _extract_agy_user_text(raw: Any) -> str:
-    text = str(raw or "")
-    m = _USER_REQUEST_RE.search(text)
-    if m:
-        return m.group(1).strip()
-    if _USER_REQUEST_OPEN_RE.match(text):
-        cleaned = _USER_REQUEST_OPEN_RE.sub("", text, count=1)
-        cleaned = _TRAILING_META_RE.sub("", cleaned)
-        return cleaned.strip()
-    return text.strip()
 
 
 def _detect_opening_meta(text: str) -> tuple[str, str]:
@@ -739,7 +725,7 @@ def _read_opening_meta(agent: str, path: Path) -> tuple[str, str, str]:
             if rtype == "PLANNER_RESPONSE":
                 break
             if rtype == "USER_INPUT":
-                txt = _extract_agy_user_text(row.get("content") or "")
+                txt = extract_agy_user_text(row.get("content") or "")
                 if txt:
                     parts.append(txt)
         elif agent == "codex":

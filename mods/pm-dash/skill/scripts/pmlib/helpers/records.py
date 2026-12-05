@@ -13,7 +13,6 @@ from typing import Any, Callable, Iterator, Mapping
 
 from ..context import Clock, Context, seconds_since
 from ..events.deliver import Delivery
-from ..home import project_slug
 from ..ledger.ledger import Change, Ledger, slugify
 from ..ledger.task import Task, hc_terminal_of
 from ..messaging.envelope import P4_BATCH
@@ -25,8 +24,12 @@ from .config import HELPER_SCREEN_LINES, HELPER_TIMEOUT, HELPER_WAIT_MAX_PRINT, 
 
 
 def helper_elapsed(entry: dict[str, Any], *, clock: Clock | None = None) -> float:
-    """Seconds since this helper was started."""
-    ts = entry.get("started_ts")
+    """Seconds since this helper was started (or last consulted, for persistent advisor helpers)."""
+    ts = (
+        entry.get("last_used_ts")
+        if entry.get("mode") == "advisor" and entry.get("last_used_ts")
+        else entry.get("started_ts")
+    )
     if isinstance(ts, (int, float)) and ts > 0:
         now_t = clock.time() if clock is not None else time.time()
         return max(0.0, now_t - float(ts))
@@ -319,7 +322,7 @@ def finalize_helper_for(
     hterm = entry.get("terminal") or term
     if kill_term and hterm and transitioned[0]:
         kill_helper_terminal_for(ctx, hterm, remove=remove_term)
-    if notify and transitioned[0]:
+    if transitioned[0] and (notify or (owner_kind == "pm" and entry.get("triage") and status == "blocked")):
         _notify_helper_owner_for(ctx, owner_kind, owner_id, repo, entry, slug=slug)
     return entry, transitioned[0]
 
@@ -427,6 +430,14 @@ def _harvest_entry_for(
     name = entry.get("name") or ""
     result = Path(entry.get("result") or "")
     file_text_val = helper_result_text(result) if entry.get("result") else ""
+    if entry.get("triage") and not file_text_val:
+        task_id = entry["for_task"]
+        summary = ctx.config.tr(
+            f"Triage of {task_id} ended without a conclusion ({reason}). Worker recovery is unconfirmed.",
+            f"{task_id} 的排查未返回结论（{reason}），worker 是否恢复仍待确认。",
+        )
+        return finalize_helper_for(ctx, owner_kind, owner_id, slug, repo, term=term, name=name,
+                                   status="blocked", summary=summary, kill_term=kill_term, notify=notify)
     text = file_text_val
     fallback = ""
     if not text and entry.get("result") and term:
@@ -465,9 +476,11 @@ def reconcile_owner_helpers_for(
     out: list[dict[str, Any]] = []
     for h in running:
         term = h.get("terminal") or ""
+        is_advisor = h.get("mode") == "advisor"
+        eff_notify = False if is_advisor else notify
         if helper_timed_out(h, clock=ctx.clock):
             entry, _ = _harvest_entry_for(
-                ctx, owner_kind, owner_id, slug, repo, h, reason="timeout", kill_term=True, notify=notify,
+                ctx, owner_kind, owner_id, slug, repo, h, reason="timeout", kill_term=True, notify=eff_notify,
             )
             if entry:
                 out.append(entry)
@@ -486,7 +499,7 @@ def reconcile_owner_helpers_for(
                 or (info.get("reported") and not info.get("status")))
         if gone:
             entry, _ = _harvest_entry_for(
-                ctx, owner_kind, owner_id, slug, repo, h, reason="gone", kill_term=False, notify=notify,
+                ctx, owner_kind, owner_id, slug, repo, h, reason="gone", kill_term=False, notify=eff_notify,
             )
             if entry:
                 out.append(entry)
@@ -499,7 +512,7 @@ def reconcile_project_helpers_for(ctx: Context, repo: str | Path, notify: bool =
     if not repo:
         return []
     repo_str = str(repo)
-    slug = project_slug(repo_str)
+    slug = ctx.store.folder_project_slug(repo_str)
     reg = ctx.store.registration(slug)
     tasks = Ledger(ctx).project_tasks(repo_str)
     pm_has = any(h.get("status") == "running" for h in helper_entries(reg))
@@ -522,7 +535,7 @@ def project_running_helpers_for(ctx: Context, repo: str | Path) -> list[dict[str
     if not repo:
         return []
     repo_str = str(repo)
-    slug = project_slug(repo_str)
+    slug = ctx.store.folder_project_slug(repo_str)
     out = [h for h in helper_entries(ctx.store.registration(slug)) if h.get("status") == "running"]
     for t in Ledger(ctx).project_tasks(repo_str):
         out += [h for h in helper_entries(t) if h.get("status") == "running"]

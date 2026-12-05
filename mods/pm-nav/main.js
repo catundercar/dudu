@@ -1,7 +1,7 @@
 import { View, div, svg } from 'gpui-kit';
 import { v_flex, h_flex } from 'gpui-base';
-import { theme, home, appHome, exec, readTextFile, writeTextFile, watchFolder, nextCommand, layout, focused, run, shared, setShared, openOverlay, window } from 'herdr';
-import { summary, navText, estimateTextWidth, focusKey, isOverlayTerminalFocus, shouldReturnToWork, initialStageChild, pageBefore, pageBack, projectKeys, ENSURE_DIR_PY, remoteCacheSig, WRITE_REMOTE_CACHE, LEDGER_HOME_SH, remoteStateCommand, needsRailUnfold, navHeight, shouldWriteRemoteCache, showsSummary } from './model.js';
+import { theme, home, appHome, exec, readTextFile, writeTextFile, watchFolder, nextCommand, layout, focused, run, shared, setShared, openOverlay, keys, window } from 'herdr';
+import { summary, quickSummary, isQuickRef, quickShortcutLabel, navText, estimateTextWidth, focusKey, isOverlayTerminalFocus, shouldReturnToWork, initialStageChild, pageBefore, pageBack, projectKeys, ENSURE_DIR_PY, remoteCacheSig, WRITE_REMOTE_CACHE, LEDGER_HOME_SH, remoteStateCommand, needsRailUnfold, navHeight, shouldWriteRemoteCache, showsSummary } from './model.js';
 import { execPython } from './python.js';
 import { createErrorLogger } from './error_log.js';
 
@@ -9,8 +9,6 @@ import { createErrorLogger } from './error_log.js';
 const PM_SCRIPT = '/mods/pm-dash/skill/scripts/pm.py';
 const SETUP_SCRIPT = '/mods/pm-dash/setup.py';
 const STAGE = 'pm-stage', BOARD = 'pm-board', WORK = 'work', PROJECT = 'pm-project';
-// The block holds the entry row alone; it fits itself to that, as pm-list does.
-const HEIGHT = 40;
 // pm-dash's new-project dialog (its own overlay mode).
 const NEW_DIALOG = { mod: 'pm-dash', props: { dialog: 'new' }, kind: 'dialog', width: 560, height: 580 };
 
@@ -20,12 +18,18 @@ const STRINGS = {
     readError: 'Read failed', loading: 'Loading…', blocked: n => `${n} need you`,
     retry: error => `Could not read summary. Retrying in 10 seconds: ${error}`, board: 'Projects',
     setup: 'Set up', newProject: 'New project', expandSidebar: 'Expand sidebar',
+    noWorkspace: 'No Workspace', newQuick: 'New No Workspace session',
+    quickActive: n => `${n} active`, quickWorking: n => `${n} running`,
+    quickBlocked: n => `${n} waiting`, quickIdleHint: 'Direct agent without a folder',
   },
   zh: {
     summary: (p, n) => `${p} 项目 · ${n} 进行中`,
     readError: '读取失败', loading: '读取中…', blocked: n => `${n} 等你`,
     retry: error => `摘要读取失败，10 秒后重试：${error}`, board: 'Projects',
     setup: '未设置', newProject: '新建项目', expandSidebar: '展开侧栏',
+    noWorkspace: '无工作区', newQuick: '新建无工作区对话',
+    quickActive: n => `${n} 个活跃会话`, quickWorking: n => `${n} 运行中`,
+    quickBlocked: n => `${n} 待拍板`, quickIdleHint: '无需目录，随手直连 Agent',
   },
 };
 function word(lang, key, ...args) {
@@ -56,6 +60,7 @@ function projectsShown() {
 export default class PmNav extends View {
   init(_props, cx) {
     this.counts = null;
+    this.quickCounts = { total: 0, working: 0, blocked: 0, archived: 0, tone: '' };
     this.localState = { pms: [], tasks: [], events: [] }; this.remoteStates = {};
     this.error = '';
     this.setupAvailable = false;
@@ -89,12 +94,14 @@ export default class PmNav extends View {
         const command = await nextCommand();
         if (command === 'setup-changed') this.checkSetup(cx);
         else if (command === 'refresh-remote') this.refreshRemote(cx);
+        else if (command === 'quick-new') this.openQuick({ newSession: true });
+        else if (command === 'quick') this.openQuick({ newSession: false });
         // pm-dash's Esc on the Projects page: what a second Projects click does.
         else if (command === 'back' && projectsShown()) this.toggleBoard();
       }
     });
   }
-  // Watch <ledger home>/tasks and /pms; a different home arms new watchers and the old ones stop at their next wake.
+  // Watch <ledger home>/tasks, /pms, and /quick; a different home arms new watchers and the old ones stop at their next wake.
   setLedgerHome(path, cx) {
     if (typeof path !== 'string' || !path || path === this.ledgerHome) return;
     this.ledgerHome = path;
@@ -102,7 +109,7 @@ export default class PmNav extends View {
     if (Object.keys(this.remoteStates || {}).length > 0) {
       cx.spawn(async () => { await this.syncRemoteCache(); });
     }
-    for (const sub of ['/tasks', '/pms']) {
+    for (const sub of ['/tasks', '/pms', '/quick']) {
       cx.spawn(async cx => {
         try {
           while (this.ledgerHome === path) {
@@ -256,8 +263,16 @@ export default class PmNav extends View {
   }
   publish(cx) {
     this.counts = summary(this.localState, this.remoteStates);
+    this.quickCounts = quickSummary(this.localState, this.remoteStates);
     this.lang = this.localState.lang;
     cx.notify();
+  }
+  openQuick({ newSession = false } = {}) {
+    const cur = shared(PROJECT);
+    const quickId = newSession ? '' : (isQuickRef(cur) ? (cur.quickId || '') : '');
+    setShared(PROJECT, { mode: 'quick', quickId, newSession: Boolean(newSession), seq: Date.now() });
+    const stage = find(layout(), STAGE);
+    if (stage) run('layout.select', { stack: STAGE, child: PROJECT });
   }
   // The Projects entry: open the Projects page, or from it go back to the page it covered.
   toggleBoard() {
@@ -267,7 +282,10 @@ export default class PmNav extends View {
       // Back to the page it covered: a project's conversation or board, the workspace otherwise.
       const back = pageBack(this.covered, (current.children ?? []).map(c => c.id), projectKeys(this.localState, this.remoteStates));
       this.covered = null;
-      if (back.child === PROJECT) setShared(PROJECT, back.machine ? { pm: back.pm, machine: back.machine } : { pm: back.pm });
+      if (back.child === PROJECT) {
+        if (back.mode === 'quick') setShared(PROJECT, { mode: 'quick', ...(back.quickId ? { quickId: back.quickId } : {}) });
+        else setShared(PROJECT, back.machine ? { pm: back.pm, machine: back.machine } : { pm: back.pm });
+      }
       if (back.child === BOARD) setShared('pm-dash', { view: 'board', project: back.pm });
       run('layout.select', { stack: STAGE, child: back.child });
       return;
@@ -323,6 +341,23 @@ export default class PmNav extends View {
       this.stageSeen = stage.active ?? null;
     }
     const on = shown && !returnToWork, counted = showsSummary(this.setupAvailable, this.counts);
+    const quickOn = stage?.active === PROJECT && isQuickRef(shared(PROJECT)) && !returnToWork;
+    const qk = this.quickCounts || { total: 0, working: 0, blocked: 0, archived: 0, tone: '' };
+    const qkDotColor = qk.tone === 'blocked' ? t.blocked : (t.working ?? t.ansi2 ?? t.accent);
+    const activeLayout = typeof shared === 'function' ? String(shared('layout') || 'dudu') : 'dudu';
+    const platform = typeof window === 'function' ? (window()?.platform || 'macos') : 'macos';
+    const quickShortcut = quickShortcutLabel(typeof keys === 'function' ? keys() : [], activeLayout, platform);
+    if (typeof setShared === 'function' && (typeof shared !== 'function' || shared('pm-quick-shortcut') !== quickShortcut)) {
+      setShared('pm-quick-shortcut', quickShortcut);
+    }
+    const quickTipParts = [textFor('noWorkspace')];
+    if (qk.total > 0) quickTipParts.push(textFor('quickActive', qk.total));
+    if (qk.working > 0) quickTipParts.push(textFor('quickWorking', qk.working));
+    if (qk.blocked > 0) quickTipParts.push(textFor('quickBlocked', qk.blocked));
+    if (!qk.total) quickTipParts.push(textFor('quickIdleHint'));
+    if (quickShortcut) quickTipParts.push(quickShortcut);
+    const quickTip = quickTipParts.join(' · ');
+    const quickNewTip = quickShortcut ? `${textFor('newQuick')} (${quickShortcut})` : textFor('newQuick');
     const n = counted ? this.counts : null;
     const error = counted || this.setupAvailable ? this.error : '';
     const text = !counted && !this.setupAvailable ? textFor('setup') : n ? textFor('summary', n.projects, n.active) : error ? textFor('readError') : textFor('loading');
@@ -348,19 +383,25 @@ export default class PmNav extends View {
             .on_click(() => this.unfoldSidebar())
             .child('»')
         : null;
-      return root.items_center().justify_center().gap(showUnfold ? 4 : 0)
+      return root.items_center().justify_center().gap(4)
         .when(Boolean(unfoldBtn), el => el.child(unfoldBtn))
         .child(h_flex().id('pm-board-link').relative().size(32).flex_none().rounded(8).items_center().justify_center()
           .cursor_pointer().when(on, el => el.bg(t.selected)).when(!on, el => el.hover(s => s.bg(t.hover)))
           .tooltip(`${detail}${error ? `\n${textFor('retry', error)}` : ''}`)
           .on_click(() => this.toggleBoard())
           .child(svg('mods/pm-nav/grid.svg').size(18).text_color(t.foreground))
-          .when(Boolean(n?.blocked), el => el.child(div().absolute().top(1).right(1).size(6).rounded(3).bg(t.blocked))));
+          .when(Boolean(n?.blocked), el => el.child(div().absolute().top(1).right(1).size(6).rounded(3).bg(t.blocked))))
+        .child(h_flex().id('pm-quick-link').relative().size(32).flex_none().rounded(8).items_center().justify_center()
+          .cursor_pointer().when(quickOn, el => el.bg(t.selected)).when(!quickOn, el => el.hover(s => s.bg(t.hover)))
+          .tooltip(quickTip).accessibility_label(quickTip)
+          .on_click(() => this.openQuick({ newSession: false }))
+          .child(svg('mods/pm-nav/quick.svg').size(17).text_color(quickOn ? t.foreground : t.muted))
+          .when(Boolean(qk.blocked || qk.working), el => el.child(div().absolute().top(1).right(1).size(6).rounded(3).bg(qkDotColor))));
     }
     // Icon, title, the count, "+": the count gets what is left (16px icon, gaps, 24px "+", padding).
     const room = this.width - 20 - 16 - 8 - estimateTextWidth(textFor('board'), 13) - 8 - 24 - 14 - (error && n ? 10 : 0);
     const count = n ? navText(n, this.lang, room) : text;
-    return root.px(10).py(3)
+    return root.px(10).py(3).gap(2)
       .child(h_flex().id('pm-board-link').h(34).pl(10).pr(5).gap(8).rounded(8).items_center()
         .cursor_pointer().when(on, el => el.bg(t.selected)).when(!on, el => el.hover(s => s.bg(t.hover)))
         .tooltip(`${detail}${error ? `\n${textFor('retry', error)}` : ''}`)
@@ -370,6 +411,22 @@ export default class PmNav extends View {
         .child(h_flex().flex_1().min_w(0).justify_end().items_center().text_size(12).text_color(t.dim)
           .child(div().flex_none().whitespace_nowrap().child(count))
           .when(Boolean(error && n), el => el.child(div().flex_none().ml(3).text_color(t.blocked).child('!'))))
-        .child(plus(24)));
+        .child(plus(24)))
+      .child(h_flex().id('pm-quick-link').h(32).pl(10).pr(5).gap(7).rounded(8).items_center()
+        .cursor_pointer().when(quickOn, el => el.bg(t.selected)).when(!quickOn, el => el.hover(s => s.bg(t.hover)))
+        .tooltip(quickTip).accessibility_label(quickTip)
+        .on_click(() => this.openQuick({ newSession: false }))
+        .child(svg('mods/pm-nav/quick.svg').size(15).flex_none().text_color(quickOn ? t.foreground : t.muted))
+        .child(div().flex_none().whitespace_nowrap().font_medium().text_color(quickOn ? t.foreground : t.foreground).child(textFor('noWorkspace')))
+        .when(qk.total > 0, el => el
+          .child(div().flex_none().size(5).rounded_full().bg(qk.tone ? qkDotColor : t.dim))
+          .child(div().id('pm-quick-count').flex_none().whitespace_nowrap().text_size(11.5)
+            .text_color(qk.blocked ? t.blocked : t.dim).child(String(qk.total))))
+        .child(div().flex_1().min_w(0))
+        .child(h_flex().id('pm-quick-new').size(24).flex_none().rounded(7).items_center().justify_center()
+          .cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(quickNewTip).accessibility_label(quickNewTip)
+          .on_click((_e, cx) => { cx.stop_propagation(); this.openQuick({ newSession: true }); })
+          .child(svg('mods/pm-nav/plus.svg').size(14))));
   }
 }
