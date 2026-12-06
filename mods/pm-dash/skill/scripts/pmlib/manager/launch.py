@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 from .. import osutil
 from ..agents.foreground import host_command, is_host_command
 from ..agents.base import ClaudeAgent, CodexAgent, PiAgent, is_seat_argv
+from ..agents.codex_hooks import inject_codex_hook_args
 from ..agents.reads import _rule_path, wide_folder
 from ..context import Context
 from ..errors import Refused
@@ -24,9 +25,9 @@ from ..store import project_folders, registration_slug, write_atomic
 from ..terminals.tabs import pm_tab_name
 
 
-# Target working-set compaction window for a PM session (200k by default; PM_COMPACT_TOKENS overrides,
+# Target working-set compaction window for a PM session (150k by default; PM_COMPACT_TOKENS overrides,
 # with PM_ROTATE_TOKENS kept as an env fallback for existing configurations).
-COMPACT_TOKENS = int(os.environ.get("PM_COMPACT_TOKENS") or os.environ.get("PM_ROTATE_TOKENS") or "200000")
+COMPACT_TOKENS = int(os.environ.get("PM_COMPACT_TOKENS") or os.environ.get("PM_ROTATE_TOKENS") or "150000")
 ROTATE_TOKENS = COMPACT_TOKENS  # legacy alias
 CLAUDE_IDLE_COMPACT_MIN_TOKENS = 150_000
 CODEX_COMPACT_TOKENS = 220_000
@@ -35,6 +36,8 @@ PI_COMPACT_TOKENS = 220_000
 PI_COMPACT_EXT = pi_compact_ext()
 AGY_COMPACT_ENV = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
 AGY_KINDS = frozenset({"agy", "antigravity"})
+AGY_IDLE_COMPACT_S = 50 * 60
+AGY_IDLE_COMPACT_MIN_TOKENS = 40_000
 
 
 def pm_compact_instructions() -> str:
@@ -178,8 +181,34 @@ def pm_compact_env(kind: str = "", argv: Sequence[str] = (), *, ctx: Context | N
     return {AGY_COMPACT_ENV: str(limit)}
 
 
+def pm_idle_compact_config(kind: str = "", argv: Sequence[str] = (), *, ctx: Context | None = None) -> dict[str, Any]:
+    """Pre-idle `/compact` policy for an `agy` PM session (P2-8): runs after ~50m idle before cache expiry / P4 sleep."""
+    if not is_agy_kind(kind, argv):
+        return {"enabled": False, "idle_s": AGY_IDLE_COMPACT_S, "min_tokens": AGY_IDLE_COMPACT_MIN_TOKENS, "explicit": False}
+    c = Context.from_env() if ctx is None else ctx
+    cfg = c.config.read().get("pm") or {}
+    if cfg.get("compact", True) is False or cfg.get("idle_compact", True) is False:
+        return {"enabled": False, "idle_s": AGY_IDLE_COMPACT_S, "min_tokens": AGY_IDLE_COMPACT_MIN_TOKENS, "explicit": False}
+    raw_idle = cfg.get("idle_compact_seconds")
+    explicit_idle = isinstance(raw_idle, int) and not isinstance(raw_idle, bool) and raw_idle > 0
+    idle_s = int(raw_idle) if explicit_idle else AGY_IDLE_COMPACT_S
+    raw_min = cfg.get("idle_compact_min_tokens")
+    if isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min >= 0:
+        min_tokens = int(raw_min)
+    else:
+        min_tokens = AGY_IDLE_COMPACT_MIN_TOKENS
+    return {"enabled": True, "idle_s": idle_s, "min_tokens": min_tokens, "explicit": explicit_idle}
+
+
+def pm_auto_reload_seat(*, ctx: Context | None = None) -> bool:
+    """Whether `pm.py seat` smoothly self-reloads when disk `pmlib` advances or `agy` compact env drifts."""
+    c = Context.from_env() if ctx is None else ctx
+    cfg = c.config.read().get("pm") or {}
+    return cfg.get("auto_reload_seat", True) is not False
+
+
 def claude_compact_settings(*, ctx: Context | None = None) -> dict[str, Any]:
-    """Claude Code PM compaction settings: ~200k auto-compact window + idle pre-compaction at 150k."""
+    """Claude Code PM compaction settings: ~150k auto-compact window + idle pre-compaction."""
     c = Context.from_env() if ctx is None else ctx
     window = pm_compact_tokens("claude", ctx=c)
     if not window:
@@ -354,6 +383,8 @@ def pm_argv(kind: str, argv: Sequence[str], repo: str | Path | None = None, *, s
         return host_command(c.home.root, slug, argv, kind)
     out = lean_pm(kind, narrow_pm(kind, argv, ctx=c), repo, slug=slug, folders=folders, ctx=c)
     out = codex_pm_compact(kind, out, ctx=c)
+    if kind == "codex" and repo:
+        out = inject_codex_hook_args(c, kind, out, repo, repo)
     return pi_pm_compact(kind, out, ctx=c)
 
 

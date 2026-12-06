@@ -10,7 +10,7 @@ import subprocess
 from typing import Any, Mapping, Sequence
 
 from ...context import Context
-from ...terminals.hc import _exec_bin, send_succeeded
+from ...terminals.hc import _exec_bin, send_succeeded, terminal_record_status
 from ..address import Endpoint
 from ..envelope import format_deliver_text
 from ..mailbox import MailboxItem
@@ -37,14 +37,7 @@ def _error_kind(res: Mapping[str, Any] | None) -> tuple[str, str]:
 
 
 def _status_state_of(info: Mapping[str, Any] | None) -> str:
-    if not isinstance(info, Mapping):
-        return ""
-    raw = info.get("status")
-    if isinstance(raw, Mapping):
-        return str(raw.get("state") or "").strip().lower()
-    if isinstance(raw, str):
-        return raw.strip().lower()
-    return ""
+    return terminal_record_status(info)[0]
 
 
 def _can_report_status(info: Mapping[str, Any] | None) -> bool:
@@ -285,12 +278,20 @@ class LocalHcTransport:
             supports_if_idle=can_report,
         )
 
-    def _build_payload(self, item: MailboxItem, *, occupation_hint: str = "", retry_note: str = "") -> str:
+    def _build_payload(
+        self,
+        item: MailboxItem,
+        *,
+        occupation_hint: str = "",
+        retry_note: str = "",
+        piggyback: str = "",
+    ) -> str:
         return format_deliver_text(
             item.envelope,
             attempt=item.next_attempt(),
             occupation_hint=occupation_hint,
             retry_note=retry_note,
+            piggyback=piggyback,
         )
 
     def deliver(
@@ -302,6 +303,7 @@ class LocalHcTransport:
         timeout_s: float = 70.0,
         occupation_hint: str = "",
         retry_note: str = "",
+        piggyback: str = "",
         pre_info: Mapping[str, Any] | None = None,
     ) -> DeliverOutcome:
         term = self._term_addr(endpoint)
@@ -323,7 +325,9 @@ class LocalHcTransport:
         can_report = _can_report_status(pre_info)
         use_if_idle = bool(if_idle and can_report)
 
-        payload = self._build_payload(item, occupation_hint=occupation_hint, retry_note=retry_note)
+        payload = self._build_payload(
+            item, occupation_hint=occupation_hint, retry_note=retry_note, piggyback=piggyback
+        )
         sent = self.ctx.hc.send(
             term,
             payload,
@@ -355,6 +359,7 @@ class LocalHcTransport:
         timeout_s: float = 70.0,
         occupation_hint: str = "",
         retry_note: str = "",
+        piggyback: str = "",
         pre_info: Mapping[str, Any] | None = None,
     ) -> AsyncDeliverHandle:
         """Launch non-blocking async `hc send` subprocess (or immediate handle when `ctx.hc` is mocked)."""
@@ -368,6 +373,7 @@ class LocalHcTransport:
                 timeout_s=timeout_s,
                 occupation_hint=occupation_hint,
                 retry_note=retry_note,
+                piggyback=piggyback,
                 pre_info=pre_info,
             )
             return _ImmediateDeliverHandle(outcome, now_ms)
@@ -391,7 +397,9 @@ class LocalHcTransport:
         pre_turn = int(pre_info.get("turn") or 0) if (isinstance(pre_info, Mapping) and pre_info.get("turn") is not None) else None
         pre_sms = int(pre_info.get("status_ms") or 0) if (isinstance(pre_info, Mapping) and pre_info.get("status_ms") is not None) else None
         use_if_idle = bool(if_idle and _can_report_status(pre_info))
-        payload = self._build_payload(item, occupation_hint=occupation_hint, retry_note=retry_note)
+        payload = self._build_payload(
+            item, occupation_hint=occupation_hint, retry_note=retry_note, piggyback=piggyback
+        )
         hc_bin = self.ctx.hc.bin(self.ctx.env or None)
         argv = [_exec_bin(hc_bin, env=self.ctx.env), "send"]
         if use_if_idle:
@@ -461,9 +469,7 @@ class LocalHcTransport:
             })
         elif isinstance(info, Mapping):
             t_state = str(info.get("state") or "live").strip().lower()
-            a_state = _status_state_of(info)
-            raw_s = info.get("status")
-            s_msg = str(raw_s.get("msg") or raw_s.get("message") or "").strip() if isinstance(raw_s, Mapping) else ""
+            a_state, s_msg = terminal_record_status(info)
             reported = _can_report_status(info)
             obs.append({
                 "src": "supervisor",

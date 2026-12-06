@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping
 
 from ..agents.turn_adapters import adapter_for, summarize_tool_input
 from ..context import Context
-from ..errors import NotFound, Refused, VersionConflict
+from ..errors import NotFound, Refused, SecretDetected, VersionConflict
 from ..home import project_slug
 from ..messaging.address import Endpoint, LogicalAddress, parse_legacy_endpoint, safe_endpoint_uid
 from ..messaging.envelope import P1_USER, Envelope, extract_env_id, new_env_id, user_anchors
@@ -22,6 +22,7 @@ from ..messaging.principal import Principal, resolve_local_principal
 from ..messaging.transport import PM_SEND_TIMEOUT_S
 from ..messaging.transports.local_hc import LocalHcTransport
 from ..project.rotation_marker import waiting as rotation_waiting
+from ..secrets.scan import scan_text
 from ..store import (
     file_lock,
     local_tz_offset,
@@ -417,6 +418,109 @@ def _read_jsonl_lines_from(path: Path, offset: int) -> tuple[list[dict[str, Any]
         if isinstance(obj, dict):
             rows.append(obj)
     return rows, new_offset
+
+
+def _read_jsonl_tail_rows(
+    path: Path,
+    *,
+    limit: int,
+    since_ms: int | None,
+    seen_seq: set[int],
+) -> list[dict[str, Any]]:
+    """Read up to `limit` newest matching JSONL object rows from `path` by scanning backwards in 64 KiB chunks."""
+    if limit <= 0:
+        return []
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    if size <= 0:
+        return []
+    out: list[dict[str, Any]] = []
+    chunk_size = 65_536
+    pos = size
+    carry = b""
+    found_eol = False
+    try:
+        with open(path, "rb") as f:
+            while pos > 0 and len(out) < limit:
+                read_len = min(chunk_size, pos)
+                pos -= read_len
+                f.seek(pos)
+                buf = f.read(read_len) + carry
+                if not found_eol:
+                    nl = buf.rfind(b"\n")
+                    if nl < 0:
+                        # Incomplete final line spans past this chunk: keep searching earlier for a newline.
+                        carry = b""
+                        continue
+                    found_eol = True
+                    buf = buf[:nl]
+                parts = buf.split(b"\n")
+                if pos > 0:
+                    carry = parts[0]
+                    lines = parts[1:]
+                else:
+                    carry = b""
+                    lines = parts
+                for line in reversed(lines):
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    seq = obj.get("seq")
+                    if isinstance(seq, int) and not isinstance(seq, bool):
+                        if seq in seen_seq:
+                            continue
+                        seen_seq.add(seq)
+                    if since_ms is not None:
+                        t_val = obj.get("t")
+                        if isinstance(t_val, (int, float)) and not isinstance(t_val, bool) and int(t_val) < since_ms:
+                            continue
+                    out.append(obj)
+                    if len(out) >= limit:
+                        break
+    except OSError:
+        return out
+    return out
+
+
+def _read_journal_entries(
+    prev_path: Path,
+    cur_path: Path,
+    *,
+    since_ms: int | None = None,
+    limit: int = 2000,
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    seen_seq: set[int] = set()
+    if limit > 0:
+        entries.extend(_read_jsonl_tail_rows(cur_path, limit=limit, since_ms=since_ms, seen_seq=seen_seq))
+        rem = limit - len(entries)
+        if rem > 0:
+            entries.extend(_read_jsonl_tail_rows(prev_path, limit=rem, since_ms=since_ms, seen_seq=seen_seq))
+    else:
+        for path in (prev_path, cur_path):
+            rows, _ = _read_jsonl_lines_from(path, 0)
+            for row in rows:
+                seq = row.get("seq")
+                if isinstance(seq, int) and not isinstance(seq, bool):
+                    if seq in seen_seq:
+                        continue
+                    seen_seq.add(seq)
+                if since_ms is not None:
+                    t_val = row.get("t")
+                    if isinstance(t_val, (int, float)) and not isinstance(t_val, bool) and int(t_val) < since_ms:
+                        continue
+                entries.append(row)
+    entries.sort(key=lambda r: (int(r.get("seq") or 0), int(r.get("t") or 0)))
+    if limit > 0 and len(entries) > limit:
+        entries = entries[-limit:]
+    return entries
 
 
 def _last_journal_seq(path: Path) -> int:
@@ -886,25 +990,12 @@ class TurnTracker:
         limit: int = 2000,
     ) -> list[dict[str, Any]]:
         """Read journal entries across rotated `.1.jsonl` + active `.jsonl`, filtered by `since_ms`."""
-        entries: list[dict[str, Any]] = []
-        seen_seq: set[int] = set()
-        for path in (self.files.pm_turn_journal_prev, self.files.pm_turn_journal):
-            rows, _ = _read_jsonl_lines_from(path, 0)
-            for row in rows:
-                seq = row.get("seq")
-                if isinstance(seq, int) and not isinstance(seq, bool):
-                    if seq in seen_seq:
-                        continue
-                    seen_seq.add(seq)
-                if since_ms is not None:
-                    t_val = row.get("t")
-                    if isinstance(t_val, (int, float)) and not isinstance(t_val, bool) and int(t_val) < since_ms:
-                        continue
-                entries.append(row)
-        entries.sort(key=lambda r: (int(r.get("seq") or 0), int(r.get("t") or 0)))
-        if limit > 0 and len(entries) > limit:
-            entries = entries[-limit:]
-        return entries
+        return _read_journal_entries(
+            self.files.pm_turn_journal_prev,
+            self.files.pm_turn_journal,
+            since_ms=since_ms,
+            limit=limit,
+        )
 
     def begin_turn(
         self,
@@ -1291,6 +1382,22 @@ class TurnTracker:
         body = str(text or "").strip()
         if not body:
             raise ValueError("message text must not be empty")
+        scope = f"project:{self.slug}"
+        findings = scan_text(body, scope=scope)
+        if not findings and question:
+            findings = scan_text(str(question), scope=scope)
+        if findings:
+            refs = ", ".join(dict.fromkeys(str(f["suggested_ref"]) for f in findings))
+            raise SecretDetected(
+                findings,
+                self.ctx.config.tr(
+                    f"suspected secret detected ({len(findings)} match(es); suggested: {refs}). "
+                    "Use `pm.py secret set` or the app secret form instead.",
+                    f"检测到疑似密钥（{len(findings)} 处；建议句柄：{refs}）。"
+                    "请改用 `pm.py secret set` 或 app 安全表单录入后再用句柄引用。",
+                ),
+                stream="stdout",
+            )
 
         reg = self.ctx.store.registration(self.slug)
         if reg is None:
@@ -1892,22 +1999,9 @@ class EndpointTurnStore:
         since_ms: int | None = None,
         limit: int = 2000,
     ) -> list[dict[str, Any]]:
-        entries: list[dict[str, Any]] = []
-        seen_seq: set[int] = set()
-        for path in (self.journal_prev_path, self.journal_path):
-            rows, _ = _read_jsonl_lines_from(path, 0)
-            for row in rows:
-                seq = row.get("seq")
-                if isinstance(seq, int) and not isinstance(seq, bool):
-                    if seq in seen_seq:
-                        continue
-                    seen_seq.add(seq)
-                if since_ms is not None:
-                    t_val = row.get("t")
-                    if isinstance(t_val, (int, float)) and not isinstance(t_val, bool) and int(t_val) < since_ms:
-                        continue
-                entries.append(row)
-        entries.sort(key=lambda r: (int(r.get("seq") or 0), int(r.get("t") or 0)))
-        if limit > 0 and len(entries) > limit:
-            entries = entries[-limit:]
-        return entries
+        return _read_journal_entries(
+            self.journal_prev_path,
+            self.journal_path,
+            since_ms=since_ms,
+            limit=limit,
+        )

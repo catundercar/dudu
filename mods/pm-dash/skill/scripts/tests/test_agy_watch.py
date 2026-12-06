@@ -849,7 +849,7 @@ class AgyTranscriptWatcherTests(unittest.TestCase):
             "thread", task="demo-t1", title="Fix widget", status="review",
             by="hc:tw", text="status=review; ready", number=7, source="worker", wake=True,
         )
-        dlv = Deliverer(ctx, self.repo, watchers=(), holds=(), settle=0)
+        dlv = Deliverer(ctx, self.repo, watchers=(), holds=(), settle=0, coalesce_seconds=0, passive_confirmations=False)
         dlv.look(FakeChangeWaiter(), {}, {})
         self.assertEqual(len(hc.sent), 1)
         first_payload = hc.sent[0][1]
@@ -866,6 +866,117 @@ class AgyTranscriptWatcherTests(unittest.TestCase):
         dlv.look(FakeChangeWaiter(), {}, {})
         self.assertEqual(len(hc.sent), 2)
         self.assertNotIn("[pm post-compact live disk sync]", hc.sent[1][1])
+
+    def test_remember_pm_session_for_writes_agy_session(self):
+        from pmlib.workers.sessions import remember_pm_session_for
+
+        clock = _clock_at(30)
+        ctx = make_ctx(self.tmp.name, clock=clock, agy_dir=self.agy_dir)
+        rec = _register_pm(ctx, self.repo, agent="agy", terminal="t182")
+        slug = project_slug(self.repo)
+        rec["agent_session"] = None
+        ctx.home.registration(slug).write_text(json.dumps(rec), encoding="utf-8")
+
+        conv_id = "b731c8fe-b8f5-47a1-8483-d7d89928f536"
+        tp = self._transcript_path(conv_id)
+        _append_rows(tp, [_user_row(0, "[from pm.py start] You are the PM of the demo project.", at=_utc_iso(5))])
+
+        # Invalid session ids and mismatched path/id are ignored.
+        remember_pm_session_for(ctx, rec, transcript=str(tp), session_id="../escape")
+        self.assertIsNone(ctx.store.registration(slug).get("agent_session"))
+        remember_pm_session_for(ctx, rec, transcript=str(tp), session_id="other-conv-id")
+        self.assertIsNone(ctx.store.registration(slug).get("agent_session"))
+
+        # Derives session_id from agy transcript path when session_id is omitted.
+        remember_pm_session_for(ctx, rec, transcript=str(tp))
+        saved = ctx.store.registration(slug).get("agent_session")
+        self.assertEqual(saved, {"kind": "agy", "id": conv_id, "path": str(tp)})
+
+        # A later pathless call for the same id must preserve the richer path.
+        rec_loaded = ctx.store.registration(slug)
+        remember_pm_session_for(ctx, rec_loaded, session_id=conv_id)
+        self.assertEqual(ctx.store.registration(slug).get("agent_session"), saved)
+
+        # Retired session id must never overwrite registration.
+        rec_ret = dict(rec_loaded, agent_session=None, retired_sessions=["retired-conv-1"])
+        ctx.home.registration(slug).write_text(json.dumps(rec_ret), encoding="utf-8")
+        remember_pm_session_for(ctx, rec_ret, session_id="retired-conv-1")
+        self.assertIsNone(ctx.store.registration(slug).get("agent_session"))
+
+    def test_sync_persists_agy_agent_session_even_when_idle_or_seeded_eof(self):
+        clock = _clock_at(30)
+        ctx = make_ctx(self.tmp.name, clock=clock, agy_dir=self.agy_dir)
+        rec = _register_pm(ctx, self.repo, agent="agy", terminal="t182")
+        slug = project_slug(self.repo)
+        rec["agent_session"] = None
+        ctx.home.registration(slug).write_text(json.dumps(rec), encoding="utf-8")
+
+        conv_id = "conv-sync-persist-1"
+        tp = self._transcript_path(conv_id)
+        _write_summary_db(self.agy_dir, [(conv_id, [f"file://{self.repo}"], "2026-11-23 16:15:00+00:00")])
+        _append_rows(tp, [
+            _user_row(0, "[from pm.py start] You are the PM of the demo project.", at=_utc_iso(5)),
+            _pm_row(1, "已接手。", at=_utc_iso(8)),
+        ])
+
+        w = AgyTranscriptWatcher(ctx)
+        self.assertGreaterEqual(w.sync(self.repo), 1)
+        self.assertEqual(
+            ctx.store.registration(slug).get("agent_session"),
+            {"kind": "agy", "id": conv_id, "path": str(tp)},
+        )
+
+        # Simulate #701 live state: agy-transcript.json is already at EOF, pms/<slug>.json has agent_session=None.
+        cleared = dict(ctx.store.registration(slug), agent_session=None)
+        ctx.home.registration(slug).write_text(json.dumps(cleared), encoding="utf-8")
+        self.assertEqual(w.sync(self.repo), 0)
+        self.assertEqual(
+            ctx.store.registration(slug).get("agent_session"),
+            {"kind": "agy", "id": conv_id, "path": str(tp)},
+        )
+
+    def test_discover_preserves_resumed_session_after_seat_upgrade(self):
+        clock = _clock_at(30)
+        ctx = make_ctx(self.tmp.name, clock=clock, agy_dir=self.agy_dir)
+        _register_pm(ctx, self.repo, agent="agy", terminal="t182", claimed=_local_claimed(0), rotations=2)
+        slug = project_slug(self.repo)
+
+        conv_id = "conv-seat-upgrade-keep"
+        tp = self._transcript_path(conv_id)
+        _write_summary_db(self.agy_dir, [(conv_id, [f"file://{self.repo}"], "2026-11-23 16:15:00+00:00")])
+        _append_rows(tp, [
+            _user_row(0, "[from pm.py start] You are the PM of the demo project.", at=_utc_iso(5)),
+            _pm_row(1, "升级前回复。", at=_utc_iso(8)),
+        ])
+
+        w = AgyTranscriptWatcher(ctx)
+        self.assertGreaterEqual(w.sync(self.repo), 1)
+
+        # Simulate `pm.py seat upgrade`: new terminal & claimed timestamp, same resumed session in agent_session & previous.
+        upgraded = dict(ctx.store.registration(slug))
+        upgraded.update({
+            "terminal": "t200",
+            "pane": "hc:t200",
+            "claimed": _local_claimed(600),
+            "agent_session": {"kind": "agy", "id": conv_id, "path": str(tp)},
+            "previous": {
+                "terminal": "t182",
+                "pane": "hc:t182",
+                "agent": "agy",
+                "agent_session": {"kind": "agy", "id": conv_id},
+                "at": _local_claimed(600),
+            },
+        })
+        ctx.home.registration(slug).write_text(json.dumps(upgraded), encoding="utf-8")
+
+        _append_rows(tp, [_pm_row(2, "升级后继续回复。", at=_utc_iso(620))])
+        self.assertEqual(w.sync(self.repo), 1)
+        texts = [e.get("text") for e in Conversation(ctx, self.repo).events() if e.get("type") == "pm"]
+        self.assertIn("升级后继续回复。", texts)
+        state = json.loads(ctx.home.project_for(self.repo).agy_transcript.read_text(encoding="utf-8"))
+        self.assertEqual(state["session"]["id"], conv_id)
+        self.assertEqual(state["session"]["pane"], "hc:t200")
+        self.assertNotIn(conv_id, state.get("retired") or [])
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ class ReplayTest(unittest.TestCase):
             shutil.copytree(HERE.parent.parent, skill, ignore=replay.SKIP_COPY)
             pm = skill / "scripts" / "pmlib" / "cli.py"  # pm.py is the launcher; main() is here
             text = pm.read_text(encoding="utf-8")
-            marker = "\ndef main(argv=None, ctx=None):\n    p = build_parser()\n"
+            marker = "\ndef main(argv=None, ctx=None):\n"
             self.assertIn(marker, text)
             pm.write_text(text.replace(marker, marker + "    print('extra line')\n"), encoding="utf-8")
             out = io.StringIO()

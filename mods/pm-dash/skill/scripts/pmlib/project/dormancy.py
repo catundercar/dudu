@@ -35,16 +35,24 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
+import sqlite3
 from typing import Any, Iterable, Mapping
+import urllib.parse
+import urllib.request
 
 from .. import osutil
 from ..agents.base import READY_MARKS
 from ..errors import Refused
+from ..home import project_slug
 from ..store import file_lock, lock_file, registration_slug, unlock_file, valid_slug, write_atomic
 from .operations import _seat_lock_held, legacy_seat_files
+from .rotation import Rotation
 from .services import Services
 
 DEFAULT_IDLE_S = 55 * 60   # with Claude's idle pre-compaction (~55 min): a resumed session reloads the compacted one
+DEFAULT_IDLE_COMPACT_S = 50 * 60  # P2-8: proactive `/compact` for `agy` PM before P4 sleep / ~60m cache expiry
+PRE_SLEEP_COMPACT_LEAD_S = 5 * 60  # lead time before dormancy sleep when custom `idle_s` is shorter than 50m
 MIN_IDLE_S = 60            # the shortest idle time the CLI accepts
 MAX_IDLE_S = 7 * 24 * 3600
 QUIET_LOOKS = 2            # quiet looks in a row before a sleep, as a rotation's retirement asks
@@ -58,6 +66,22 @@ SEAT_CAPABILITY = 1        # seat.json `dormancy`: the seat that runs this code 
 STOP_GRACE_S = 15.0        # a sleep whose agent still runs after this was never completed (a crash before the stop)
 WAKE_LOCK_TIMEOUT_S = 2.0  # how long a sender waits for dormancy.lock to ask for a wake (it holds its envelope anyway)
 DEFAULT_ENABLED = True     # a project without a setting sleeps; only an explicit `"enabled": false` keeps it resident
+
+
+def effective_idle_compact_s(base_s: int, dorm: Dormancy | None = None, *, explicit: bool = False) -> int:
+    """Idle duration (seconds) before sending proactive `/compact` to an `agy` PM.
+
+    Defaults to `base_s` (50 min), or 5 min before `dorm.idle_s()` when dormancy is enabled with a shorter threshold
+    (unless `explicit=True` from `config.json` `pm.idle_compact_seconds`)."""
+    base = max(1, int(base_s))
+    if explicit or dorm is None or not dorm.enabled():
+        return base
+    sleep_s = dorm.idle_s()
+    if sleep_s <= base:
+        if sleep_s > PRE_SLEEP_COMPACT_LEAD_S:
+            return sleep_s - PRE_SLEEP_COMPACT_LEAD_S
+        return max(1, int(sleep_s * 0.8))
+    return base
 
 
 def setting_on(cfg: Mapping[str, Any]) -> bool:
@@ -305,12 +329,33 @@ class Dormancy:
             return True
         return False
 
+    def record_idle_compact(
+        self,
+        *,
+        agent_pid: int | None = None,
+        idle_s: int | None = None,
+        context_tokens: int | None = None,
+    ) -> int:
+        """Record a proactive pre-idle `/compact` sent to an idle `agy` PM (P2-8)."""
+        now = _now_ms(self.ctx)
+
+        def change(cur: dict[str, Any]):
+            cur.setdefault("state", "awake")
+            cur["last_idle_compact_ms"] = now
+            cur["idle_compacts"] = int(cur.get("idle_compacts") or 0) + 1
+            return cur, now
+
+        ts = self._change(change)
+        self._log("idle_compact", agent_pid=agent_pid, idle_s=idle_s, context_tokens=context_tokens)
+        return int(ts)
+
     def snapshot(self) -> dict[str, Any]:
         """What `pm.py state` and `dormancy status` show (no argv, no checkpoint)."""
         cur = self.read()
         out = {"enabled": setting_on(cur), "idle_s": self.idle_s(),
                "state": self.state() if self.seat_running() else "awake"}
-        for key in ("since_ms", "keep_warm_until_ms", "sleeps", "wakes", "fallbacks"):
+        for key in ("since_ms", "keep_warm_until_ms", "sleeps", "wakes", "fallbacks",
+                    "last_idle_compact_ms", "idle_compacts"):
             if cur.get(key):
                 out[key] = cur[key]
         if isinstance(cur.get("last_wake"), dict):
@@ -322,17 +367,355 @@ class Dormancy:
 # ── deciding to sleep ──────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def resumable_session(ctx: Any, rec: Mapping[str, Any], kind: str) -> dict[str, Any] | None:
-    """The PM's native session when the running engine can resume it, else None (then it is never put to sleep)."""
-    sess = rec.get("agent_session")
-    if not isinstance(sess, Mapping) or not sess.get("id") or (sess.get("kind") or "claude") != kind:
+AGY_KINDS = frozenset({"agy", "antigravity"})
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def _valid_session_id(sid: Any) -> bool:
+    """True when sid is a safe single-segment filename stem (no separators, globs or '..')."""
+    return isinstance(sid, str) and bool(_SESSION_ID_RE.fullmatch(sid)) and ".." not in sid
+
+
+def _norm_agent_kind(kind: Any) -> str:
+    raw = str(kind or "").strip().lower()
+    return "agy" if raw in AGY_KINDS else raw
+
+
+def _rotations_of(rec: Mapping[str, Any]) -> int:
+    raw = rec.get("rotations")
+    if isinstance(raw, bool):
+        return 0
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _agy_sid_from_transcript_path(path: Path) -> str:
+    if len(path.parts) >= 4 and path.parent.name == "logs" and path.parent.parent.name == ".system_generated":
+        return path.parent.parent.parent.name
+    return ""
+
+
+def _retired_session_ids(items: Any) -> set[str]:
+    out: set[str] = set()
+    if not isinstance(items, (list, tuple, set, frozenset)):
+        return out
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            out.add(item.strip())
+        elif isinstance(item, Mapping):
+            sid = str(item.get("id") or "").strip()
+            if sid:
+                out.add(sid)
+    return out
+
+
+def _uri_to_path(uri: str) -> Path | None:
+    text = str(uri or "").strip()
+    if not text:
+        return None
+    if text.lower().startswith("file://"):
+        parsed = urllib.parse.urlparse(text)
+        raw_path = urllib.request.url2pathname(parsed.path or "")
+        if not raw_path:
+            return None
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            raw_path = f"//{parsed.netloc}{raw_path}"
+        return Path(raw_path)
+    return Path(text)
+
+
+def _agy_db_matches_repo(agy_root: Path, sid: str, repo: str) -> bool:
+    """When `conversation_summaries.db` exists and indexes `sid` with workspace URIs, verify `repo` matches."""
+    if not repo:
+        return True
+    db_path = agy_root / "conversation_summaries.db"
+    if not db_path.is_file():
+        return True
+    try:
+        repo_resolved = Path(repo).resolve()
+    except OSError:
+        repo_resolved = Path(repo)
+    con: sqlite3.Connection | None = None
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        row = con.execute(
+            "SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
+            (sid,),
+        ).fetchone()
+    except sqlite3.Error:
+        return True
+    finally:
+        if con is not None:
+            with contextlib.suppress(sqlite3.Error):
+                con.close()
+    if not row or not row[0]:
+        return True
+    try:
+        uris = json.loads(str(row[0]))
+    except ValueError:
+        return True
+    if not isinstance(uris, list) or not uris:
+        return True
+    for uri in uris:
+        p = _uri_to_path(str(uri or ""))
+        if p is None:
+            continue
+        try:
+            if p.resolve() == repo_resolved:
+                return True
+        except OSError:
+            if str(p) == str(repo_resolved):
+                return True
+    return False
+
+
+def remember_pm_session_for(
+    ctx: Any,
+    rec: Mapping[str, Any],
+    transcript: str = "",
+    session_id: str = "",
+    *,
+    kind: str = "",
+) -> None:
+    """Record the current Claude Code, Codex, or agy PM session on pms/<slug>.json when it is missing or changed."""
+    repo = str(rec.get("repo") or "").strip()
+    slug = registration_slug(rec) or (project_slug(repo) if repo else "")
+    agent = rec.get("agent")
+    agent_norm = _norm_agent_kind(agent)
+    kind_norm = _norm_agent_kind(kind)
+    if not slug:
+        return
+    if kind_norm and agent_norm and kind_norm != agent_norm:
+        return
+    eff_kind = agent_norm or kind_norm
+    if eff_kind not in ("", "claude", "codex", "agy"):
+        return
+    if eff_kind == "codex":
+        sid = str(session_id or "").strip()
+        path = str(Path(transcript)) if transcript else ""
+        if not sid and path and Path(path).is_file():
+            try:
+                meta = (json.loads(Path(path).read_text(errors="replace").split("\n", 1)[0]) or {}).get("payload") or {}
+                sid = str(meta.get("id") or "").strip()
+            except (OSError, ValueError, AttributeError):
+                sid = ""
+        if not sid:
+            return
+        wanted: dict[str, Any] = {"kind": "codex", "id": sid, **({"path": path} if path else {})}
+    elif eff_kind == "agy":
+        sid = str(session_id or "").strip()
+        path = str(Path(transcript)) if transcript else ""
+        if not sid and path:
+            sid = _agy_sid_from_transcript_path(Path(path))
+        if not _valid_session_id(sid):
+            return
+        if path:
+            p_sid = _agy_sid_from_transcript_path(Path(path))
+            if p_sid and p_sid != sid:
+                return
+        wanted = {"kind": "agy", "id": sid, **({"path": path} if path else {})}
+    else:
+        if not repo:
+            return
+        env_sid = ctx.env.get("CLAUDE_CODE_SESSION_ID", "")
+        sid = str(session_id or env_sid).strip()
+        path = ""
+        if transcript:
+            p = Path(transcript)
+            if not sid and p.suffix == ".jsonl":
+                sid = p.stem
+            path = str(p)
+        if not sid and not path:
+            return
+        if not env_sid and agent != "claude":
+            # Without explicit Claude markers, only accept transcripts inside Claude's projects folder.
+            try:
+                if not path or not Path(path).resolve().is_relative_to(ctx.agents.claude_projects.resolve()):
+                    return
+            except (OSError, ValueError):
+                return
+        wanted = {"kind": "claude"}
+        if sid:
+            wanted["id"] = sid
+        if path:
+            wanted["path"] = path
+    cur_rec_sess = rec.get("agent_session")
+    if cur_rec_sess == wanted:
+        return
+    if (
+        not wanted.get("path")
+        and isinstance(cur_rec_sess, Mapping)
+        and cur_rec_sess.get("kind") == wanted.get("kind")
+        and cur_rec_sess.get("id") == wanted.get("id")
+        and cur_rec_sess.get("path")
+    ):
+        return
+
+    rotation = Rotation(ctx, slug, repo)
+
+    def _set_pm_session(cur: dict[str, Any] | None) -> dict[str, Any] | None:
+        if cur is None or cur.get("pane") != rec.get("pane") or cur.get("agent_session") == wanted:
+            return None
+        if rotation.exists() or cur.get("epoch") != rec.get("epoch") or cur.get("agent") != agent:
+            return None  # A hook may have read the outgoing engine before the successor was published.
+        if sid and sid in _retired_session_ids(cur.get("retired_sessions")):
+            return None  # async Stop hook from a rotated-out session in the same seat terminal
+        cur_s = cur.get("agent_session")
+        if (
+            not wanted.get("path")
+            and isinstance(cur_s, Mapping)
+            and cur_s.get("kind") == wanted.get("kind")
+            and cur_s.get("id") == wanted.get("id")
+            and cur_s.get("path")
+        ):
+            return None
+        cur["agent_session"] = wanted
+        return cur
+
+    ctx.store.change_registration(slug, _set_pm_session)
+
+
+def agy_transcript_fallback_session(ctx: Any, rec: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Safely read and validate an `agy` session from `projects/<slug>/agy-transcript.json` when `agent_session` is empty."""
+    if not isinstance(rec, Mapping) or rec.get("archived"):
+        return None
+    rec_agent = _norm_agent_kind(rec.get("agent"))
+    if rec_agent and rec_agent != "agy":
+        return None
+
+    slug = registration_slug(rec)
+    repo = str(rec.get("repo") or "").strip()
+    candidates: list[Path] = []
+    if slug and valid_slug(slug):
+        candidates.append(ctx.home.project(slug).agy_transcript)
+    if repo:
+        repo_path = ctx.home.project_for(repo).agy_transcript
+        if repo_path not in candidates:
+            candidates.append(repo_path)
+    state_path = next((p for p in candidates if p.is_file()), None)
+    if state_path is None:
         return None
     try:
-        if not ctx.agents.resume_argv(kind, str(sess["id"])):
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, Mapping):
+        return None
+
+    session_obj = data.get("session")
+    is_v2 = isinstance(session_obj, Mapping)
+    meta: Mapping[str, Any] = session_obj if is_v2 else data
+    sid = str(
+        meta.get("id") or meta.get("conversation_id") or meta.get("session_id")
+        or ("" if is_v2 else (data.get("cid") or ""))
+    ).strip()
+    if not _valid_session_id(sid):
+        return None
+
+    retired = _retired_session_ids(data.get("retired")) | _retired_session_ids(rec.get("retired_sessions"))
+    prev = rec.get("previous")
+    if isinstance(prev, Mapping):
+        prev_sess = prev.get("agent_session")
+        if isinstance(prev_sess, Mapping):
+            prev_sid = str(prev_sess.get("id") or "").strip()
+            if prev_sid:
+                retired.add(prev_sid)
+    if sid in retired:
+        return None
+
+    rec_pane = str(rec.get("pane") or "").strip()
+    meta_pane = str(meta.get("pane") or "").strip()
+    if is_v2 and rec_pane and meta_pane != rec_pane:
+        return None
+    if not is_v2 and meta_pane and rec_pane and meta_pane != rec_pane:
+        return None
+
+    rec_claimed = str(rec.get("claimed") or "").strip()
+    meta_claimed = str(meta.get("claimed") or "").strip()
+    if is_v2 and rec_claimed and meta_claimed != rec_claimed:
+        return None
+    if not is_v2 and meta_claimed and rec_claimed and meta_claimed != rec_claimed:
+        return None
+
+    rec_rotations = _rotations_of(rec)
+    if "rotations" in meta and meta.get("rotations") is not None:
+        if _rotations_of(meta) != rec_rotations:
+            return None
+    elif not is_v2 and not meta_pane and not meta_claimed and rec_rotations > 0:
+        return None
+
+    meta_repo = str(meta.get("repo") or data.get("repo") or "").strip()
+    if meta_repo and repo:
+        try:
+            if Path(meta_repo).resolve() != Path(repo).resolve():
+                return None
+        except OSError:
+            if meta_repo != repo:
+                return None
+    meta_slug = str(meta.get("slug") or data.get("slug") or "").strip()
+    eff_slug = slug or (project_slug(repo) if repo else "")
+    if meta_slug and eff_slug and meta_slug != eff_slug:
+        return None
+
+    cursors = data.get("cursors") if isinstance(data.get("cursors"), Mapping) else {}
+    cursor_entry = cursors.get(sid) if isinstance(cursors.get(sid), Mapping) else {}
+    cursor_path = str(cursor_entry.get("path") or meta.get("path") or data.get("path") or "").strip()
+    resolved_path = ""
+    if cursor_path:
+        p = Path(cursor_path)
+        p_sid = _agy_sid_from_transcript_path(p)
+        if p_sid and p_sid != sid:
+            return None
+        if p.is_file():
+            resolved_path = str(p)
+
+    agy_root = getattr(getattr(ctx, "agents", None), "agy_dir", None)
+    if agy_root is not None:
+        agy_root_p = Path(agy_root)
+        brain_dir = agy_root_p / "brain"
+        if brain_dir.is_dir():
+            conv_dir = brain_dir / sid
+            if not resolved_path:
+                for fname in ("transcript_full.jsonl", "transcript.jsonl"):
+                    cand = conv_dir / ".system_generated" / "logs" / fname
+                    if cand.is_file():
+                        resolved_path = str(cand)
+                        break
+            if not conv_dir.is_dir() and not resolved_path:
+                return None
+        if not _agy_db_matches_repo(agy_root_p, sid, repo):
+            return None
+
+    return {"kind": "agy", "id": sid, **({"path": resolved_path} if resolved_path else {})}
+
+
+def resumable_session(ctx: Any, rec: Mapping[str, Any], kind: str) -> dict[str, Any] | None:
+    """The PM's native session when the running engine can resume it, else None (then it is never put to sleep)."""
+    norm_kind = _norm_agent_kind(kind)
+    sess = rec.get("agent_session")
+    sid = ""
+    if isinstance(sess, Mapping) and str(sess.get("id") or "").strip():
+        sess_kind = _norm_agent_kind(sess.get("kind") or "claude")
+        if sess_kind != norm_kind:
+            return None
+        sid = str(sess["id"]).strip()
+    elif norm_kind == "agy":
+        fb = agy_transcript_fallback_session(ctx, rec)
+        if fb is None:
+            return None
+        sid = str(fb["id"])
+    else:
+        return None
+    if not _valid_session_id(sid):
+        return None
+    try:
+        if not ctx.agents.resume_argv(norm_kind, sid):
             return None
     except Exception:  # noqa: BLE001 - an unknown kind cannot resume
         return None
-    return {"kind": kind, "id": str(sess["id"])}
+    return {"kind": norm_kind, "id": sid}
 
 
 def services_sharing_group(ctx: Any, repo: str, agent_pid: int) -> list[str]:

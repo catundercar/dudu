@@ -8,7 +8,7 @@ from typing import Any, Iterable, Sequence
 from ..agents.codex_hooks import worker_hook_args
 from ..agents.profiles import fallback_said, worker_summary
 from ..context import Context
-from ..errors import Refused
+from ..errors import Refused, SecretDetected
 from ..home import project_slug
 from ..ledger.ledger import Change, Ledger
 from ..ledger.task import Task, hc_terminal_of
@@ -17,7 +17,9 @@ from ..osutil import clip
 from ..procs import skill_dir
 from ..project.conversation import Conversation, conversation_events
 from ..project.project import ProjectRegistry
-from ..store import registration_slug
+from ..secrets.perms import ensure_private_dir
+from ..secrets.scan import scan_text
+from ..store import registration_slug, write_atomic
 from .codex_pool import codex_pool_for
 
 
@@ -263,11 +265,23 @@ def assemble_thin_brief_for(
 
 def write_thin_brief_for(ctx: Context, label: str, content: str) -> Path:
     """Persist an assembled thin brief under `<ledger>/sent/` so review/escalate can read `task['brief']`."""
-    ctx.home.sent_dir.mkdir(parents=True, exist_ok=True)
+    findings = scan_text(content, scope="global")
+    if findings:
+        refs = ", ".join(dict.fromkeys(str(f["suggested_ref"]) for f in findings))
+        raise SecretDetected(
+            findings,
+            ctx.config.tr(
+                f"refused dispatch: suspected secret detected in brief ({len(findings)} match(es); "
+                f"suggested handle: {refs}). Store it with `pm.py secret set` and use a `secret://` handle instead.",
+                f"已拒绝派活：任务书检测到疑似密钥（{len(findings)} 处；建议句柄：{refs}）。"
+                "请先用 `pm.py secret set` 保存并在任务书中改用 `secret://` 句柄。",
+            ),
+        )
+    ensure_private_dir(ctx.home.sent_dir, within=ctx.home.root)
     stamp = int(ctx.clock.time() * 1000)
     safe_label = "".join(c if c.isalnum() or c in "-_" else "-" for c in (label or "task")).strip("-")[:40] or "task"
     path = ctx.home.sent_dir / f"thin-{safe_label}-{stamp}.md"
-    path.write_text(content, encoding="utf-8")
+    write_atomic(path, content.encode("utf-8"), mode=0o600)
     return path
 
 

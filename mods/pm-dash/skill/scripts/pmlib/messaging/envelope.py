@@ -101,6 +101,7 @@ def format_deliver_text(
     attempt: int = 1,
     occupation_hint: str = "",
     retry_note: str = "",
+    piggyback: str = "",
 ) -> str:
     """Render an outbound `Envelope` payload for terminal injection, carrying a stable identity on project messages."""
     body = env.body if isinstance(env.body, Mapping) else {}
@@ -110,6 +111,8 @@ def format_deliver_text(
 
     if env.kind == "cmd.send" and env.cause.get("tui_operation"):
         return f"#{env.env_id}\n{text}"
+    if env.kind == "cmd.send" and env.cause.get("kind") == "idle_compact" and text == "/compact":
+        return "/compact"
     if env.kind == "cmd.brief":
         # A worker's brief is its opening prompt: it goes in exactly as written (not even trimmed).
         base = str(body.get("text") or "")
@@ -146,6 +149,8 @@ def format_deliver_text(
             sender_tag = env.kind.split(".", 1)[0]
             base = f"[from pm.py {sender_tag} #{env.env_id}] {text}" if text else f"[from pm.py {sender_tag} #{env.env_id}]"
 
+    if piggyback and piggyback.strip():
+        base = f"{base}\n\n{piggyback.strip()}" if base else piggyback.strip()
     if occupation_hint:
         return f"{occupation_hint.strip()}\n{base}" if base else occupation_hint.strip()
     return base

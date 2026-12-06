@@ -159,7 +159,29 @@ def worker_hook_args(ctx, kind, cwd, repo):
     """Supply only exact user hooks.json identities. Codex decides whether anything else needs review."""
     if kind != "codex" or not cwd:
         return []
-    return installed_hook_args(ctx.home.root, ctx.env, cwd, repo)
+    env = ctx.env
+    if not env.get("CODEX_HOME") and getattr(ctx, "codex_sessions", None) is not None:
+        env = {**env, "CODEX_HOME": str(Path(ctx.codex_sessions).parent)}
+    return installed_hook_args(ctx.home.root, env, cwd, repo)
+
+
+def inject_codex_hook_args(ctx, kind, argv, cwd, repo):
+    """Attach fresh session-scoped Codex hook trust flags after `argv[0]` (idempotent across restarts)."""
+    out = list(argv)
+    if kind != "codex" or not out:
+        return out
+    cleaned = [out[0]]
+    i = 1
+    while i < len(out):
+        if out[i] == "-c" and i + 1 < len(out) and str(out[i + 1]).startswith("hooks.state="):
+            i += 2
+            continue
+        cleaned.append(out[i])
+        i += 1
+    flags = worker_hook_args(ctx, kind, cwd, repo)
+    if flags:
+        cleaned[1:1] = flags
+    return cleaned
 
 
 def installed_hook_args(ledger, env, cwd, repo, reference=None):

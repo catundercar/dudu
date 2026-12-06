@@ -91,7 +91,7 @@
               "max_calls": 3
             }
           },
-          "compact_tokens": 200000,
+          "compact_tokens": 150000,
           "conversation": "/workspace/ledger/projects/alpha/conversation.jsonl",
           "worktrees": "/workspace/worktrees/alpha",
           "helpers": [
@@ -270,7 +270,7 @@
             "source": "global",
             "override": null
           },
-          "compact_tokens": 200000,
+          "compact_tokens": 150000,
           "conversation": "/workspace/ledger/projects/notes/conversation.jsonl",
           "worktrees": "",
           "turn": {
@@ -594,8 +594,8 @@
         "alpha-0": 4
       },
       "ended_engines": {},
-      "compact_tokens": 200000,
-      "rotate_tokens": 200000
+      "compact_tokens": 150000,
+      "rotate_tokens": 150000
     }
   }
 }

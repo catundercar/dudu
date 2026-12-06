@@ -1462,6 +1462,58 @@ class QuickTrustPromptTests(unittest.TestCase):
         self.assertLessEqual(elapsed2, 5.5)
         self.assertEqual(hc2.terminals[res2["terminal"]].get("keys", []), [])
 
+    def test_codex_quick_create_and_respawn_blocked_on_hook_review_preserve_zero_turns(self) -> None:
+        hook_screen = (
+            "  Hooks need review\n"
+            "  1 hook is new or changed.\n"
+            "  Hooks can run outside the sandbox after you trust them.\n\n"
+            "› 1. Review hooks\n"
+            "  2. Trust all and continue\n"
+            "  3. Continue without trusting (hooks won't run)\n\n"
+            "  enter confirm · esc skip\n"
+        )
+        clk = FakeClock(datetime.datetime(2026, 11, 29, 9, 0, 0))
+        hc = FakeHc(clock=clk)
+        orig_start = hc.start_terminal
+
+        def _spawn_hook_review(name, cwd, argv, placement=(), labels=(), env=None):
+            made = orig_start(name, cwd, argv, placement=placement, labels=labels, env=env)
+            hc.terminals[made].update(
+                reported=True,
+                status=None,
+                records={"startup/hooks": {"app": "codex", "kind": "permission", "state": "blocked"}},
+                screen=hook_screen,
+                keys=[],
+            )
+            return made
+
+        ctx = make_ctx(self.root / "quick-codex-hook", hc=hc, clock=clk, config={"lang": "en"})
+        svc = QuickSessions(ctx)
+        with mock.patch.object(hc, "start_terminal", side_effect=_spawn_hook_review):
+            res = svc.create(text="Check status", kind="codex", model="gpt-5-codex", msg_id="m-hook-1")
+
+        # 1. Create surfaces blocked status + hook_review reason, leaves terminal live, and does not count turn 1.
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["blocked_reason"], "hook_review")
+        self.assertEqual(res["session"]["status"], "blocked")
+        self.assertEqual(res["session"]["blocked_reason"], "hook_review")
+        self.assertEqual(res["session"]["turn_count"], 0)
+        self.assertNotIn("first_msg_id", res["session"])
+        qf = ctx.home.quick_session(res["id"])
+        self.assertEqual(read_prompts(qf), [])
+        self.assertEqual(hc.terminals[res["terminal"]]["state"], "live")
+        self.assertEqual(hc.terminals[res["terminal"]].get("keys", []), [])
+
+        # 2. Respawning a hibernated Codex quick session that hits Hooks need review also stays blocked without bumping turns.
+        hc.terminals[res["terminal"]]["state"] = "exited"
+        with mock.patch.object(hc, "start_terminal", side_effect=_spawn_hook_review):
+            res2 = svc.send(res["id"], "Retry prompt", msg_id="m-hook-2")
+        self.assertEqual(res2["status"], "blocked")
+        self.assertEqual(res2["blocked_reason"], "hook_review")
+        self.assertEqual(res2["session"]["status"], "blocked")
+        self.assertEqual(res2["session"]["turn_count"], 0)
+        self.assertEqual(read_prompts(qf), [])
+
 
 if __name__ == "__main__":
     unittest.main()

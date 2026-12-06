@@ -12,6 +12,7 @@ import signal
 from typing import Any, Mapping
 
 from ..agents.base import HOOKED_KINDS, terminal_kind
+from ..agents.trust import safe_workspace_dir, task_workspace_dir
 from ..agents.turn_adapters import adapter_for
 from ..context import Context
 from ..home import project_slug
@@ -29,6 +30,7 @@ from ..project.turn_reducer import ACTIVE_TURN_PHASES, TurnConfig, worker_turn_c
 from ..project.turn_state import EndpointTurnStore
 from ..store import lock_file, unlock_file
 from ..terminals.events import RECONCILE
+from ..terminals.hc import terminal_has_active_report, terminal_record_status
 from ..terminals.screen import classify_stuck_screen, known_prompt_action
 from .deliver import Delivery, deliver_later  # noqa: F401 - kept bound for test_deliver_guard patch propagation
 
@@ -74,9 +76,9 @@ def stop_state(
         return "gone"
     if info.get("error"):
         return ""
-    if info.get("reported") and not info.get("status"):
+    if info.get("reported") and not terminal_has_active_report(info):
         return "gone"
-    state = (info.get("status") or {}).get("state")
+    state = terminal_record_status(info)[0]
     if state in ("blocked", "error"):
         return state
     if state in ("idle", "done") and not hooked and (info.get("turn") or 0) > base:
@@ -319,10 +321,13 @@ class StallWatcher:
             and not task.get("retired") and not landed_done_worker and not self._land_delegated_away(task) \
             and not str(task.get("switching") or "") > since
 
+    def _worker_trust_dir(self, task: Mapping[str, Any]) -> str:
+        return safe_workspace_dir(task_workspace_dir(task, store=self.ctx.store))
+
     def _worker_cfg(self, store: EndpointTurnStore, task: Mapping[str, Any]) -> TurnConfig:
         cfg = store.turn_config()
-        wt = task.get("worktree")
-        allow_trust = bool(cfg.recovery_allow_trust) and bool(wt and self.ctx.git.is_owned_worktree(wt))
+        trust_dir = self._worker_trust_dir(task)
+        allow_trust = bool(cfg.recovery_allow_trust) and bool(trust_dir)
         if allow_trust == cfg.recovery_allow_trust:
             return cfg
         return dataclasses.replace(cfg, recovery_allow_trust=allow_trust)
@@ -445,8 +450,13 @@ class StallWatcher:
         )
         if need_proc_probe and (now_ms - int(pr_state["last_ms"])) >= 5_000:
             pr_state["last_ms"] = now_ms
-            fg_stat = self.ctx.procs.foreground_tool_stat(dict(info))
-            bg_cmds = self.ctx.procs.background_work(dict(info))
+            info_dict = dict(info)
+            probe_fn = getattr(self.ctx.procs, "probe_process_activity", None)
+            if callable(probe_fn):
+                fg_stat, bg_cmds = probe_fn(info_dict)
+            else:
+                fg_stat = self.ctx.procs.foreground_tool_stat(info_dict)
+                bg_cmds = self.ctx.procs.background_work(info_dict)
             tool_pid = int(fg_stat.get("tool_pid") or 0)
             cmd = str(fg_stat.get("cmd") or "")
             cpu_ms = int(fg_stat.get("cpu_ms") or 0)
@@ -476,10 +486,21 @@ class StallWatcher:
         return True, due_actions
 
     def _worker_prompt_action(self, task: Mapping[str, Any], screen: str, cfg: TurnConfig):
-        tree = task.get("worktree")
+        tree = self._worker_trust_dir(task)
+        trust_repo = ""
+        if task.get("worktree"):
+            trust_repo = safe_workspace_dir(task.get("repo"))
+        elif task.get("review_of"):
+            parent = self.ctx.store.task(str(task["review_of"])) or {}
+            if isinstance(parent, Mapping) and parent.get("worktree"):
+                trust_repo = safe_workspace_dir(parent.get("repo") or task.get("repo"))
         return known_prompt_action(
-            screen, allow_trust=cfg.recovery_allow_trust and self.ctx.git.is_owned_worktree(tree),
-            trust_dir=tree, agent_kind=(task.get("worker") or {}).get("kind"),
+            screen,
+            allow_trust=bool(cfg.recovery_allow_trust and tree),
+            trust_dir=tree or None,
+            trust_repo=trust_repo or None,
+            agent_kind=(task.get("worker") or {}).get("kind") or task.get("kind") or "",
+            require_trust_dir=True,
         )
 
     def _try_unblock_safe_prompt(
@@ -936,9 +957,9 @@ class StallWatcher:
                         gone = (
                             (info.get("error") or {}).get("kind") == "not_found"
                             or info.get("state") != "live"
-                            or (info.get("reported") and not info.get("status"))
+                            or (info.get("reported") and not terminal_has_active_report(info))
                         )
-                        agent_state = "" if gone else str((info.get("status") or {}).get("state") or "")
+                        agent_state = "" if gone else terminal_record_status(info)[0]
                         cur_turn = (info or {}).get("turn") or 0
                         turn_stalled = (base is not None) and (cur_turn <= base)
                         worker_idle = (agent_state in ("idle", "done")) and not bg
@@ -1062,7 +1083,12 @@ class StallWatcher:
         if kind == "auth":
             return tr(f"the worker in hc:{term} needs re-authentication{tail}. Ask the user to log in.",
                       f"hc:{term} 的 worker 需要重新登录/鉴权{tail_zh}。请用户登录。")
-        if kind in ("hook_review", "mcp", "permission", "trust", "update"):
+        if kind == "hook_review":
+            return tr(f"the worker in hc:{term} is blocked on Codex Hooks need review{tail}. "
+                      f"Open Review hooks in hc:{term} to inspect before continuing (never auto-approve unverified hooks).",
+                      f"hc:{term} 的 worker 卡在 Codex Hooks need review{tail_zh}。"
+                      f"请在 hc:{term} 中打开 Review hooks 人工核验后再继续（禁止自动批准来源不明的 hooks）。")
+        if kind in ("mcp", "permission", "trust", "update"):
             return tr(f"the worker in hc:{term} is waiting on a {kind} prompt{tail}. "
                       f"Delegate inspection/unblocking with `pm.py triage {tid}` (helper) or ask the user.",
                       f"hc:{term} 的 worker 卡在 {kind} 提示{tail_zh}。用 `pm.py triage {tid}` 交 helper 处理，或问用户。")

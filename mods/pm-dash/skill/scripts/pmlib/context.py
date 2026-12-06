@@ -214,9 +214,13 @@ class Context:
     deliver_holds: tuple[Any, ...] = ()
     # Injected from above layer 3 by `build_context` (events may not import landing, manager, or discord):
     # `land_handoff(task_id, land_approved, principal)` hands a stalled worker merge to an exec helper as the
-    # supervisor; `compact_sync(repo)` builds the post-compaction live disk sync text (`handover --compact`);
+    # supervisor; `auto_triage_approve(task_id, principal=..., via=..., note=...)` and `auto_triage_verify(task, ...)`
+    # let Deliverer auto-approve verified safe small diffs when `delivery.auto_triage_review` is enabled;
+    # `compact_sync(repo)` builds the post-compaction live disk sync text (`handover --compact`);
     # each `alert_sinks` entry `(slug, repo, alert)` takes an `alert.undelivered` to a human channel.
     land_handoff: Any = None
+    auto_triage_approve: Any = None
+    auto_triage_verify: Any = None
     compact_sync: Any = None
     alert_sinks: tuple[Any, ...] = ()
 

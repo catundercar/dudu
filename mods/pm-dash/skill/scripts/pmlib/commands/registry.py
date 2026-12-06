@@ -15,6 +15,7 @@ from . import (
     quick as quick_cmd,
     task_archive as task_archive_cmd,
     review as review_cmd,
+    secrets as secrets_cmd,
     services as services_cmd,
     timers as timers_cmd,
     outbox as outbox_cmd,
@@ -82,6 +83,7 @@ CORE_COMMANDS = {
     "project": (project_cmd, "cmd_project"),
     "quick": (quick_cmd, "cmd_quick"),
     "helper": (helpers_cmd, "cmd_helper"),
+    "secret": (secrets_cmd, "cmd_secret"),
     "service": (services_cmd, "cmd_service"),
     "timer": (timers_cmd, "cmd_timer"),
     "outbox": (outbox_cmd, "cmd_outbox"),
@@ -138,6 +140,7 @@ def register_core_commands(sub):
     project_cmd.register_project_command(sub)
     quick_cmd.register_quick_command(sub)
     helpers_cmd.register_helper_commands(sub)
+    secrets_cmd.register_secret_command(sub)
     services_cmd.register_service_command(sub)
     timers_cmd.register_timer_command(sub)
     outbox_cmd.register_outbox_command(sub)

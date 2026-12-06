@@ -16,7 +16,7 @@ from ..project.operations import (PROJECT_CONCURRENCY, QUEUE_LIMIT, Operations, 
                                   set_claims_paused, submitted_intent)
 from ..messaging.principal import resolve_local_principal
 from ..context import Context
-from ..errors import IdentityError, NotFound, Refused
+from ..errors import IdentityError, NotFound, Refused, SecretDetected
 from ..events.deliver import Delivery
 from ..events.supervisor import read_pm_turn_view
 from ..homemove import (
@@ -584,6 +584,9 @@ def cmd_project(a, ctx=None):
             if not SLUG_RE.match(slug) or not projects._project_known(slug):
                 raise NotFoundError(f"no project {a.slug}")
             out = cmd_project_edit(a, slug, ctx=ctx)
+    except SecretDetected as e:
+        ctx.out.line(json.dumps(e.payload, ensure_ascii=False))
+        sys.exit(e.code)
     except VersionConflict as e:
         ctx.out.line(json.dumps({"error": "conflict", "message": str(e), "current": e.current}, ensure_ascii=False))
         sys.exit(4)

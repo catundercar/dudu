@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Release](https://img.shields.io/badge/release-v0.4.0-blue)](https://github.com/catundercar/dudu/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Website](https://img.shields.io/badge/website-catundercar.github.io%2Fdudu-black)](https://catundercar.github.io/dudu/)
+[![Release](https://img.shields.io/badge/release-v0.4.1-blue)](https://github.com/catundercar/dudu/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Website](https://img.shields.io/badge/website-catundercar.github.io%2Fdudu-black)](https://catundercar.github.io/dudu/)
 
 **One persistent Manager Agent per project that orchestrates all your coding agents.**
 

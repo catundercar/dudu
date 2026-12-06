@@ -237,6 +237,7 @@ def start_escalated_for(
         try:
             reads = ctx.agents.outside_reads(raw["repo"], raw.get("brief") or "")
             argv = worker_argv_for(ctx, spec, reads, raw["repo"], wrap=True, local_cwd=worktree)
+            ctx.agents.ensure_workspace_trusted(spec.kind, worktree, repo=raw.get("repo") or None)
             made = ctx.hc.start_terminal(name, worktree, argv, worker_placement_for(ctx))
         finally:
             if pool_lock is not None:
@@ -251,7 +252,7 @@ def start_escalated_for(
         seen: dict[str, Any] = {}
         if send_when_ready_for(
             ctx, made, text, tries=30, pause=2, strict=spec.kind in ("claude", "codex"),
-            trust=worktree, stop_on_exit=True, kind=spec.kind, seen=seen,
+            trust=worktree, stop_on_exit=True, kind=spec.kind, seen=seen, task_id=raw["id"],
         ):
             return f"hc:{made}", "", "", warnings, resolved_tab, fast_said, seen.get("turn")
         seen_text = ctx.hc.screen_line(made, width=300)
@@ -266,6 +267,7 @@ def start_escalated_for(
         workspace = task_workspace_for(ctx, raw, fallback="")
         reads = ctx.agents.outside_reads(raw["repo"], raw.get("brief") or "")
         argv = worker_argv_for(ctx, spec, reads, raw["repo"], local_cwd=worktree)
+        ctx.agents.ensure_workspace_trusted(spec.kind, worktree, repo=raw.get("repo") or None)
         pane, failed = tui_tab_agent_for(ctx, workspace, worktree, name, spec.kind, argv)
     finally:
         if pool_lock is not None:

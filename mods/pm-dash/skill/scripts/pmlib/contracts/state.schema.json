@@ -318,6 +318,29 @@
         "cancel_requested": { "type": "boolean" }
       }
     },
+    "SeatHealth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "warnings", "reload_recommended", "message"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["missing_compact_env", "compact_env_mismatch", "stale_seat_code"]
+          }
+        },
+        "reload_recommended": { "type": "boolean" },
+        "message": { "type": "string" },
+        "seat_pid": { "type": "integer", "minimum": 1 },
+        "agent_pid": { "type": "integer", "minimum": 1 },
+        "seat_source_sha": { "type": "string" },
+        "disk_source_sha": { "type": "string" },
+        "expected_compact_env": { "type": "string" },
+        "actual_compact_env": { "type": ["string", "null"] }
+      }
+    },
     "PmEntry": {
       "type": "object",
       "additionalProperties": false,
@@ -388,9 +411,12 @@
             "sleeps": { "type": "integer" },
             "wakes": { "type": "integer" },
             "fallbacks": { "type": "integer" },
+            "last_idle_compact_ms": { "type": "integer" },
+            "idle_compacts": { "type": "integer" },
             "last_wake": { "type": "object" }
           }
         },
+        "seat_health": { "$ref": "#/$defs/SeatHealth" },
         "receipts": {
           "type": "array",
           "items": { "type": "object" }

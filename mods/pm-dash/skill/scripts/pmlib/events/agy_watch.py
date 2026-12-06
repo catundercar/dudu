@@ -27,17 +27,19 @@ from ..ledger.ledger import Ledger
 from ..ledger.task import ACTIVE
 from ..memory.decisions import QUOTED, Decisions
 from ..osutil import clip, unfailing
+from ..project.dormancy import remember_pm_session_for
 from ..project.operations import seat_snapshot
 from ..project.conversation import Conversation
 from ..project.project import ProjectRegistry
 from ..project.turn_state import TurnTracker
 from ..store import local_tz_offset, registration_slug, replace_task_file, write_atomic
-from .deliver import Delivery, prompt_kind, row_time
+from .deliver import Delivery, prompt_kind, row_time, split_piggyback_batch
 from ..messaging.envelope import extract_env_id
 from ..messaging.mailbox import PENDING_TURN
 
 AGY_KINDS = frozenset({"agy", "antigravity"})
-AGY_POLL_SECONDS = 1.5          # fallback poll interval while an agy PM is active
+AGY_POLL_SECONDS = 1.5          # fallback poll interval while an agy PM is active or unbound
+AGY_IDLE_POLL_SECONDS = 15.0    # fallback poll interval when bound transcript is watched by ChangeWaiter and PM is idle
 AGY_MAX_CURSORS = 8             # tracked conversation cursors retained in agy-transcript.json
 AGY_MAX_RETIRED = 16            # retired agy conversation ids remembered across rotations
 AGY_READ_CHUNK = 16 << 20       # max bytes read per tick
@@ -381,6 +383,7 @@ class AgyTranscriptWatcher:
         self.ctx = ctx
         self._agy_dir = Path(agy_dir) if agy_dir is not None else None
         self._projects = ProjectRegistry(ctx)
+        self._state_cache: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
 
     def _agy_root(self) -> Path:
         if self._agy_dir is not None:
@@ -409,13 +412,24 @@ class AgyTranscriptWatcher:
         return kind in AGY_KINDS
 
     def _load_state(self, state_path: Path) -> tuple[dict[str, Any], bool]:
-        if not state_path.is_file():
+        key = str(state_path)
+        try:
+            st = state_path.stat()
+        except OSError:
+            self._state_cache.pop(key, None)
             return {}, False
+        sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+        cached = self._state_cache.get(key)
+        if cached is not None and cached[0] == sig:
+            return dict(cached[1]), True
         try:
             data = json.loads(state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            self._state_cache.pop(key, None)
             return {}, True
-        return (data if isinstance(data, dict) else {}), True
+        parsed = data if isinstance(data, dict) else {}
+        self._state_cache[key] = (sig, parsed)
+        return dict(parsed), True
 
     def _save_state(self, state_path: Path, state: Mapping[str, Any]) -> None:
         state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -424,6 +438,12 @@ class AgyTranscriptWatcher:
             (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8"),
             replace_fn=replace_task_file,
         )
+        key = str(state_path)
+        try:
+            st = state_path.stat()
+            self._state_cache[key] = ((st.st_ino, st.st_mtime_ns, st.st_size), dict(state))
+        except OSError:
+            self._state_cache.pop(key, None)
 
     def _meets_claimed_floor(
         self,
@@ -552,6 +572,13 @@ class AgyTranscriptWatcher:
         pane = str(rec.get("pane") or "")
         claimed = str(rec.get("claimed") or "")
         claimed_dt = _parse_claimed_time(claimed)
+        cur_sess = rec.get("agent_session") if isinstance(rec.get("agent_session"), Mapping) else {}
+        cur_sess_kind = str(cur_sess.get("kind") or "").strip().lower()
+        cur_sess_id = (
+            str(cur_sess.get("id") or "").strip()
+            if (not cur_sess_kind or cur_sess_kind in AGY_KINDS)
+            else ""
+        )
         retired = [str(x) for x in (state.get("retired") or []) if isinstance(x, str)]
         exclude: set[str] = set(retired)
         for sid in (rec.get("retired_sessions") or []):
@@ -560,7 +587,12 @@ class AgyTranscriptWatcher:
         prev = rec.get("previous")
         if isinstance(prev, Mapping):
             prev_sess = prev.get("agent_session")
-            if isinstance(prev_sess, Mapping) and isinstance(prev_sess.get("id"), str) and prev_sess["id"]:
+            if (
+                isinstance(prev_sess, Mapping)
+                and isinstance(prev_sess.get("id"), str)
+                and prev_sess["id"]
+                and prev_sess["id"] != cur_sess_id
+            ):
                 exclude.add(prev_sess["id"])
 
         cached = state.get("session") if isinstance(state.get("session"), Mapping) else {}
@@ -574,9 +606,20 @@ class AgyTranscriptWatcher:
         )
 
         # Rotation or re-claim: retire the previously bound session id so discovery picks the successor.
-        if cached_id and not same_binding and cached_id not in exclude:
+        # Keep `cached_id` unretired when `rec["agent_session"]` explicitly resumes the exact same session
+        # (e.g. `pm.py seat upgrade` moved the same agy conversation into a new terminal).
+        if cached_id and not same_binding and cached_id != cur_sess_id and cached_id not in exclude:
             exclude.add(cached_id)
             retired.append(cached_id)
+
+        if cur_sess_id and cur_sess_id not in exclude:
+            bound_path = _transcript_file_for_dir(root / "brain" / cur_sess_id)
+            if bound_path is None and cur_sess.get("path"):
+                fallback = Path(str(cur_sess["path"]))
+                if fallback.is_file():
+                    bound_path = fallback
+            if bound_path is not None:
+                return cur_sess_id, bound_path, None, retired[-AGY_MAX_RETIRED:]
 
         # Sticky binding: once bound to a valid PM session for this (pane, claimed), never let global DB
         # changes (e.g. dispatching a helper or worker) hijack the binding. Resolve transcript_full.jsonl vs
@@ -667,6 +710,9 @@ class AgyTranscriptWatcher:
             size = path.stat().st_size
         except OSError:
             return 0
+
+        # Persist the active agy session onto pms/<slug>.json so dormancy & seat upgrade see it directly.
+        unfailing(remember_pm_session_for, self.ctx, pm_rec, path_str, conv_id, kind="agy")
 
         raw_cursors = state.get("cursors") if isinstance(state.get("cursors"), dict) else {}
         cursors: dict[str, dict[str, Any]] = {
@@ -944,10 +990,20 @@ class AgyTranscriptWatcher:
                                 turn_cause = None
                                 unfailing(lambda: tracker.begin_turn(terminal=pane, agent_kind="agy", cause="agent", from_hook=True))
                                 if text:
+                                    agent_part, piggyback_part = split_piggyback_batch(text)
+                                    if piggyback_part:
+                                        unfailing(lambda pb=piggyback_part: delivery.took_delivery(pb, late=True))
+                                    text = agent_part
+                                if text:
                                     conv.record("agent", at=at, by=sender, text=text)
                                     recorded += 1
                             elif kind == "user":
                                 turn_cause = None
+                                if text:
+                                    user_part, piggyback_part = split_piggyback_batch(text)
+                                    if piggyback_part:
+                                        unfailing(lambda pb=piggyback_part: delivery.took_delivery(pb, late=True))
+                                    text = user_part
                                 if text:
                                     fraction = re.search(r"\d\d:\d\d:\d\d(?:\.(\d{1,3}))?", created_at)
                                     precision = 10 ** (3 - len(fraction[1] or "")) if row_dt and fraction else 1
@@ -1038,14 +1094,30 @@ class AgyTranscriptWatcher:
 
     def look(self, repo: str | Path, stops: Any, bases: Any = None) -> float | None:
         """Called from `Deliverer.look`: sync `agy` PM transcript turns into `conversation.jsonl`.
-        Fast-path returns `None` immediately for non-`agy` PMs."""
+        Fast-path returns `None` immediately for non-`agy` PMs.
+
+        When a transcript is already bound (and therefore watched in real time via `watched_files()`
+        by `ChangeWaiter`) and the PM is idle with no new transcript rows, returns the relaxed
+        `AGY_IDLE_POLL_SECONDS` fallback interval instead of polling every 1.5s."""
         if not repo:
             return None
         repo_str = str(repo)
         rec = self._projects.app_pm(repo_str)
         if not rec or not self._is_agy_pm(rec):
             return None
-        unfailing(self.sync, repo_str, rec)
+        try:
+            recorded = int(self.sync(repo_str, rec) or 0)
+        except Exception:  # noqa: BLE001 - watcher must never fail Deliverer.look
+            recorded = 0
+        if recorded > 0:
+            return AGY_POLL_SECONDS
+        if self.watched_files(repo_str):
+            try:
+                phase = str((TurnTracker(self.ctx, repo_str).read() or {}).get("phase") or "idle")
+            except Exception:  # noqa: BLE001
+                phase = "idle"
+            if phase not in ("working", "stalled"):
+                return AGY_IDLE_POLL_SECONDS
         return AGY_POLL_SECONDS
 
 

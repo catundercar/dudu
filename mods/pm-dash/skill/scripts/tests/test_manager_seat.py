@@ -1262,9 +1262,9 @@ class SeamlessRotation(unittest.TestCase):
             json.dumps({"type": "system", "subtype": "compact_boundary", "isSidechain": False,
                         "compactMetadata": {"postTokens": 24000}}),
         ]) + "\n", encoding="utf-8")
-        with mock.patch.object(launch_mod, "COMPACT_TOKENS", 200000):
+        with mock.patch.object(launch_mod, "COMPACT_TOKENS", 150000):
             out = self.out(memory_cmds.cmd_context, argparse.Namespace(transcript=str(transcript)))
-        self.assertEqual(out.strip(), "24k context tokens (auto-compact target 200k)")
+        self.assertEqual(out.strip(), "24k context tokens (auto-compact target 150k)")
 
     def test_hook_pre_compact_emits_checklist_for_claude_and_json_for_codex(self) -> None:
         # 1. --print outputs the checklist unconditionally (used by pi extension).
@@ -2462,11 +2462,11 @@ class PMSeatAndAdopt(unittest.TestCase):
     def test_agy_seat_and_successor_env_inject_auto_compact_override(self) -> None:
         c = make_ctx(self.tmp / "agy-compact-home", git=GitRepo(), clock=self.clock)
         with mock.patch.dict(os.environ, {"AGY_CLI_AUTO_COMPACT_OVERRIDE": "999999"}, clear=False):
-            self.assertEqual(successor_env("agy", ctx=c).get("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "200000")
+            self.assertEqual(successor_env("agy", ctx=c).get("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "150000")
             self.assertNotIn("AGY_CLI_AUTO_COMPACT_OVERRIDE", successor_env("claude", ctx=c))
             c.home.config.parent.mkdir(parents=True, exist_ok=True)
-            c.home.config.write_text(json.dumps({"pm": {"compact_tokens": 150000}}), encoding="utf-8")
-            self.assertEqual(successor_env("agy", ctx=c).get("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "150000")
+            c.home.config.write_text(json.dumps({"pm": {"compact_tokens": 180000}}), encoding="utf-8")
+            self.assertEqual(successor_env("agy", ctx=c).get("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "180000")
             c.home.config.write_text(json.dumps({"pm": {"compact": False}}), encoding="utf-8")
             self.assertNotIn("AGY_CLI_AUTO_COMPACT_OVERRIDE", successor_env("agy", ctx=c))
 

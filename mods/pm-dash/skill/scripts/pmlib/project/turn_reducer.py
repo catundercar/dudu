@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import re
 from typing import Any, Mapping
 
+from ..osutil import workspace_trust_allowed
+
 
 _HC_REMOTE_ADDR_RE = re.compile(r"^([^/:]+)/([tT][0-9a-zA-Z]+)$")
 _HOME_USER_POSIX_RE = re.compile(r"(/(?:Users|home))/([A-Za-z0-9._-]+)")
@@ -447,12 +449,7 @@ def _parse_turn_config(
             kwargs[field_name] = _parse_fallback_profiles(raw_fp) if raw_fp is not None else base.fallback_profiles
             continue
         if field_name == "recovery_allow_trust":
-            raw_trust = rec_cfg.get("allow_trust") if "allow_trust" in rec_cfg else sec_cfg.get(
-                "recovery_allow_trust", turn_cfg.get("recovery_allow_trust")
-            )
-            if raw_trust is None and section != "pm" and isinstance(pm_rec, Mapping) and "allow_trust" in pm_rec:
-                raw_trust = pm_rec.get("allow_trust")
-            kwargs[field_name] = base.recovery_allow_trust if raw_trust is None else bool(raw_trust)
+            kwargs[field_name] = workspace_trust_allowed(raw, section=section, default=base.recovery_allow_trust)
             continue
         val = rec_cfg.get(field_name) if field_name in rec_cfg else turn_cfg.get(field_name)
         if field_name == "generating_no_step_stall_ms":
@@ -1418,7 +1415,8 @@ def _close_turn(
     if outcome == "replied":
         if isinstance(inc, dict) and inc.get("status") in ("open", "recovering", "notified"):
             if (
-                cause_kind in ("user", "deliver", "recovery")
+                inc.get("status") == "notified"
+                or cause_kind in ("user", "deliver", "recovery")
                 or inc.get("cause_kind") not in ("user", "deliver")
                 or inc.get("awaiting_verify") == "turn_outcome"
             ):
@@ -1591,10 +1589,10 @@ def _on_confirmed_turn_started(
     if st_inc == "resolved":
         state["incident"] = None
         return
-    if st_inc not in ("open", "recovering"):
-        return
-    if inc.get("class") == "W6":
+    if inc.get("class") == "W6" and st_inc in ("open", "recovering", "notified"):
         _resolve_incident(state, now_ms, cfg, resolution="turn_started")
+        return
+    if st_inc not in ("open", "recovering"):
         return
     is_recovery_turn = (
         cause_kind == "recovery"
@@ -2608,7 +2606,7 @@ def reduce(state: Mapping[str, Any], obs: Mapping[str, Any], cfg: TurnConfig | N
             if action_r == "classify_screen":
                 if outcome_r == "dialog":
                     dk = str(obs.get("dialog_kind") or detail_r or "dialog")
-                    nxt["incident"] = None
+                    _resolve_incident(nxt, obs_ms, c, resolution=f"dialog:{dk}")
                     turn["phase"] = "blocked"
                     turn["phase_since_ms"] = obs_ms
                     turn["health"] = "ok"

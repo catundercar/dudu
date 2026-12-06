@@ -2,6 +2,16 @@
 
 All notable changes to dudu. Dates are UTC.
 
+## v0.4.1 (2026-12-06)
+
+Full bilingual release notes: [v0.4.1](https://github.com/catundercar/dudu/releases/tag/v0.4.1)
+
+- **99.2% Idle CPU Reduction on PM `deliver` / `pmlib rpc` Hot Paths:** Validated `store.py` `all_events` caching with an adaptive racy-git window (including whole-second timestamp filesystems), deduplicated process probes, and lower-churn `deliverer` / `readmodel` / `turn_state` / `tokens` hot paths (`245.2 → 1.87 ms/s` idle CPU).
+- **Codex `Hooks need review` Root Fix:** Injects Codex hook trust across all launch paths (PM, workers, advisors, QuickSessions), handles startup/hooks records cleanly, and fixes legacy helper delivery, advisor hook cleanup, and QuickSession blocked turns.
+- **Local Worker Workspace Trust Pre-Trust & Strict Verification:** Pre-trusts local worker workspaces with hardened atomic I/O prior to launch and enforces strict path verification on bound in-place and worktree trust prompts.
+- **P0 Secret & Credential Leakage Prevention (`pm.py secret`):** Adds plaintext secret scanning (`secret check`, `secret scrub --dry-run`), entry guards, worker deny rules for sensitive files, and permission auditing/hardening (`secret doctor`).
+- **PM Token Efficiency & Recovery Hardening:** `150k` default auto-compact threshold, seat health alerts and idle-safe self-reload, idle-only pre-dormancy `/compact`, deliverer coalescing and configurable review auto-triage, `weighted_tokens` accounting, tightened `classify_screen` prose filtering, incident closure, and `agy` `agent_session` resume persistence.
+
 ## v0.4.0 (2026-12-05)
 
 Full bilingual release notes: [v0.4.0](https://github.com/catundercar/dudu/releases/tag/v0.4.0)

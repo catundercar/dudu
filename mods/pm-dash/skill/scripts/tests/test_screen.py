@@ -132,7 +132,23 @@ class CodexV0172TrustPromptTests(unittest.TestCase):
         narrow = CODEX_HOOK_REVIEW.replace("sandbox after", "sandbox\n  after").replace("(hooks won't", "(hooks\n     won't")
         for screen in (CODEX_HOOK_REVIEW, second, narrow):
             self.assertTrue(is_hook_review_dialog(screen))
-            self.assertEqual(classify_stuck_screen(screen)["kind"], "hook_review")
+            diag = classify_stuck_screen(screen)
+            self.assertEqual(diag["kind"], "hook_review")
+            self.assertIn("Hooks need review", diag["summary"])
+            self.assertIn("new or changed", diag["summary"])
+            self.assertIsNone(trust_keys(screen))
+            self.assertIsNone(update_keys(screen))
+            self.assertEqual(
+                known_prompt_action(screen, allow_trust=True, trust_dir="/work/demo", agent_kind="codex"),
+                (None, None),
+            )
+        single = CODEX_HOOK_REVIEW.replace("2 hooks are", "1 hook is")
+        self.assertTrue(is_hook_review_dialog(single))
+        self.assertIn("1 hook is new or changed.", classify_stuck_screen(single)["summary"])
+        self.assertEqual(
+            known_prompt_action(single, allow_trust=True, trust_dir="/work/demo", agent_kind="codex"),
+            (None, None),
+        )
         for screen in (
             "Hooks need review",
             CODEX_HOOK_REVIEW.replace("›", " "),
@@ -319,6 +335,68 @@ class AgyWrappedTrustMenuTests(unittest.TestCase):
     def test_a_half_drawn_workspace_menu_is_told_apart_from_other_menus(self):
         self.assertTrue(agy_workspace_drawing("Accessing workspace:\n/Users/user-a/.herdr/worktrees/re"))
         self.assertFalse(agy_workspace_drawing("Allow this command?\n> Yes\n  No\n  ↑/↓ Navigate · enter Confirm"))
+
+
+class ClassifyStuckScreenTests(unittest.TestCase):
+    def test_normal_pm_reply_mentioning_401_429_or_dialog_words_is_unknown(self) -> None:
+        prose_screens = [
+            (
+                "staging_401_reply",
+                "● （clean-staging-a 实测 staging-a /api/* 确实开启了鉴权返回 401，仅 ext-plugin 已为空基线；"
+                "已派 clean-staging-and-pack（hc:t2t1）直接按 env-cli 的鉴权方式完成 staging-a 清理并同步封装 env-clean skill。）\n"
+                "────────────────────────────────────────────\n"
+                "> \n"
+                "────────────────────────────────────────────\n"
+                "                                auto · Gemini 4 Neon · high\n",
+            ),
+            (
+                "chinese_429_quota_rate_limit_prose",
+                "● 接口压测返回 429，已加上退避重试并核查配额和限流策略。\n> \n",
+            ),
+            (
+                "chinese_auth_prose",
+                "● 已修复未登录跳转和接口鉴权失败时的提示文案。\n> \n",
+            ),
+            (
+                "english_http_status_prose",
+                "● The backend test verified 401 Unauthorized and 429 Too Many Requests under rate limit.\n> \n",
+            ),
+            (
+                "wrapped_bare_401_and_429",
+                "实测 /api/* 确实开启了鉴权返回\n"
+                "401，仅 ext-plugin 为空；压测偶发\n"
+                "429 状态码已加退避。\n> \n",
+            ),
+            (
+                "prose_mentioning_trust_and_update",
+                "● Checked the trust this folder prompt and noted an update available in the release notes.\n> \n",
+            ),
+            (
+                "old_scrollback_error_above_active_tail",
+                "Error: 401 Unauthorized\n"
+                + "\n".join(f"normal output line {i}" for i in range(12))
+                + "\n> \n",
+            ),
+        ]
+        for name, screen in prose_screens:
+            with self.subTest(case=name):
+                self.assertEqual(classify_stuck_screen(screen)["kind"], "unknown")
+
+    def test_real_cli_error_banners_and_dialogs_still_classify(self) -> None:
+        cases = [
+            ("quota", "Error: 429 Too Many Requests - quota exceeded for model claude-opus.\nPlease wait or switch models.\n"),
+            ("quota", 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}\n'),
+            ("quota", "You've hit your limit · resets 3pm (America/New_York)\n> \n"),
+            ("quota", "╭────────────────────────────╮\n│ ✖ 429 Too Many Requests    │\n╰────────────────────────────╯\n"),
+            ("auth", "⎿  API Error: 401 Invalid API key · Please run /login\n"),
+            ("auth", "Authentication failed: token expired. Please login again.\n"),
+            ("auth", "Not logged in · Please run /login\n"),
+            ("auth", "HTTP 401 Unauthorized: invalid credentials\n"),
+            ("permission", "Do you want to run `rm -rf /tmp/x`?\n❯ 1. Yes\n  2. No\n"),
+        ]
+        for expected, screen in cases:
+            with self.subTest(expected=expected, line=screen.splitlines()[0]):
+                self.assertEqual(classify_stuck_screen(screen)["kind"], expected)
 
 
 if __name__ == "__main__":

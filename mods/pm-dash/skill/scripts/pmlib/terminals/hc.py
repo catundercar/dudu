@@ -61,6 +61,54 @@ def is_shell_terminal(info: TerminalInfo | Mapping[str, Any] | None) -> bool:
     return prog in SHELL_NAMES and not agents_base.is_seat_argv(info.get("argv") or [])
 
 
+_RECORD_STATE_RANK = {"error": 5, "blocked": 4, "working": 3, "idle": 2, "done": 1}
+
+
+def terminal_record_status(info: Mapping[str, Any] | None) -> tuple[str, str]:
+    """Effective `(state, msg)` from `info['status']`, falling back to active named 7501 `info['records']`
+    (e.g. Codex's `records['startup/hooks'] = {'app': 'codex', 'kind': 'permission', 'state': 'blocked'}`)."""
+    if not isinstance(info, Mapping):
+        return "", ""
+    raw_status = info.get("status")
+    if isinstance(raw_status, Mapping):
+        st = str(raw_status.get("state") or "").strip().lower()
+        msg = str(raw_status.get("msg") or raw_status.get("message") or "").strip()
+        if st:
+            return st, msg
+    elif isinstance(raw_status, str) and raw_status.strip():
+        return raw_status.strip().lower(), ""
+    records = info.get("records")
+    if not isinstance(records, Mapping):
+        return "", ""
+    best_rank = -1
+    best_state = ""
+    best_msg = ""
+    for rec in records.values():
+        if not isinstance(rec, Mapping):
+            continue
+        st = str(rec.get("state") or "").strip().lower()
+        if not st:
+            continue
+        rank = _RECORD_STATE_RANK.get(st, 0)
+        if rank > best_rank:
+            best_rank = rank
+            best_state = st
+            best_msg = str(rec.get("msg") or rec.get("message") or "").strip()
+    return best_state, best_msg
+
+
+def terminal_has_active_report(info: Mapping[str, Any] | None) -> bool:
+    """True when `info` carries either a primary 7501 `status` or an active named `records` entry."""
+    if not isinstance(info, Mapping):
+        return False
+    raw_status = info.get("status")
+    if isinstance(raw_status, str) and raw_status.strip():
+        return True
+    if isinstance(raw_status, Mapping) and bool(raw_status):
+        return True
+    return bool(terminal_record_status(info)[0])
+
+
 def send_succeeded(sent: Mapping[str, Any] | None, info: Mapping[str, Any] | None = None) -> bool:
     """Whether an `hc send` reply means the target accepted the message.
 
@@ -71,7 +119,7 @@ def send_succeeded(sent: Mapping[str, Any] | None, info: Mapping[str, Any] | Non
         return False
     if sent.get("started"):
         return True
-    has_status = bool((info or {}).get("status"))
+    has_status = terminal_has_active_report(info)
     return (not has_status) and ("started" in sent) and (sent.get("status") is None)
 
 
@@ -104,10 +152,7 @@ class TerminalInfo:
 
     @property
     def has_status(self) -> bool:
-        status = self.raw.get("status")
-        if isinstance(status, str):
-            return bool(status.strip())
-        return isinstance(status, Mapping) and bool(status)
+        return terminal_has_active_report(self.raw)
 
     @property
     def foreground_pid(self) -> int | None:
@@ -127,16 +172,7 @@ class TerminalInfo:
 
     @classmethod
     def from_dict(cls, row: Mapping[str, Any]) -> TerminalInfo:
-        raw_status = row.get("status")
-        if isinstance(raw_status, Mapping):
-            agent_state = str(raw_status.get("state") or "")
-            status_msg = str(raw_status.get("msg") or raw_status.get("message") or "")
-        elif isinstance(raw_status, str):
-            agent_state = raw_status.strip()
-            status_msg = ""
-        else:
-            agent_state = ""
-            status_msg = ""
+        agent_state, status_msg = terminal_record_status(row)
         labels_raw = row.get("labels")
         labels = {str(k): str(v) for k, v in labels_raw.items()} if isinstance(labels_raw, Mapping) else {}
         argv_raw = row.get("argv")
@@ -391,7 +427,7 @@ class HcHost:
             return ""
         if info.get("state") != "live":
             return "exited"
-        state = (info.get("status") or {}).get("state")
+        state = terminal_record_status(info)[0]
         return state if state in ("idle", "done", "blocked", "error") else ""
 
     def run(

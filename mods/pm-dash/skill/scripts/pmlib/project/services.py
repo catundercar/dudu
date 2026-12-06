@@ -23,8 +23,9 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .. import osutil
-from ..errors import NotFound, Refused
+from ..errors import NotFound, Refused, SecretDetected
 from ..home import project_slug
+from ..secrets.scan import scan_argv
 from ..store import file_lock, valid_slug, write_atomic
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
@@ -219,6 +220,14 @@ class Services:
         argv = [str(a) for a in argv]
         if not argv or not argv[0]:
             raise Refused("service command is empty: pm.py service start <name> -- <command> [args...]")
+        findings = scan_argv(argv, scope=f"project:{self.slug}")
+        if findings:
+            refs = ", ".join(dict.fromkeys(str(f["suggested_ref"]) for f in findings))
+            raise SecretDetected(
+                findings,
+                f"suspected secret detected in service argv ({len(findings)} match(es); suggested: {refs}). "
+                "Do not pass secrets on the command line; store with `pm.py secret set` and pass via `--env`.",
+            )
         workdir = Path(cwd or self.repo).expanduser().resolve()
         if not workdir.is_dir():
             raise Refused(f"service working directory does not exist: {workdir}")

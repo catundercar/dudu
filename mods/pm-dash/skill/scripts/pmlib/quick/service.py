@@ -10,6 +10,7 @@ import shutil
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..agents.base import agent_kinds, build_agent_kind, launch_wrap
+from ..agents.codex_hooks import inject_codex_hook_args
 from ..agents.profiles import WorkerSpec, fable_fallback, resolve_worker_spec
 from ..agents.sessions import QUESTION_TOOLS, claude_folder, first_cwd, pi_folder, pm_sessions, sessions_reader
 from ..context import Context
@@ -26,7 +27,7 @@ from ..project.conversation import Conversation
 from ..project.project import ProjectRegistry, project_display_name
 from ..project.turn_state import TurnTracker
 from ..store import file_lock, project_folders, registration_slug
-from ..terminals.screen import agy_confirmation_menu, known_prompt_action
+from ..terminals.screen import agy_confirmation_menu, is_hook_review_dialog, known_prompt_action
 from ..workers.lifecycle import term_status
 from ..workers.send import (
     deliver_failure_reason,
@@ -452,7 +453,12 @@ class QuickSessions:
             if Path(work_dir).resolve() == home_dir:
                 raise Refused("quick sandbox cwd cannot be user home (~)")
         cfg = self.ctx.config.read() if self.ctx.config is not None else {}
-        wrapped = launch_wrap(kind, argv, cfg=cfg)
+        launch_argv = (
+            inject_codex_hook_args(self.ctx, kind, argv, work_dir, work_dir)
+            if not machine and kind == "codex"
+            else argv
+        )
+        wrapped = launch_wrap(kind, launch_argv, cfg=cfg)
         env = self.ctx.procs.clean_session_env()
         env["DUDU_QUICK_SESSION"] = qid
         labels: list[str] = [f"quick={qid}", "dudu.role=quick"]
@@ -469,11 +475,15 @@ class QuickSessions:
         return term, f"hc:{term}"
 
     def _has_startup_prompt(self, term: str, *, allow_trust: bool, kind: str) -> bool:
-        """True only when `term`'s active bottom viewport shows a verified interactive trust/update dialog."""
+        """True only when `term`'s active bottom viewport shows a verified interactive trust/update/hook dialog."""
         screen = self.ctx.hc.read(term)
         if not screen:
             return False
-        return bool(agy_confirmation_menu(screen, agent_kind=kind) or known_prompt_action(screen, allow_trust=allow_trust)[1])
+        return bool(
+            is_hook_review_dialog(screen)
+            or agy_confirmation_menu(screen, agent_kind=kind)
+            or known_prompt_action(screen, allow_trust=allow_trust)[1]
+        )
 
     def _confirm_startup_prompts(
         self,
@@ -483,7 +493,7 @@ class QuickSessions:
         kind: str = "",
         work_dir: str = "",
         async_send: bool = False,
-    ) -> None:
+    ) -> dict[str, Any]:
         """Auto-confirm folder-trust / update startup prompts for `takes_prompt=True` agents (`claude`/`codex`/`pi`)."""
         trust_dir = work_dir or str(qf.work)
         if async_send:
@@ -499,10 +509,11 @@ class QuickSessions:
                 stop_on_exit=True,
                 unlink=True,
             )
-            return
+            return {"ok": True, "blocked_reason": ""}
         # Short sync window (<= 5s): confirm any startup trust/update dialog, and release as soon as the agent
         # reports status or renders non-empty output without blocking 60s on hooks.
-        send_when_ready_for(
+        seen: dict[str, Any] = {}
+        ok = send_when_ready_for(
             self.ctx,
             term,
             "",
@@ -512,7 +523,15 @@ class QuickSessions:
             trust=trust_dir,
             stop_on_exit=True,
             kind=kind,
+            seen=seen,
         )
+        blocked_reason = ""
+        if not ok:
+            if seen.get("hook_review"):
+                blocked_reason = "hook_review"
+            elif seen.get("agy_dialog"):
+                blocked_reason = str(seen["agy_dialog"])
+        return {"ok": ok, "blocked_reason": blocked_reason}
 
     def _deliver_to_terminal(
         self,
@@ -559,6 +578,7 @@ class QuickSessions:
             queue_send_for(self.ctx, term, env)
             return "queued"
         if needs_ready_wait:
+            seen: dict[str, Any] = {}
             ok = send_when_ready_for(
                 self.ctx,
                 term,
@@ -569,8 +589,14 @@ class QuickSessions:
                 trust=trust_dir,
                 stop_on_exit=True,
                 kind=kind,
+                seen=seen,
             )
             if not ok:
+                if seen.get("hook_review"):
+                    raise Refused(self._tr(
+                        f"quick agent in hc:{term} is blocked on Codex Hooks need review; open Review hooks in hc:{term}",
+                        f"hc:{term} 中的无工作区 Agent 卡在 Codex Hooks need review；请在 hc:{term} 中打开 Review hooks 核验",
+                    ))
                 raise Refused(self._tr(
                     f"quick agent in hc:{term} did not become ready in time",
                     f"hc:{term} 中的无工作区 Agent 未及时就绪",
@@ -587,6 +613,7 @@ class QuickSessions:
         out = deliver_now_for(self.ctx, ep, env, timeout_s=60.0)
         if out.status != "typed":
             if self._has_startup_prompt(term, allow_trust=allow_trust, kind=kind):
+                seen_retry: dict[str, Any] = {}
                 ok = send_when_ready_for(
                     self.ctx,
                     term,
@@ -597,9 +624,15 @@ class QuickSessions:
                     trust=trust_dir,
                     stop_on_exit=True,
                     kind=kind,
+                    seen=seen_retry,
                 )
                 if ok:
                     return "delivered"
+                if seen_retry.get("hook_review"):
+                    raise Refused(self._tr(
+                        f"quick agent in hc:{term} is blocked on Codex Hooks need review; open Review hooks in hc:{term}",
+                        f"hc:{term} 中的无工作区 Agent 卡在 Codex Hooks need review；请在 hc:{term} 中打开 Review hooks 核验",
+                    ))
             raise Refused(deliver_failure_reason(self.ctx, out, term))
         return "delivered"
 
@@ -695,6 +728,7 @@ class QuickSessions:
             term = ""
             pane = ""
             delivery_status = "created"
+            blocked_reason = ""
             work_dir = ""
             att_meta: list[dict[str, Any]] = []
             proj_slug = project_ctx["slug"] if project_ctx is not None else ""
@@ -717,14 +751,18 @@ class QuickSessions:
                             qid, work_dir, argv, kind=spec.kind, machine=clean_machine,
                             **({"project_slug": proj_slug} if proj_slug else {}),
                         )
-                        self._confirm_startup_prompts(
+                        startup = self._confirm_startup_prompts(
                             qf,
                             term,
                             kind=spec.kind,
                             work_dir=work_dir,
                             async_send=async_send,
                         )
-                        delivery_status = "started"
+                        if startup.get("blocked_reason"):
+                            delivery_status = "blocked"
+                            blocked_reason = str(startup["blocked_reason"])
+                        else:
+                            delivery_status = "started"
                     else:
                         argv = self._build_start_argv(spec, guidance=guidance, prompt_text=None)
                         term, pane = self._spawn_agent(
@@ -750,7 +788,8 @@ class QuickSessions:
                 shutil.rmtree(qf.root, ignore_errors=True)
                 raise
 
-            if clean_text:
+            started_turn = bool(clean_text) and delivery_status != "blocked"
+            if started_turn:
                 append_prompt(qf, {
                     "seq": 1,
                     "msg_id": clean_msg_id,
@@ -764,7 +803,7 @@ class QuickSessions:
                 "id": qid,
                 "title": eff_title,
                 "title_source": title_source,
-                "status": "working" if clean_text else "idle",
+                "status": "blocked" if delivery_status == "blocked" else ("working" if clean_text else "idle"),
                 "profile": spec.profile,
                 "kind": spec.kind,
                 "model": spec.model,
@@ -777,7 +816,7 @@ class QuickSessions:
                 "project_name": project_ctx["name"] if project_ctx is not None else None,
                 "agent_session": None,
                 "prior_sessions": [],
-                "turn_count": 1 if clean_text else 0,
+                "turn_count": 1 if started_turn else 0,
                 "scratch_files_count": 0,
                 "question": None,
                 "created_at": now_sec,
@@ -786,16 +825,18 @@ class QuickSessions:
                 "archived_at": None,
                 "promoted_to": None,
             }
+            if blocked_reason:
+                record["blocked_reason"] = blocked_reason
             if project_ctx is not None:
                 record["project_linked_at"] = now_sec
-                if clean_text:
+                if started_turn:
                     record["project_context_synced_slug"] = project_ctx["slug"]
-            if clean_msg_id:
+            if clean_msg_id and started_turn:
                 record["first_msg_id"] = clean_msg_id
             if spec.advisor:
                 record["advisor"] = spec.advisor
             write_session(qf, record)
-            return {
+            resp: dict[str, Any] = {
                 "ok": True,
                 "deduped": False,
                 "id": qid,
@@ -807,6 +848,9 @@ class QuickSessions:
                 "project_name": record["project_name"],
                 "session": record,
             }
+            if blocked_reason:
+                resp["blocked_reason"] = blocked_reason
+            return resp
 
     def send(
         self,
@@ -870,6 +914,7 @@ class QuickSessions:
             if project_ctx is not None and proj_slug and synced_slug != proj_slug:
                 context_note = self._project_context_note(project_ctx, machine=machine)
             synced_on_send = False
+            blocked_reason = ""
             try:
                 if live:
                     delivered_text = self._format_user_prompt(
@@ -957,14 +1002,18 @@ class QuickSessions:
                                 **({"project_slug": proj_slug} if proj_slug else {}),
                             )
                             term = spawned_term
-                            self._confirm_startup_prompts(
+                            startup = self._confirm_startup_prompts(
                                 qf,
                                 term,
                                 kind=spec.kind,
                                 work_dir=work_dir,
                                 async_send=async_send,
                             )
-                            delivery_status = "started"
+                            if startup.get("blocked_reason"):
+                                delivery_status = "blocked"
+                                blocked_reason = str(startup["blocked_reason"])
+                            else:
+                                delivery_status = "started"
                         else:
                             argv = self._build_start_argv(spec, guidance=guidance, prompt_text=None)
                             spawned_term, _ = self._spawn_agent(
@@ -991,27 +1040,34 @@ class QuickSessions:
                 raise
 
             # Commit msg_id to prompts.jsonl ONLY after terminal spawn/delivery succeeded so retries never drop messages.
-            append_prompt(qf, {
-                "msg_id": clean_msg_id,
-                "text": clean_text,
-                "question": str(question or ""),
-                "attachments": att_meta,
-                "ts": now_sec,
-                "ts_ms": now_ms,
-            })
+            turn_started = delivery_status != "blocked"
+            if turn_started:
+                append_prompt(qf, {
+                    "msg_id": clean_msg_id,
+                    "text": clean_text,
+                    "question": str(question or ""),
+                    "attachments": att_meta,
+                    "ts": now_sec,
+                    "ts_ms": now_ms,
+                })
 
             def _update(cur: dict[str, Any] | None) -> dict[str, Any] | None:
                 if cur is None:
                     return None
                 cur["terminal"] = term
                 cur["pane"] = f"hc:{term}" if term else ""
-                cur["status"] = "working"
+                cur["status"] = "blocked" if not turn_started else "working"
+                if blocked_reason:
+                    cur["blocked_reason"] = blocked_reason
+                else:
+                    cur.pop("blocked_reason", None)
                 cur["question"] = None
-                cur["turn_count"] = int(cur.get("turn_count") or 0) + 1
+                if turn_started:
+                    cur["turn_count"] = int(cur.get("turn_count") or 0) + 1
                 cur["updated_at"] = now_sec
                 cur["last_active_ms"] = now_ms
                 cur.pop("hibernated_at", None)
-                if synced_on_send and proj_slug and cur.get("project_slug") == proj_slug:
+                if turn_started and synced_on_send and proj_slug and cur.get("project_slug") == proj_slug:
                     cur["project_context_synced_slug"] = proj_slug
                 if cur.get("title_source") == "auto" and not cur.get("title"):
                     cur["title"] = derive_title(clean_text)
@@ -1029,7 +1085,7 @@ class QuickSessions:
                 return cur
 
             updated = change_session(qf, _update) or rec
-            return {
+            resp_send: dict[str, Any] = {
                 "ok": True,
                 "deduped": False,
                 "resumed": resumed,
@@ -1039,6 +1095,9 @@ class QuickSessions:
                 "pane": updated.get("pane") or "",
                 "session": updated,
             }
+            if blocked_reason:
+                resp_send["blocked_reason"] = blocked_reason
+            return resp_send
 
     def _sessions_reader(self, *, cache: bool = True) -> Any:
         return sessions_reader(

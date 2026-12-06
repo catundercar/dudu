@@ -7,6 +7,7 @@ import sys
 
 from ..project.readmodel import Projects
 from ..project import task_diff
+from ..project.diff_policy import SMALL_SOURCE, SMALL_TOTAL, UI_SUFFIXES, parse_numstat_z, side_file, ui_file
 from ..commands.emit import exit_with
 from ..context import Context
 from ..discord import DiscordMirror
@@ -20,6 +21,7 @@ from ..ledger.family import format_children_summary, task_children_map
 from ..ledger.ledger import Ledger
 from ..ledger.plan import plan_progress
 from ..ledger.task import ACTIVE, CLOSED, hc_terminal_of, needs_cleanup, started_by_pm, task_number
+from ..manager.seat import inspect_seat_health, live_source_sha
 from ..osutil import clip
 from ..project.project import ProjectRegistry, in_scope
 from ..project.readmodel import owner_of, task_offline
@@ -194,12 +196,20 @@ def cmd_status(a, ctx=None):
                      f"{pm['agent_status']}  {pm['cwd']}")
     if not pm_panes and not in_hc:
         ctx.out.line("  (none)")
+    disk_source_sha = None
     for rec in hc_recs:
         rslug = registration_slug(rec)
         if rec.get("archived") or not (rec.get("repo") or rslug):
             continue
         live_pm = live_hc_by_name.get(rec.get("name"))
         live_state = str(live_pm.get("agent_status") or "") if live_pm else "offline"
+        if live_pm and not rec.get("machine"):
+            if disk_source_sha is None:
+                disk_source_sha = live_source_sha(ctx)
+            health = inspect_seat_health(ctx, rec.get("repo") or "", rec, slug=rslug, disk_sha=disk_source_sha)
+            if health and not health["ok"] and health.get("message"):
+                pane = rec.get("pane") or f"hc:{rec.get('terminal') or '?'}"
+                ctx.out.line(f"  ! {rec['name']} ({pane}): {health['message']}")
         undel = Delivery(ctx, rec.get("repo") or "", slug=rslug or None).undelivered_status(live_state=live_state)
         if undel:
             mins = max(1, int(undel["waiting_seconds"] // 60))
@@ -339,10 +349,6 @@ def cmd_status(a, ctx=None):
     ctx.out.line("\n".join(dict.fromkeys(found)) if found else "  (none)")
 
 
-SMALL_SOURCE = 40   # a change the PM may read and land without a reviewer (playbook §4): source lines …
-SMALL_TOTAL = 150   # … and all lines, tests and evidence included
-
-
 def cmd_diff(a, ctx=None):
     """What a task's branch changes against its base, without the diff text: the diffstat, line totals (all, and
     source without tests and evidence), deleted, binary and UI files, and whether it is small enough for the PM to
@@ -379,16 +385,7 @@ def cmd_diff(a, ctx=None):
     numstat = ctx.git.run(repo, *named, "diff", "--numstat", "-z", span)
     if numstat is None:
         sys.exit(tr(f"git diff {span} failed in {repo}", f"在 {repo} 里 git diff {span} 失败"))
-    files, tokens = [], iter(numstat.split("\0"))
-    for token in tokens:
-        if not token.strip():
-            continue
-        added, removed, path = token.lstrip("\n").split("\t", 2)
-        if not path:  # a rename: the old and new names follow
-            next(tokens, "")
-            path = next(tokens, "")
-        binary = added == "-"
-        files.append((0 if binary else int(added), 0 if binary else int(removed), path, binary))
+    files = parse_numstat_z(numstat)
     deleted = [p for p in (ctx.git.run(repo, *named, "diff", "--name-only", "-z", "--diff-filter=D", span) or "").split("\0")
                if p.strip()]
     source = [f for f in files if not side_file(f[2])]
@@ -428,36 +425,6 @@ def cmd_diff(a, ctx=None):
                     "yourself",
                     f"小改动（§4）：否，{'；'.join(why)}：开审查线程" if why else
                     "小改动（§4）：是，只要不涉及发布、安全、协议，也不改界面：自己读 diff"))
-
-
-def side_file(path):
-    """A test or evidence: not counted as source by `diff`. Docs count: for an agent, a playbook is code."""
-    path = path.lower()  # Tests/ in a Swift package
-    name = Path(path).name
-    return (path.startswith(("evidence/", "tests/", "test/")) or "/tests/" in path or "/test/" in path
-            or name.startswith("test_") or ".test." in name
-            or name.endswith(("_test.py", "_test.go", ".spec.js", ".spec.ts")))
-
-
-UI_SUFFIXES = (".css", ".scss", ".html", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".jsx", ".tsx", ".vue",
-               ".svelte", ".xib", ".storyboard")
-
-
-def ui_file(path, text=None):
-    """A file whose change shows on screen: styles, pages, images, components, Xcode interface files and asset
-    catalogs, a Swift file that imports SwiftUI or UIKit (text: its content on the branch), and a mod's own code and
-    manifest (mods/<mod>/*.js, mod.json, its assets), whose result is visual. Tests are not. Other native UI (an
-    AppKit view, another toolkit) does not show in a name: the PM judges it (§4)."""
-    name = Path(path).name.lower()
-    if side_file(path):
-        return False
-    if name.endswith(UI_SUFFIXES) or ".xcassets/" in path:
-        return True
-    if text and name.endswith(".swift") and re.search(r"^\s*import\s+(SwiftUI|UIKit)\b", text, re.M):
-        return True
-    parts = Path(path).parts
-    return len(parts) >= 3 and parts[0] == "mods" and "scripts" not in parts and (
-        name.endswith((".js", ".mjs", ".ts")) or name == "mod.json")
 
 
 def cmd_find(a, ctx=None):

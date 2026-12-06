@@ -1,5 +1,8 @@
 """Reading what a terminal shows: startup prompts (trust a folder, update the program) and how to answer them, and
 what a stuck screen means (quota, login, a permission or hook prompt)."""
+import contextlib
+import os
+from pathlib import Path
 import re
 
 from ..osutil import clip
@@ -391,7 +394,163 @@ def is_hook_review_dialog(screen):
     return bool(match and sum(bool(cursor) for cursor in match.groups()) == 1)
 
 
-def known_prompt_action(screen, *, allow_trust=False, trust_dir=None, agent_kind=""):
+def _raw_path(val):
+    if val is None:
+        return ""
+    s = os.fspath(val) if isinstance(val, (str, os.PathLike)) else str(val)
+    if not s or any(ch in s for ch in ("\0", "\n", "\r")):
+        return ""
+    return s
+
+
+def _expand_display_path(val):
+    s = _raw_path(val)
+    if s == "~" or s.startswith(("~/", "~\\")):
+        with contextlib.suppress(RuntimeError, OSError):
+            return str(Path(s).expanduser())
+    return s
+
+
+def _same_dir(a, b):
+    """Compare two workspace paths without stripping significant spaces; expands `~` and resolves symlinks."""
+    sa, sb = _expand_display_path(a), _expand_display_path(b)
+    if not sa or not sb:
+        return False
+    pa, pb = Path(sa), Path(sb)
+    if ".." in pa.parts or ".." in pb.parts:
+        return False
+    if os.path.normpath(sa) == os.path.normpath(sb):
+        return True
+    if pa.is_absolute() and pb.is_absolute():
+        with contextlib.suppress(OSError):
+            return pa.resolve() == pb.resolve()
+    return False
+
+
+_PATH_LINE_RE = re.compile(r"^(?:~(?:/|\\|$)|/|\\|[A-Za-z]:[\\/]).+")
+_YOU_ARE_IN_RE = re.compile(r"(?:^|\b)you are in (?P<path>(?:~(?:/|\\)|/|[A-Za-z]:[\\/]).+)$", re.I)
+_INLINE_PATH_RE = re.compile(r"(?P<path>(?:~(?:/|\\)|/|[A-Za-z]:[\\/])[^\s?]+)")
+_REPO_ROOT_MARKER = "apply to the repository root"
+
+
+def _looks_like_path_line(line):
+    s = line.strip()
+    if not s or not _PATH_LINE_RE.match(s):
+        return False
+    low = s.lower()
+    if s.endswith("?") or any(ask in low for ask in TRUST_ASKS) or any(ask in low for ask in _CLAUDE_SAFETY_ASK):
+        return False
+    return True
+
+
+def _extract_path_after(lines, idx, inline_rest=""):
+    """Collect a path starting at `inline_rest` or the next non-empty line after `idx` (joining wrapped path rows)."""
+    rest = inline_rest.strip()
+    if rest and _looks_like_path_line(rest):
+        parts = [rest]
+        k = idx + 1
+    else:
+        k = idx + 1
+        while k < len(lines) and not lines[k].strip():
+            k += 1
+        if k >= len(lines) or not _looks_like_path_line(lines[k]):
+            return None
+        parts = [lines[k].strip()]
+        k += 1
+    # Join wrapped continuation rows for long unbroken paths (no spaces in the path or continuation).
+    while " " not in parts[0] and k < len(lines):
+        nxt = lines[k].strip()
+        if not nxt or " " in nxt or nxt.endswith(("?", ":", ".")) or _looks_like_path_line(nxt):
+            break
+        parts.append(nxt)
+        k += 1
+    return "".join(parts)
+
+
+def trust_dialog_paths(screen):
+    """Extract `(displayed_dir, repo_root)` from an active trust dialog (Agy, Claude, Codex, or inline).
+    For Codex subdirectory trust (`apply to the repository root:`), `displayed_dir` is the top subdirectory path
+    (if shown) and `repo_root` is the repository root that will receive trust; otherwise `repo_root` is None."""
+    if not screen:
+        return None, None
+    agy = agy_workspace_dialog(screen)
+    if agy:
+        return agy[0], None
+    lines = _active_viewport_lines(screen)
+    if not lines:
+        return None, None
+    extracted = _extract_tail_options(lines, _TRUST_OPTION_RE)
+    if extracted:
+        header_lines = [ln.strip() for ln in extracted[0] if ln.strip()]
+        # 1. Codex subdirectory trust explicitly states the repository root that will be trusted.
+        for i, ln in enumerate(header_lines):
+            low = ln.lower()
+            pos = low.find(_REPO_ROOT_MARKER)
+            if pos >= 0:
+                after = ln[pos + len(_REPO_ROOT_MARKER):].lstrip(" :：")
+                repo_root = _extract_path_after(header_lines, i, inline_rest=after)
+                top_paths = []
+                j = 0
+                while j < i:
+                    if _looks_like_path_line(header_lines[j]):
+                        joined = _extract_path_after(header_lines[:i], j - 1)
+                        if joined and joined not in top_paths:
+                            top_paths.append(joined)
+                        j += 1
+                        while j < i and " " not in header_lines[j] and not _looks_like_path_line(header_lines[j]) and not header_lines[j].endswith(("?", ":", ".")):
+                            j += 1
+                        continue
+                    j += 1
+                displayed = top_paths[0] if len(top_paths) == 1 else None
+                return displayed, repo_root
+        # 2. Claude Code ("Accessing workspace:\n<path>")
+        for i, ln in enumerate(header_lines):
+            if ln.lower().startswith("accessing workspace:"):
+                after = ln.split(":", 1)[1]
+                return _extract_path_after(header_lines, i, inline_rest=after), None
+        # 3. Codex old ("> You are in <path>")
+        for ln in header_lines:
+            cleaned = ln.lstrip(">›❯▸▶●•* ")
+            m = _YOU_ARE_IN_RE.search(cleaned)
+            if m:
+                return m.group("path").strip(), None
+        # 4. Codex v0.172+ ("Trust this folder?\n<path>") or any single unambiguous path line in header.
+        candidates = []
+        i = 0
+        while i < len(header_lines):
+            if _looks_like_path_line(header_lines[i]):
+                joined = _extract_path_after(header_lines, i - 1)
+                if joined and joined not in candidates:
+                    candidates.append(joined)
+                i += 1
+                while i < len(header_lines) and " " not in header_lines[i] and not _looks_like_path_line(header_lines[i]) and not header_lines[i].endswith(("?", ":", ".")):
+                    i += 1
+                continue
+            i += 1
+        return (candidates[0] if len(candidates) == 1 else None), None
+    non_empty = [c.strip() for c in (_strip_box_sides(ln) for ln in lines) if c.strip()]
+    if non_empty and _INLINE_YN.search(non_empty[-1]):
+        m = _INLINE_PATH_RE.search("\n".join(non_empty[-2:]))
+        if m:
+            return m.group("path"), None
+    return None, None
+
+
+def trust_dialog_dir(screen):
+    """Effective target workspace directory displayed by an active trust dialog, or None when unambiguous dir absent."""
+    displayed, repo_root = trust_dialog_paths(screen)
+    return repo_root or displayed
+
+
+def known_prompt_action(
+    screen,
+    *,
+    allow_trust=False,
+    trust_dir=None,
+    trust_repo=None,
+    agent_kind="",
+    require_trust_dir=False,
+):
     """Return (kind, keys) for a known safe prompt that the harness can auto-handle, else (None, None)."""
     if not screen:
         return None, None
@@ -401,7 +560,7 @@ def known_prompt_action(screen, *, allow_trust=False, trust_dir=None, agent_kind
                                                          "Workspace Trust Required", _AGY_QUESTION)):
         dialog = agy_workspace_dialog(screen)
         # Only Agy's own default (Yes selected) is confirmed; a cursor moved to "No, exit" stays with a person.
-        if allow_trust and dialog and dialog[0] == str(trust_dir) and dialog[1] == ["enter"]:
+        if allow_trust and dialog and _same_dir(dialog[0], trust_dir) and dialog[1] == ["enter"]:
             return "trust", dialog[1]
         return None, None
     uk = update_keys(screen)
@@ -410,29 +569,110 @@ def known_prompt_action(screen, *, allow_trust=False, trust_dir=None, agent_kind
     if allow_trust and not native_menu and agent_kind != "agy":
         tk = trust_keys(screen)
         if tk:
+            if require_trust_dir:
+                displayed, repo_root = trust_dialog_paths(screen)
+                if repo_root is not None:
+                    exact_root = bool(trust_dir and _same_dir(repo_root, trust_dir))
+                    worktree_root = bool(
+                        trust_dir and trust_repo and displayed
+                        and _same_dir(displayed, trust_dir)
+                        and _same_dir(repo_root, trust_repo)
+                    )
+                    if not (exact_root or worktree_root):
+                        return None, None
+                elif not (displayed and trust_dir and _same_dir(displayed, trust_dir)):
+                    return None, None
             return "trust", tk
     return None, None
 
 
+# Explicit CLI error/banner prefix (never assistant reply bullets like `●` or markdown `-` / `*`).
+_CLI_ERROR_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"[⚠✖✗✕❌⎿]\s*"
+    r"|\[(?:error|err|warn|warning|api|auth|quota)\]\s*"
+    r"|(?:api\s+|http\s+|request\s+|model\s+)?(?:error|fatal|warning)\s*[:\-]\s*"
+    r"|(?:错误|报错|警告)\s*[:：]\s*"
+    r")+",
+    re.I,
+)
 _QUOTA_RE = re.compile(
-    r"(rate.?limit|quota.?exceeded|insufficient_quota|usage.?limit|hit your limit|too many requests|"
-    r"\b429\b|credits? exhausted|out of credits|billing limit|overloaded_error|capacity exceeded|配额|限流)",
+    r"(?:\b429\b|ratelimiterror\b|rate[\s_-]*limit(?:ed|[\s_-]*error|[\s_-]*exceeded|[\s_-]*reached)?|"
+    r"quota[\s_-]*exceeded|insufficient_quota|resource_exhausted|usage[\s_-]*limit|hit your limit|"
+    r"too many requests|credits? exhausted|out of credits|billing limit|overloaded_error|capacity exceeded|"
+    r"配额(?:已用尽|不足|超限)|超出配额|额度(?:已用尽|不足)|请求过于频繁|触发限流|已被限流)",
+    re.I,
+)
+_QUOTA_STANDALONE_RE = re.compile(
+    r"^(?:"
+    r"(?:http\s+)?429\s+(?:too\s+many\s+requests|rate[\s_-]*limit|quota|resource_exhausted)"
+    r"|ratelimiterror\b"
+    r"|rate[\s_-]*limit(?:[\s_-]*(?:error|exceeded|reached)|ed)\b"
+    r"|quota[\s_-]*exceeded\b"
+    r"|insufficient_quota\b"
+    r"|resource_exhausted\b"
+    r"|too many requests\b"
+    r"|(?:you(?:'ve| have)\s+)?(?:hit|reached)\s+(?:your\s+)?(?:usage\s+|rate\s+|billing\s+)?limit\b"
+    r"|usage[\s_-]*limit\s+(?:exceeded|reached)\b"
+    r"|billing[\s_-]*limit\s+(?:exceeded|reached)\b"
+    r"|credits?\s+exhausted\b"
+    r"|out of credits\b"
+    r"|overloaded_error\b"
+    r"|capacity exceeded\b"
+    r")|"
+    r'"(?:type|code|status)"\s*:\s*"(?:rate_limit_error|insufficient_quota|overloaded_error|RESOURCE_EXHAUSTED)"',
     re.I,
 )
 _AUTH_RE = re.compile(
-    r"(not logged in|please log ?in|authentication failed|invalid api key|unauthorized|\b401\b|"
-    r"token expired|sign in to continue|login required|未登录|鉴权失败)",
+    r"(?:\b401\b|not logged in|please log ?in|authentication[\s_-]*(?:failed|error)|"
+    r"invalid[\s_-]*api[\s_-]*key|unauthorized|token expired|sign in to continue|login required|"
+    r"未登录|鉴权失败|登录已过期|请先登录)",
     re.I,
 )
-_HOOK_REVIEW_RE = re.compile(r"hook[s]?\s+needs?\s+review|review\s+hook", re.I)
-_MCP_RE = re.compile(r"new mcp server|use this mcp server|approve mcp", re.I)
+_AUTH_STANDALONE_RE = re.compile(
+    r"^(?:"
+    r"(?:http\s+)?401\s+(?:unauthorized|authentication|invalid[\s_-]*api[\s_-]*key)"
+    r"|authentication[\s_-]*(?:failed|error)\b"
+    r"|invalid[\s_-]*api[\s_-]*key\b"
+    r"|not logged in\b"
+    r"|please log ?in\b"
+    r"|sign in to continue\b"
+    r"|login required\b"
+    r"|token expired\b"
+    r"|unauthorized\s*[:!\-]"
+    r")|"
+    r'"(?:type|code)"\s*:\s*"(?:authentication_error|invalid_api_key|unauthorized)"',
+    re.I,
+)
+_HOOK_REVIEW_RE = re.compile(r"^(?:[⚠✖✗✕❌⎿]\s*)?(?:(?:\d+\s+)?hook[s]?\s+needs?\s+review|review\s+hook)", re.I)
+_MCP_RE = re.compile(r"^(?:[⚠✖✗✕❌⎿]\s*)?(?:new mcp server|use this mcp server|approve mcp)", re.I)
 _PERM_RE = re.compile(
-    r"(\bdo you want to (?:proceed|run|allow|execute|create|edit|delete|remove|apply)\b|"
-    r"\b(?:allow|approve)\s+(?:this\s+)?(?:command|tool|bash|edit|write|once)\b|"
-    r"\b(?:run|execute)\s+(?:this\s+)?(?:command|bash|shell)\b|"
-    r"\bpermission\s+required\b|\brequires?\s+(?:your\s+)?(?:approval|permission)\b)",
+    r"^(?:[⚠✖✗✕❌⎿]\s*)?"
+    r"(?:do you want to (?:proceed|run|allow|execute|create|edit|delete|remove|apply)\b|"
+    r"(?:allow|approve)\s+(?:this\s+)?(?:command|tool|bash|edit|write|once)\b|"
+    r"(?:run|execute)\s+(?:this\s+)?(?:command|bash|shell)\b|"
+    r"permission\s+required\b|requires?\s+(?:your\s+)?(?:approval|permission)\b)",
     re.I,
 )
+_DIALOG_CUE_RE = re.compile(
+    r"(?:\[(?:y/n|Y/n|y/N)\]|\((?:y/n|Y/n|y/N)\)|"
+    r"enter (?:to )?(?:confirm|continue|select)|"
+    r"esc(?:ape)? to (?:cancel|dismiss|skip|back)|"
+    r"press esc|↑/↓\s*navigate)",
+    re.I,
+)
+
+
+def _match_cli_error_line(lines, framed_re, standalone_re):
+    """Return the last bottom-area line matching a real CLI error banner, ignoring ordinary prose."""
+    for ln in reversed(lines):
+        m_pre = _CLI_ERROR_PREFIX_RE.match(ln)
+        if m_pre:
+            if framed_re.search(ln[m_pre.end():]):
+                return ln
+        elif standalone_re.search(ln):
+            return ln
+    return None
 
 
 def _clean_screen_excerpt(screen, width=160):
@@ -444,29 +684,38 @@ def classify_stuck_screen(screen):
     """Classify the active bottom viewport into a structured conclusion {kind, summary} for the PM (no raw dump)."""
     tail_lines = _active_viewport_lines(screen)
     text = "\n".join(tail_lines)
-    low = text.lower()
     summary = _clean_screen_excerpt(text, width=160)
     if agy_workspace_dialog(screen):
         return {"kind": "trust", "summary": "Do you trust the contents of this project?"}
-    if _QUOTA_RE.search(text):
-        hit = next((ln.strip() for ln in reversed(tail_lines) if _QUOTA_RE.search(ln)), summary)
-        return {"kind": "quota", "summary": clip(hit, 160)}
-    if _AUTH_RE.search(text):
-        hit = next((ln.strip() for ln in reversed(tail_lines) if _AUTH_RE.search(ln)), summary)
-        return {"kind": "auth", "summary": clip(hit, 160)}
-    if _HOOK_REVIEW_RE.search(text):
+    if is_hook_review_dialog(screen):
+        hook_lines = [_strip_box_sides(ln).strip() for ln in tail_lines if _strip_box_sides(ln).strip()]
+        hook_summary = clip(" / ".join(hook_lines[:2]), 160) if hook_lines else summary
+        return {"kind": "hook_review", "summary": hook_summary}
+    non_empty = [c.strip() for c in (_strip_box_sides(ln) for ln in tail_lines) if c.strip()]
+    active_lines = non_empty[-10:]
+    quota_hit = _match_cli_error_line(active_lines, _QUOTA_RE, _QUOTA_STANDALONE_RE)
+    if quota_hit:
+        return {"kind": "quota", "summary": clip(quota_hit, 160)}
+    auth_hit = _match_cli_error_line(active_lines, _AUTH_RE, _AUTH_STANDALONE_RE)
+    if auth_hit:
+        return {"kind": "auth", "summary": clip(auth_hit, 160)}
+    if any(_HOOK_REVIEW_RE.search(ln) for ln in active_lines):
         return {"kind": "hook_review", "summary": summary}
-    if _MCP_RE.search(text):
+    if any(_MCP_RE.search(ln) for ln in active_lines):
         return {"kind": "mcp", "summary": summary}
-    if _PERM_RE.search(text):
+    if any(_PERM_RE.search(ln) for ln in active_lines):
         return {"kind": "permission", "summary": summary}
-    # Trust / update detection in classification also checks the active bottom lines (last 10 non-empty).
-    non_empty = [c for c in (_strip_box_sides(ln) for ln in tail_lines) if c.strip()]
-    active_tail = "\n".join(non_empty[-10:]).lower()
-    if any(ask in active_tail for ask in TRUST_ASKS):
+    if trust_keys(screen) or agy_workspace_drawing(screen):
         return {"kind": "trust", "summary": summary}
-    if any(ask in active_tail for ask in UPDATE_ASKS):
+    if update_keys(screen):
         return {"kind": "update", "summary": summary}
+    active_tail = "\n".join(active_lines)
+    active_tail_low = active_tail.lower()
+    if _DIALOG_CUE_RE.search(active_tail):
+        if any(ask in active_tail_low for ask in TRUST_ASKS):
+            return {"kind": "trust", "summary": summary}
+        if any(ask in active_tail_low for ask in UPDATE_ASKS):
+            return {"kind": "update", "summary": summary}
     return {"kind": "unknown", "summary": summary}
 
 

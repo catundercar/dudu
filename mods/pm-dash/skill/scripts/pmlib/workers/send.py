@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ..agents.base import READY_MARKS
 from ..agents.sessions import pi_folder, pm_sessions
+from ..agents.trust import safe_workspace_dir, same_workspace_dir, task_workspace_dir, workspace_trust_allowed
 from ..caller import Caller
 from ..context import Context
 from ..errors import Refused
@@ -42,9 +43,10 @@ from ..messaging.typist import (
     type_item_locked,
     unblock_endpoint,
 )
+from ..terminals.hc import terminal_record_status
 from ..terminals.screen import (
     agy_confirmation_menu, agy_workspace_dialog, agy_workspace_drawing, codex_empty_input, is_hook_review_dialog,
-    known_prompt_action,
+    known_prompt_action, trust_keys, update_keys,
 )
 from .self_hosted import is_self_hosted_task, send_to_self_hosted, self_hosted_endpoint
 from .sessions import _worker_caller, dispatched_with, find_session_for, worker_task_for_hook_for
@@ -405,6 +407,52 @@ def _remote_worktree_matches(ctx: Context, task_id: str, term: str, trust: str |
             and remote.get("worktree") == str(trust))
 
 
+def _local_task_dir_matches(ctx: Context, task_id: str, term: str, trust: str | Path | None) -> str:
+    """Return `'worktree'` or `'in_place'` when `trust` matches an active local task's own recorded workspace."""
+    raw = safe_workspace_dir(trust)
+    if not raw or not task_id:
+        return ""
+    task = ctx.store.task(task_id) or {}
+    switching = bool(task.get("switching"))
+    if (task.get("status") not in ATTACHED or task.get("retired")
+            or (term and not switching and hc_terminal_of(task) != term)
+            or (term and not switching and task.get("pane") not in (None, "", f"hc:{term}"))):
+        return ""
+    expected = safe_workspace_dir(task_workspace_dir(task, store=ctx.store))
+    if not expected or not same_workspace_dir(expected, raw):
+        return ""
+    if task.get("worktree"):
+        return "worktree"
+    review_of = str(task.get("review_of") or "").strip()
+    if review_of:
+        parent = ctx.store.task(review_of) or {}
+        if isinstance(parent, Mapping) and parent.get("worktree"):
+            return "worktree"
+    return "in_place"
+
+
+def _worktree_trust_repo(ctx: Context, trust: str | Path | None, trust_kind: str, ep: Endpoint, task_id: str) -> str:
+    """For git worktree workers only, return the owning main repo root so Codex's worktree-root banner can verify both
+    the worktree and its exact repository root. Never returns a broader parent repo for `--here` (`in_place`) tasks."""
+    if trust_kind != "worktree":
+        return ""
+    if task_id:
+        task = ctx.store.task(task_id) or {}
+        if ep.machine:
+            remote = task.get("remote") if isinstance(task.get("remote"), Mapping) else {}
+            return safe_workspace_dir(remote.get("repo"))
+        if task.get("worktree"):
+            return safe_workspace_dir(task.get("repo"))
+        review_of = str(task.get("review_of") or "").strip()
+        if review_of:
+            parent = ctx.store.task(review_of) or {}
+            if isinstance(parent, Mapping) and parent.get("worktree"):
+                return safe_workspace_dir(parent.get("repo") or task.get("repo"))
+    if not ep.machine and trust and ctx.git.is_owned_worktree(trust):
+        return safe_workspace_dir(ctx.git.main_root(trust))
+    return ""
+
+
 def _trusted_dir_kind(ctx: Context, trust: str | Path | None, term: str, task_id: str) -> str:
     if not trust:
         return ""
@@ -414,11 +462,15 @@ def _trusted_dir_kind(ctx: Context, trust: str | Path | None, term: str, task_id
         return "worktree" if _remote_worktree_matches(ctx, task_id, target, trust) else ""
     if not remote and ctx.git.is_owned_worktree(trust):
         return "worktree"
+    if not remote and task_id:
+        matched = _local_task_dir_matches(ctx, task_id, target, trust)
+        if matched:
+            return matched
     return "quick" if ctx.home.is_owned_quick_work(trust, remote=remote) else ""
 
 
 def is_trusted_dir(ctx: Context, trust: str | Path | None, *, term: str = "", task_id: str = "") -> bool:
-    """True for a managed worker worktree or QuickSession sandbox on the selected machine."""
+    """True for a managed worker worktree, an active local task's recorded workspace, or a QuickSession sandbox."""
     return bool(_trusted_dir_kind(ctx, trust, term, task_id))
 
 
@@ -450,6 +502,15 @@ def send_when_ready_for(
     )
 
 
+def _has_startup_hooks_blocked(info: Mapping[str, Any] | None) -> bool:
+    """True when herdr-core reports Codex's named `startup/hooks` 7501 record as blocked."""
+    records = info.get("records") if isinstance(info, Mapping) else None
+    if not isinstance(records, Mapping):
+        return False
+    rec = records.get("startup/hooks")
+    return isinstance(rec, Mapping) and str(rec.get("state") or "").strip().lower() == "blocked"
+
+
 def _send_when_ready_impl(
     ctx: Context,
     term: str,
@@ -476,9 +537,12 @@ def _send_when_ready_impl(
     if ep is None:
         return False
     trust_kind = _trusted_dir_kind(ctx, trust, term, task_id)
-    allow_trust = bool(trust_kind)
+    cfg_allow_trust = workspace_trust_allowed(ctx.config.read()) if ctx.config is not None else True
+    allow_trust = bool(trust_kind) and (trust_kind == "quick" or cfg_allow_trust)
     # Codex's first input can open a trust dialog before it starts reporting turns.
-    verify_start = strict and kind == "codex" and trust_kind == "worktree"
+    verify_start = strict and kind == "codex" and trust_kind in ("worktree", "in_place")
+    check_hook_race = strict and kind == "codex" and not verify_start
+    pending_hook_check = False
     handled_counts = {"trust": 0, "update": 0}
     last_unblock_attempt: int | None = None
     retry_after_dialog = None
@@ -504,7 +568,7 @@ def _send_when_ready_impl(
             if checkpoint:
                 checkpoint()
             if (ep.machine and task_id and
-                    (not allow_trust or not _remote_worktree_matches(ctx, task_id, ep.hc_target, trust))):
+                    (not trust_kind or not _remote_worktree_matches(ctx, task_id, ep.hc_target, trust))):
                 if seen is not None:
                     seen["remote_dispatch_changed"] = True
                 break  # A queued delivery must not type into a worker the task has since replaced.
@@ -517,17 +581,25 @@ def _send_when_ready_impl(
             if cur is not None and cur.state == "typed" and turn_moved_on(
                     info, int(cur.meta.get("typed_pre_turn") or 0), int(cur.meta.get("typed_pre_status_ms") or 0)):
                 return _done(info)
-            status = info.get("status")
-            status_state = (status.get("state") if isinstance(status, Mapping) else status) or ""
+            status_state = terminal_record_status(info)[0]
             screen = ""
-            if not status_state or status_state in ("blocked", "error") or allow_trust or kind in ("agy", "codex"):
+            if not status_state or status_state in ("blocked", "error") or allow_trust or trust_kind or kind in ("agy", "codex"):
                 screen = ctx.hc.read(term)
-            if screen and kind == "codex" and is_hook_review_dialog(screen):
+            if _has_startup_hooks_blocked(info) or (screen and kind in ("codex", "") and is_hook_review_dialog(screen)):
                 if seen is not None:
                     seen["hook_review"] = True
                 break
             if screen:
-                pkind, keys = known_prompt_action(screen, allow_trust=allow_trust, trust_dir=trust, agent_kind=kind)
+                require_dir = (trust_kind != "quick")
+                trust_repo = _worktree_trust_repo(ctx, trust, trust_kind, ep, task_id) if require_dir else ""
+                pkind, keys = known_prompt_action(
+                    screen,
+                    allow_trust=allow_trust,
+                    trust_dir=trust,
+                    trust_repo=trust_repo or None,
+                    agent_kind=kind,
+                    require_trust_dir=require_dir,
+                )
                 dialog = agy_workspace_dialog(screen) if kind == "agy" else None
                 if kind == "agy" and not keys and not dialog and agy_confirmation_menu(screen, agent_kind=kind):
                     # Agy draws its trust menu over several frames: a partial workspace menu gets one more look.
@@ -550,8 +622,11 @@ def _send_when_ready_impl(
                         continue
                     if dialog and task_id and not ep.machine:
                         task = ctx.store.task(task_id) or {}
+                        expected_dir = safe_workspace_dir(task_workspace_dir(task, store=ctx.store))
+                        switching = bool(task.get("switching"))
                         if (task.get("status") != "in_progress" or task.get("retired")
-                                or hc_terminal_of(task) != term or task.get("worktree") != dialog[0]):
+                                or (not switching and hc_terminal_of(task) != term)
+                                or not same_workspace_dir(expected_dir, dialog[0])):
                             if seen is not None:
                                 seen["agy_dialog"] = "trust"
                             break
@@ -563,7 +638,17 @@ def _send_when_ready_impl(
             # Only a verified active bottom interactive dialog (trust/update) blocks delivery; never use broad keyword
             # matching (`classify_stuck_screen`) to block an idle agent whose prior reply mentioned words like
             # "trust this folder", "429", or "rate limit".
-            active_prompt = bool(screen and known_prompt_action(screen, allow_trust=True)[1])
+            active_prompt = bool(
+                screen and (
+                    trust_keys(screen)
+                    or update_keys(screen)
+                    or is_hook_review_dialog(screen)
+                    or (kind == "agy" and agy_confirmation_menu(screen, agent_kind=kind))
+                    or bool(agy_workspace_dialog(screen))
+                )
+            )
+            if pending_hook_check and not active_prompt and status_state not in ("blocked", "error"):
+                return _done(info)
             # After dismissing a startup dialog on a stateless terminal, give the TUI 2 polls to finish booting.
             min_stateless = max(2, last_unblock_attempt + 2) if last_unblock_attempt is not None else 2
             ready_states = ("working", "idle", "done") if confirm_only else ("idle", "done")
@@ -611,7 +696,12 @@ def _send_when_ready_impl(
             if out.status != "typed":
                 continue
             # A ready marker permits typing. It cannot acknowledge a managed Codex worker's first turn.
-            if out.started_turn is True or (not verify_start and (out.started_turn is None or marked)):
+            if out.started_turn is True:
+                return _done(info)
+            if not verify_start and (out.started_turn is None or marked):
+                if check_hook_race and out.started_turn is None and attempt < tries - 1:
+                    pending_hook_check = True
+                    continue
                 return _done(info)
         # Given up: the brief fails while the lease is still held, so no other drain types it later.
         cur = mailbox.get(env_id) if env_id else None

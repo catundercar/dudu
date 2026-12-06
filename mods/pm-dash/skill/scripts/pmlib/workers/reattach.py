@@ -201,6 +201,7 @@ def _start_beside_pm_impl(ctx: Context, task: Any, plan: dict[str, Any], name: s
         ) if workspace else None
         if not made:
             return "", ""
+        ctx.agents.ensure_workspace_trusted(plan["kind"], plan["cwd"], repo=raw.get("repo") or None)
         ctx.tui.bootstrap_pane_exec(
             made.group(1),
             shell_join(
@@ -215,6 +216,7 @@ def _start_beside_pm_impl(ctx: Context, task: Any, plan: dict[str, Any], name: s
     else:
         placement = ["--parent", pane[3:], "--outlive-parent", "--no-notify"] if pane.startswith("hc:") else ["--no-parent"]
     labels = {"labels": ["task=" + raw["id"], "operation=" + plan["approval_operation"]]} if plan.get("approval_operation") else {}
+    ctx.agents.ensure_workspace_trusted(plan["kind"], plan["cwd"], repo=raw.get("repo") or None)
     made = ctx.hc.start_terminal(
         hc_name(name), plan["cwd"], ctx.agents.launch_wrap(plan["kind"], plan["argv"]), placement, **labels
     )
@@ -434,7 +436,7 @@ def adopt_task_for(ctx: Context, candidate: str, *, confirmed: bool = False) -> 
             send_when_ready_for(
                 ctx, made, plan["prompt"], tries=30, pause=2,
                 strict=plan["kind"] in ("claude", "codex"),
-                trust=plan["cwd"], kind=plan["kind"], seen=seen,
+                trust=plan["cwd"], kind=plan["kind"], seen=seen, task_id=tid,
             ),
             seen,
         )

@@ -11088,6 +11088,19 @@
      "choices": null,
      "const": null,
      "default": "",
+     "dest": "project",
+     "nargs": null,
+     "options": [
+      "--project"
+     ],
+     "required": false,
+     "type": null
+    },
+    {
+     "action": "_StoreAction",
+     "choices": null,
+     "const": null,
+     "default": "",
      "dest": "slug",
      "nargs": null,
      "options": [
@@ -11136,6 +11149,71 @@
      "type": null
     },
     {
+     "action": "_StoreTrueAction",
+     "choices": null,
+     "const": true,
+     "default": false,
+     "dest": "upgrade",
+     "nargs": 0,
+     "options": [
+      "--upgrade"
+     ],
+     "required": false,
+     "type": null
+    },
+    {
+     "action": "_StoreTrueAction",
+     "choices": null,
+     "const": true,
+     "default": false,
+     "dest": "reload",
+     "nargs": 0,
+     "options": [
+      "--reload"
+     ],
+     "required": false,
+     "type": null
+    },
+    {
+     "action": "_StoreTrueAction",
+     "choices": null,
+     "const": true,
+     "default": false,
+     "dest": "force",
+     "nargs": 0,
+     "options": [
+      "--force"
+     ],
+     "required": false,
+     "type": null
+    },
+    {
+     "action": "_StoreAction",
+     "choices": null,
+     "const": null,
+     "default": 0,
+     "dest": "wait_idle",
+     "nargs": null,
+     "options": [
+      "--wait-idle"
+     ],
+     "required": false,
+     "type": "int"
+    },
+    {
+     "action": "_StoreTrueAction",
+     "choices": null,
+     "const": true,
+     "default": false,
+     "dest": "json",
+     "nargs": 0,
+     "options": [
+      "--json"
+     ],
+     "required": false,
+     "type": null
+    },
+    {
      "action": "_StoreAction",
      "choices": null,
      "const": null,
@@ -11147,6 +11225,187 @@
      "type": null
     }
    ]
+  },
+  "secret": {
+   "arguments": [
+    {
+     "action": "_HelpAction",
+     "choices": null,
+     "const": null,
+     "default": "==SUPPRESS==",
+     "dest": "help",
+     "nargs": 0,
+     "options": [
+      "-h",
+      "--help"
+     ],
+     "required": false,
+     "type": null
+    },
+    {
+     "action": "_SubParsersAction",
+     "required": true,
+     "subcommands": "secret_cmd"
+    }
+   ],
+   "subcommands": {
+    "check": {
+     "arguments": [
+      {
+       "action": "_HelpAction",
+       "choices": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "nargs": 0,
+       "options": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreAction",
+       "choices": null,
+       "const": null,
+       "default": null,
+       "dest": "paths",
+       "nargs": "*",
+       "options": [],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreTrueAction",
+       "choices": null,
+       "const": true,
+       "default": false,
+       "dest": "stdin",
+       "nargs": 0,
+       "options": [
+        "--stdin"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreTrueAction",
+       "choices": null,
+       "const": true,
+       "default": false,
+       "dest": "json",
+       "nargs": 0,
+       "options": [
+        "--json"
+       ],
+       "required": false,
+       "type": null
+      }
+     ]
+    },
+    "doctor": {
+     "arguments": [
+      {
+       "action": "_HelpAction",
+       "choices": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "nargs": 0,
+       "options": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreTrueAction",
+       "choices": null,
+       "const": true,
+       "default": false,
+       "dest": "fix",
+       "nargs": 0,
+       "options": [
+        "--fix"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreTrueAction",
+       "choices": null,
+       "const": true,
+       "default": false,
+       "dest": "json",
+       "nargs": 0,
+       "options": [
+        "--json"
+       ],
+       "required": false,
+       "type": null
+      }
+     ]
+    },
+    "scrub": {
+     "arguments": [
+      {
+       "action": "_HelpAction",
+       "choices": null,
+       "const": null,
+       "default": "==SUPPRESS==",
+       "dest": "help",
+       "nargs": 0,
+       "options": [
+        "-h",
+        "--help"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreTrueAction",
+       "choices": null,
+       "const": true,
+       "default": false,
+       "dest": "dry_run",
+       "nargs": 0,
+       "options": [
+        "--dry-run"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreAction",
+       "choices": null,
+       "const": null,
+       "default": null,
+       "dest": "since",
+       "nargs": null,
+       "options": [
+        "--since"
+       ],
+       "required": false,
+       "type": null
+      },
+      {
+       "action": "_StoreTrueAction",
+       "choices": null,
+       "const": true,
+       "default": false,
+       "dest": "json",
+       "nargs": 0,
+       "options": [
+        "--json"
+       ],
+       "required": false,
+       "type": null
+      }
+     ]
+    }
+   }
   },
   "send": {
    "arguments": [

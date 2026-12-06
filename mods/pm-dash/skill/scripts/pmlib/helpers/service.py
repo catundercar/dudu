@@ -25,7 +25,9 @@ from ..memory.layer import MemoryLayer
 from ..osutil import clip, file_text
 from ..project.conversation import Conversation
 from ..project.project import ProjectRegistry
+from ..secrets.perms import ensure_private_dir, is_within_root, tighten_private_file
 from ..store import file_lock, lock_file, registration_slug, replace_task_file, unlock_file, valid_task_id, write_atomic
+from ..terminals.hc import terminal_has_active_report, terminal_record_status
 from ..terminals.screen import classify_stuck_screen
 from ..workers.service import Workers
 from .config import (
@@ -44,6 +46,7 @@ from .records import (
     _harvest_entry_for,
     _helper_owner_ledger_paths_for,
     _match_helper,
+    _send_to_worker_if_active_for,
     capture_helper_screen_for,
     finalize_helper_for,
     format_helper_wait_lines,
@@ -377,7 +380,9 @@ class Helpers:
             if not text and entry.get("result"):
                 reply = str(data.get("last_assistant_message") or "").strip()
                 if reply:
-                    write_atomic(result, (reply.rstrip("\n") + "\n").encode("utf-8"), replace_fn=replace_task_file)
+                    ensure_private_dir(result.parent, within=self.ctx.home.root, parents_under=self.ctx.home.project(slug).root)
+                    res_mode = 0o600 if is_within_root(result, self.ctx.home.root) else None
+                    write_atomic(result, (reply.rstrip("\n") + "\n").encode("utf-8"), replace_fn=replace_task_file, mode=res_mode)
                     text = reply
                 else:
                     captured = capture_helper_screen_for(
@@ -385,6 +390,8 @@ class Helpers:
                     )
                     if captured:
                         text = captured
+            if entry.get("result"):
+                tighten_private_file(result, within=self.ctx.home.root)
             summary = helper_excerpt(text) if text else ""
             term_id = self.ctx.hc_terminal
             now_ts = self.ctx.clock.time()
@@ -425,7 +432,9 @@ class Helpers:
                     "<!-- Captured from final reply: helper did not write the result file. -->\n\n",
                     "<!-- 从最终回复截取：helper 未写入结果文件。 -->\n\n",
                 )
-                write_atomic(result, (header + reply + "\n").encode("utf-8"), replace_fn=replace_task_file)
+                ensure_private_dir(result.parent, within=self.ctx.home.root, parents_under=self.ctx.home.project(slug).root)
+                res_mode = 0o600 if is_within_root(result, self.ctx.home.root) else None
+                write_atomic(result, (header + reply + "\n").encode("utf-8"), replace_fn=replace_task_file, mode=res_mode)
                 text = reply
                 fallback = "reply"
             else:
@@ -433,6 +442,8 @@ class Helpers:
                 if captured:
                     text = captured
                     fallback = "screen"
+        if entry.get("result"):
+            tighten_private_file(result, within=self.ctx.home.root)
         summary = helper_excerpt(text) if text else ""
         finalize_helper_for(
             self.ctx, owner_kind, owner_id, slug, repo, term=self.ctx.hc_terminal, name=entry.get("name") or "",
@@ -641,7 +652,7 @@ class Helpers:
             extra = self.ctx.agents.helper_extra_argv(spec.kind, exec_mode=exec_mode)
             reads = self.ctx.agents.outside_reads(repo, req.brief or "")
             writes = self.ctx.agents.helper_writes(spec.kind, result_path)
-            argv = self._workers.worker_argv(spec, reads, repo, extra, wrap=True, memory=False, writes=writes)
+            argv = self._workers.worker_argv(spec, reads, repo, extra, wrap=True, memory=False, writes=writes, local_cwd=cwd)
             active_threads, running_proj = project_active_counts_for(self.ctx, repo)
             plan = {
                 "what": "helper",
@@ -744,15 +755,16 @@ class Helpers:
                     ))
 
                 result_path = helper_result_path_for(self.ctx, slug, owner_dir, name)
-                result_path.parent.mkdir(parents=True, exist_ok=True)
+                ensure_private_dir(result_path.parent, within=self.ctx.home.root, parents_under=self.ctx.home.project(slug).root)
                 brief_text = self.brief(name, owner_id, prompt_text, result_path, cwd, exec_mode=exec_mode, repo=repo, slug=slug)
                 brief_saved = result_path.parent / f".{result_path.stem}-brief.md"
-                write_atomic(brief_saved, brief_text.encode("utf-8"), replace_fn=replace_task_file)
+                brief_mode = 0o600 if is_within_root(brief_saved, self.ctx.home.root) else None
+                write_atomic(brief_saved, brief_text.encode("utf-8"), replace_fn=replace_task_file, mode=brief_mode)
 
                 extra = self.ctx.agents.helper_extra_argv(spec.kind, exec_mode=exec_mode)
                 reads = self.ctx.agents.outside_reads(repo, req.brief or "")
                 writes = self.ctx.agents.helper_writes(spec.kind, result_path)
-                argv = self._workers.worker_argv(spec, reads, repo, extra, wrap=True, memory=False, writes=writes)
+                argv = self._workers.worker_argv(spec, reads, repo, extra, wrap=True, memory=False, writes=writes, local_cwd=cwd)
 
                 term_name = helper_hc_name_for(self.ctx, owner_dir, name)
                 labels: tuple[str, ...] = (f"helper.of={owner_id}", f"helper={name}", f"helper.project={slug}")
@@ -760,6 +772,7 @@ class Helpers:
                     labels = (*labels, "helper.mode=exec")
                 if for_task:
                     labels = (*labels, f"helper.task={for_task}")
+                self.ctx.agents.ensure_workspace_trusted(spec.kind, cwd, repo=repo or None)
                 made = self.ctx.hc.start_terminal(
                     term_name, cwd, argv,
                     helper_placement_for(self.ctx, parent=parent_term if allow_parent_pm else None),
@@ -849,6 +862,15 @@ class Helpers:
 
         update_helper_owner_for(self.ctx, owner_kind, owner_id, slug, _mark_handed)
         if not handed:
+            if seen.get("hook_review"):
+                raise Refused(self.ctx.config.tr(
+                    f"brief was not sent: Codex helper {name} in hc:{made} has hooks requiring manual review "
+                    f"(Hooks need review). Open Review hooks in hc:{made}, then send by hand "
+                    f"(`hc send {made} {file_text(brief_saved)}`) or stop it (`pm.py helper stop {name}`).",
+                    f"任务书没送达：hc:{made} 的 Codex helper {name} 有未通过自动核验的 hooks（Hooks need review）。"
+                    f"请在 hc:{made} 中打开 Review hooks 人工核验，再手动发送"
+                    f"（`hc send {made} {file_text(brief_saved)}`），或停掉它（`pm.py helper stop {name}`）。",
+                ))
             scr = self.ctx.hc.screen_line(made, width=300)
             if self.ctx.hc.worker_state(made) in ("exited", "removed"):
                 finalize_helper_for(
@@ -942,6 +964,28 @@ class Helpers:
                     self.ctx, owner_kind, owner_id, slug, repo, term=term, name=name, status="blocked",
                     summary=explanation, kill_term=True, notify=True,
                 )
+            elif seen.get("hook_review"):
+                msg = self.ctx.config.tr(
+                    f"helper {name} (hc:{term}) is blocked (hook_review): {summary}; "
+                    f"open Review hooks in hc:{term} to inspect, or stop with `pm.py helper stop {name}`",
+                    f"helper {name}（hc:{term}）被拦在 Hooks need review（hook_review）：{summary}；"
+                    f"请在 hc:{term} 中打开 Review hooks 人工核验，或用 `pm.py helper stop {name}` 停掉",
+                )
+                if owner_kind == "pm" and (repo or slug):
+                    Conversation(self.ctx, repo, slug=slug or None).record(
+                        "helper", by=f"hc:{term}", source="helper", helper=name,
+                        status="blocked", text=msg, wake=not is_quiet[0],
+                    )
+                    if not is_quiet[0]:
+                        Delivery(self.ctx, repo, slug=slug or None).ensure_running()
+                elif owner_kind == "task" and owner_id:
+                    def _add_hook_note(cur: Task | None, ch: Change, m: str = msg) -> dict[str, Any] | None:
+                        if cur is None:
+                            return None
+                        ch.note(m)
+                        return cur.raw
+                    self._ledger.change(owner_id, _add_hook_note)
+                    _send_to_worker_if_active_for(self.ctx, owner_id, entry, f"[from helper {name}] {msg}")
             elif self.ctx.hc.worker_state(term) in ("exited", "removed"):
                 finalize_helper_for(
                     self.ctx, owner_kind, owner_id, slug, repo,
@@ -952,7 +996,7 @@ class Helpers:
                         f"helper {name} 在收到任务前退出（{diag['kind']}）：{summary}",
                     ),
                 )
-            elif owner_kind == "pm" and repo:
+            elif owner_kind == "pm" and (repo or slug):
                 msg = self.ctx.config.tr(
                     f"helper {name} (hc:{term}) was not ready ({diag['kind']}): {summary}; "
                     f"stop with `pm.py helper stop {name}`",
@@ -1042,14 +1086,22 @@ class Helpers:
                     "stdin is empty; write your conclusion to the result file or pass non-empty text",
                     "标准输入为空；请把结论写进结果文件或传入非空内容",
                 ))
-            write_atomic(result_path, (content.rstrip("\n") + "\n").encode("utf-8"), replace_fn=replace_task_file)
+            ensure_private_dir(result_path.parent, within=self.ctx.home.root, parents_under=self.ctx.home.project(slug).root)
+            res_mode = 0o600 if is_within_root(result_path, self.ctx.home.root) else None
+            write_atomic(result_path, (content.rstrip("\n") + "\n").encode("utf-8"), replace_fn=replace_task_file, mode=res_mode)
         elif text is not None:
             if not str(text).strip():
                 raise Refused(self.ctx.config.tr(
                     "--text is empty; provide a non-empty conclusion",
                     "--text 为空；请提供非空结论",
                 ))
-            write_atomic(result_path, (str(text).rstrip("\n") + "\n").encode("utf-8"), replace_fn=replace_task_file)
+            ensure_private_dir(result_path.parent, within=self.ctx.home.root, parents_under=self.ctx.home.project(slug).root)
+            res_mode = 0o600 if is_within_root(result_path, self.ctx.home.root) else None
+            write_atomic(result_path, (str(text).rstrip("\n") + "\n").encode("utf-8"), replace_fn=replace_task_file, mode=res_mode)
+
+        if result_path.is_file():
+            ensure_private_dir(result_path.parent, within=self.ctx.home.root, parents_under=self.ctx.home.project(slug).root)
+            tighten_private_file(result_path, within=self.ctx.home.root)
 
         conclusion = helper_result_text(result_path)
         fallback = ""
@@ -1235,7 +1287,7 @@ class Helpers:
                             continue
                         gone = ((info.get("error") or {}).get("kind") == "not_found"
                                 or info.get("state") != "live"
-                                or (info.get("reported") and not info.get("status")))
+                                or (info.get("reported") and not terminal_has_active_report(info)))
                         if gone:
                             entry, _ = _harvest_entry_for(
                                 self.ctx, owner_kind, owner_id, slug, resolved_repo, h,
@@ -1243,7 +1295,7 @@ class Helpers:
                             )
                             resolved.append(entry or {**h, "status": "exited"})
                             continue
-                        state = (info.get("status") or {}).get("state")
+                        state = terminal_record_status(info)[0]
                         turn = info.get("turn") or 0
                         if state in ("blocked", "error"):
                             key = (term, state, turn)
@@ -1256,11 +1308,15 @@ class Helpers:
                                 due = min(due, stall_grace - (now_m - since[1]))
                                 still_working.append(h)
                             else:
-                                scr = self.ctx.hc.screen_line(term, width=240)
+                                raw_screen = self.ctx.hc.read(term)
+                                diag = classify_stuck_screen(raw_screen) if raw_screen else {"kind": "unknown", "summary": ""}
+                                scr = diag["summary"] or self.ctx.hc.screen_line(term, width=240)
+                                kind_tag = f" ({diag['kind']})" if diag.get("kind") and diag["kind"] != "unknown" else ""
+                                kind_tag_zh = f"（{diag['kind']}）" if diag.get("kind") and diag["kind"] != "unknown" else ""
                                 alerts[term] = self.ctx.config.tr(
-                                    f"helper {h['name']} (hc:{term}) is {state}: {scr}. "
+                                    f"helper {h['name']} (hc:{term}) is {state}{kind_tag}: {scr}. "
                                     f"Read `hc read {term} | tail -40` or stop `pm.py helper stop {h['name']}`.",
-                                    f"helper {h['name']}（hc:{term}）处于 {state}：{scr}。"
+                                    f"helper {h['name']}（hc:{term}）处于 {state}{kind_tag_zh}：{scr}。"
                                     f"查看 `hc read {term} | tail -40` 或停止 `pm.py helper stop {h['name']}`。",
                                 )
                                 blocked_entries.append({**h, "status": state, "alert": alerts[term]})

@@ -96,32 +96,46 @@ class Ledger:
         self._all_tasks_fn = _all_tasks_fn
         self._projects = ProjectRegistry(ctx)
 
-    def raw_tasks(self) -> list[dict[str, Any]]:
+    def raw_tasks(self, *, readonly: bool = False) -> list[dict[str, Any]]:
         if self._all_tasks_fn is not None:
             return self._all_tasks_fn()
+        if readonly:
+            ro = getattr(self.ctx.store, "tasks_readonly", None)
+            if callable(ro):
+                return ro()
         return self.ctx.store.tasks()
 
     def all_tasks(self) -> list[Task]:
         return [Task(t) for t in self.raw_tasks()]
 
-    def project_tasks(self, repo: str | Path) -> list[Task]:
+    def project_tasks(self, repo: str | Path, *, readonly: bool = False) -> list[Task]:
         repo_s = str(repo)
         rec = self._projects.pm_record(repo_s)
         if isinstance(rec, dict):
             target_slug = registration_slug(rec)
             if target_slug:
                 regs = self.ctx.store._reg_folder_index()
+                resolve_cache: dict[str, str] = {}
                 return [
-                    Task(t) for t in self.raw_tasks()
-                    if self.ctx.store._task_slug(t, regs) == target_slug
+                    Task(t) for t in self.raw_tasks(readonly=readonly)
+                    if self.ctx.store._task_slug(t, regs, _resolve_cache=resolve_cache) == target_slug
                 ]
         name = Path(repo_s).name
         resolved_repo = str(Path(repo_s).resolve())
         target_slug = project_slug(repo_s)
+        resolve_cache = {}
+
+        def _res(p: str) -> str:
+            hit = resolve_cache.get(p)
+            if hit is None:
+                hit = str(Path(p).resolve())
+                resolve_cache[p] = hit
+            return hit
+
         return [
-            Task(t) for t in self.raw_tasks()
+            Task(t) for t in self.raw_tasks(readonly=readonly)
             if (t.get("project_slug") == target_slug)
-            or (t.get("project") == name and t.get("repo") and str(Path(t["repo"]).resolve()) == resolved_repo)
+            or (t.get("project") == name and t.get("repo") and _res(str(t["repo"])) == resolved_repo)
         ]
 
     def new_id(self, project: str, hint: str) -> str:

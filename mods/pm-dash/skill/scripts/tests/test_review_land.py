@@ -419,7 +419,8 @@ class LandAndReview(ReviewLandCase):
         brief = Path(task["brief"]).read_text()
         run = self.hc.run_records[0]
         # The reviewer key wins over worker; Claude reviewers keep Edit/Write so they can fix test issues directly.
-        self.assertEqual(run["argv"], ["claude", "--model", "opus"])
+        self.assertEqual(run["argv"][:3], ["claude", "--model", "opus"])
+        self.assertIn("--settings", run["argv"])
         self.assertEqual(run["cwd"], str(tree))
         t1 = run["address"]
         self.assertEqual((task["title"], task["pane"], task["status"]), ("审查：加一行", f"hc:{t1}", "in_progress"))

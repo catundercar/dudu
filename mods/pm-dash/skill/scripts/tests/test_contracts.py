@@ -608,7 +608,12 @@ class ContractsTest(unittest.TestCase):
         # Alpha worker: $4.50 read discount - $1.00 write surcharge = $3.50; PM adds $0.45; agy/codex/pi add positive read savings
         alpha_kpi = live["projects"]["alpha"]["ranges"]["today"]["kpi"]
         self.assertGreater(alpha_kpi["cache_savings_usd"], 3.9)
+        self.assertEqual(alpha_kpi["estimated_cost_usd"], alpha_kpi["cost_usd"])
+        self.assertGreater(alpha_kpi["weighted_tokens"], 0)
+        self.assertLess(alpha_kpi["weighted_tokens"], alpha_kpi["total_tokens"])
         today = live["projects"]["alpha"]["ranges"]["today"]
+        self.assertEqual(alpha_kpi["weighted_tokens"], sum(a["weighted_tokens"] for a in today["by_agent"]))
+        self.assertEqual(alpha_kpi["pm_weighted_tokens"], today["pm"]["weighted_tokens"])
         self.assertEqual(sum(b["advisor_tokens"] for b in today["buckets"]), 300)
         self.assertGreater(sum(b["advisor_cost"] for b in today["buckets"]), 0)
         self.assertEqual(sum(r["total_tokens"] for r in today["by_model"] if r["is_advisor"]), 300)
@@ -689,6 +694,22 @@ class ContractsTest(unittest.TestCase):
         neg_save = json.loads(json.dumps(tokens_doc))
         neg_save["projects"]["alpha"]["ranges"]["today"]["kpi"]["cache_savings_usd"] = -0.25
         self.assertTrue(any("cache_savings_usd" in err for err in validate_contract("tokens", neg_save)))
+
+        # Verify v1 backward compatibility when optional weighted_tokens / estimated_cost_usd are omitted
+        legacy_tokens = json.loads(json.dumps(tokens_doc))
+        for proj in legacy_tokens["projects"].values():
+            for sl in proj["ranges"].values():
+                for k in ("weighted_tokens", "estimated_cost_usd", "pm_weighted_tokens", "pm_estimated_cost_usd"):
+                    sl["kpi"].pop(k, None)
+                    sl["pm"].pop(k, None)
+                for pba in sl["pm"]["by_agent"].values():
+                    for k in ("weighted_tokens", "estimated_cost_usd"):
+                        pba.pop(k, None)
+                for coll in (sl["buckets"], sl["by_model"], sl["by_task"], sl["by_agent"]):
+                    for row in coll:
+                        for k in ("weighted_tokens", "estimated_cost_usd", "pm_weighted_tokens", "pm_estimated_cost_usd"):
+                            row.pop(k, None)
+        self.assertEqual(validate_contract("tokens", legacy_tokens), [])
 
         remote_doc = load_fixture("remote-states")
         bare_map = dict(remote_doc["states"])

@@ -149,7 +149,9 @@
     "--cwd",
     "<ROOT>/wt/feature",
     "--",
-    "claude"
+    "claude",
+    "--settings",
+    "<ROOT>/ledger/reads/39cc18785010.json"
    ],
    [
     "label",
@@ -158,6 +160,10 @@
    ],
    [
     "get",
+    "t10"
+   ],
+   [
+    "read",
     "t10"
    ],
    [
