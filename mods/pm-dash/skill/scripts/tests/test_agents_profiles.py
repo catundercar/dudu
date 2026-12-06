@@ -872,14 +872,14 @@ class PmStateAndCliTests(unittest.TestCase):
         state = self.dash_state()
         by_proj = {p["project"]: p for p in state["pms"]}
         self.assertEqual(by_proj["p-claude"]["compact_tokens"], claude_compact_settings(ctx=self.ctx)["autoCompactWindow"])
-        self.assertEqual(by_proj["p-claude"]["compact_tokens"], 200_000)
+        self.assertEqual(by_proj["p-claude"]["compact_tokens"], 150_000)
         self.assertEqual(by_proj["p-codex"]["compact_tokens"], 220_000)
         self.assertIn("model_auto_compact_token_limit=220000", codex_pm_compact("codex", ["codex"], ctx=self.ctx))
         self.assertEqual(by_proj["p-pi"]["compact_tokens"], 220_000)
-        self.assertEqual(by_proj["p-agy"]["compact_tokens"], 200_000)
+        self.assertEqual(by_proj["p-agy"]["compact_tokens"], 150_000)
         self.assertEqual(
             launch_mod.pm_compact_env("agy", ctx=self.ctx),
-            {"AGY_CLI_AUTO_COMPACT_OVERRIDE": "200000"},
+            {"AGY_CLI_AUTO_COMPACT_OVERRIDE": "150000"},
         )
         self.assertEqual(launch_mod.pm_compact_env("claude", ctx=self.ctx), {})
 

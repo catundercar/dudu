@@ -278,6 +278,7 @@ class ProjectRegistry:
         self._seat_alive = seat_alive if seat_alive is not None else (ctx.seat_alive or _every_seat_alive)
         self._hc_pm_fn = _hc_pm_fn
         self._pm_record_fn = _pm_record_fn
+        self.last_hc_raw: dict[str, dict[str, Any]] = {}
 
     def seat_says_alive(self, repo: Any, rec: Any, term: Any = None) -> bool:
         """What the injected seat check says of a seated PM's registration."""
@@ -469,6 +470,8 @@ class ProjectRegistry:
         info = self.ctx.hc.get(rec["terminal"])
         if info is None:
             return None
+        if isinstance(info.raw, Mapping) and info.raw:
+            self.last_hc_raw[str(rec["terminal"])] = dict(info.raw)
         if info.state != "live" or not self.owns_pm_label(rec, info.labels):
             return None
         term = dict(info.raw) if isinstance(info.raw, Mapping) and info.raw else {

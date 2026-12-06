@@ -21,9 +21,12 @@ from ..home import project_slug
 from ..project.project import in_scope
 from ..store import BLOCK_SIZE, LINE_MAX, file_lock
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 TAIL_SEEN_CAP = 512
 HEAD_BYTES_META = 256 << 10
+_AGY_IN_PROGRESS_STATUSES = frozenset({
+    "RUNNING", "PENDING", "IN_PROGRESS", "GENERATING", "STREAMING", "WAITING", "UNSPECIFIED",
+})
 
 _EXEC_HELPER_RE = re.compile(
     r"\[Execution Helper\b[^\]]*\]"
@@ -391,8 +394,8 @@ def parse_agy_line(
         return
     if rtype not in ("PLANNER_RESPONSE", "CHECKPOINT"):
         return
-    status = str(row.get("status") or "")
-    if status and status != "DONE":
+    status = str(row.get("status") or "").strip().upper()
+    if status in _AGY_IN_PROGRESS_STATUSES:
         return
     in_tok = nonneg_int(row.get("input_tokens"))
     out_tok = nonneg_int(row.get("output_tokens"))
@@ -576,6 +579,122 @@ def parse_pi_line(
     )
 
 
+def _ensure_table_columns(con: sqlite3.Connection, table: str, expected: list[tuple[str, str]]) -> None:
+    """Add any missing columns via ALTER TABLE for backward-compatible in-place schema upgrades."""
+    existing = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+    for col_name, col_def in expected:
+        if col_name not in existing:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+
+
+def _migrate_to_v5(con: sqlite3.Connection) -> None:
+    """In-place compatible migration from v3/v4 to v5 without dropping historical rollups.
+
+    - Preserves all existing `files`, `hourly_rollups`, and `seen_claude_msgs` rows (including sessions
+      whose transcripts were archived or removed from disk); `tokens.py` derives `weighted_tokens` and
+      `estimated_cost_usd` directly from the retained token-bucket columns.
+    - Re-parses ONLY on-disk `agy` transcripts in place so `CHECKPOINT` and terminal non-`DONE` rows are
+      captured cleanly without losing off-disk history.
+    - Backfills `opening_role` / `opening_task_hint` / `parent_sid` for on-disk `codex` transcripts
+      (e.g. tagging `codex_exec`) without deleting their rollups.
+    """
+    _ensure_table_columns(con, "files", [
+        ("cwd", "TEXT NOT NULL DEFAULT ''"),
+        ("sid", "TEXT NOT NULL DEFAULT ''"),
+        ("parent_sid", "TEXT NOT NULL DEFAULT ''"),
+        ("opening_role", "TEXT NOT NULL DEFAULT ''"),
+        ("opening_task_hint", "TEXT NOT NULL DEFAULT ''"),
+        ("last_model", "TEXT NOT NULL DEFAULT ''"),
+        ("tail_seen_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ])
+    _ensure_table_columns(con, "hourly_rollups", [
+        ("is_advisor", "INTEGER NOT NULL DEFAULT 0"),
+        ("calls", "INTEGER NOT NULL DEFAULT 0"),
+        ("errors", "INTEGER NOT NULL DEFAULT 0"),
+        ("input_tok", "INTEGER NOT NULL DEFAULT 0"),
+        ("output_tok", "INTEGER NOT NULL DEFAULT 0"),
+        ("cache_read_tok", "INTEGER NOT NULL DEFAULT 0"),
+        ("cache_write_5m_tok", "INTEGER NOT NULL DEFAULT 0"),
+        ("cache_write_1h_tok", "INTEGER NOT NULL DEFAULT 0"),
+        ("explicit_usd", "REAL NOT NULL DEFAULT 0.0"),
+    ])
+
+    agy_rows = con.execute(
+        "SELECT path, cwd, sid, last_model FROM files WHERE agent = 'agy' AND byte_offset >= 0"
+    ).fetchall()
+    for p_str, cwd, sid, last_model in agy_rows:
+        p = Path(p_str)
+        if not p.is_file():
+            continue  # preserve off-disk historical rollups verbatim
+        try:
+            st = os.stat(p)
+            ino, size, mtime_ns = int(st.st_ino), int(st.st_size), int(st.st_mtime_ns)
+            with open(p, "rb") as f:
+                lines, new_offset = _read_lines_forward(f, 0, size)
+        except OSError:
+            continue
+        seen_list: list[str] = []
+        seen_set: set[str] = set()
+        deltas: dict[tuple[int, str, int], list[Any]] = {}
+        meta = {"cwd": str(cwd or ""), "sid": str(sid or ""), "last_model": str(last_model or "")}
+        fallback_epoch = int(mtime_ns // 1_000_000_000)
+        for raw, line_end in lines:
+            if raw is None or not raw.strip():
+                continue
+            try:
+                row = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                parse_agy_line(
+                    row,
+                    line_end=line_end,
+                    seen_list=seen_list,
+                    seen_set=seen_set,
+                    deltas=deltas,
+                    meta=meta,
+                    fallback_epoch=fallback_epoch,
+                )
+        con.execute("DELETE FROM hourly_rollups WHERE path = ?", (p_str,))
+        for (hour_epoch, model, is_adv), vals in deltas.items():
+            con.execute(
+                """
+                INSERT INTO hourly_rollups(
+                    path, hour_epoch, model, is_advisor, calls, errors,
+                    input_tok, output_tok, cache_read_tok, cache_write_5m_tok, cache_write_1h_tok, explicit_usd
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (p_str, hour_epoch, model, is_adv, *vals),
+            )
+        con.execute(
+            "UPDATE files SET ino = ?, size = ?, mtime_ns = ?, byte_offset = ?, last_model = ?, tail_seen_ids_json = ? "
+            "WHERE path = ?",
+            (ino, size, mtime_ns, new_offset, meta["last_model"], json.dumps(seen_list[-TAIL_SEEN_CAP:], ensure_ascii=False), p_str),
+        )
+
+    codex_rows = con.execute(
+        "SELECT path, parent_sid, opening_role, opening_task_hint FROM files WHERE agent = 'codex' AND byte_offset >= 0"
+    ).fetchall()
+    for p_str, parent_sid, opening_role, opening_task_hint in codex_rows:
+        if opening_role:
+            continue
+        p = Path(p_str)
+        if not p.is_file():
+            continue
+        det_role, det_hint, det_parent = _read_opening_meta("codex", p)
+        new_role = opening_role or det_role
+        new_hint = opening_task_hint or det_hint
+        new_parent = parent_sid or det_parent
+        if (new_role, new_hint, new_parent) != (opening_role, opening_task_hint, parent_sid):
+            con.execute(
+                "UPDATE files SET opening_role = ?, opening_task_hint = ?, parent_sid = ? WHERE path = ?",
+                (new_role, new_hint, new_parent, p_str),
+            )
+
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
+    con.commit()
+
+
 def _open_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(db_path), timeout=30.0)
@@ -627,11 +746,16 @@ def _open_db(db_path: Path) -> sqlite3.Connection:
         """
     )
     row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-    if row is None or row[0] != SCHEMA_VERSION:
-        con.execute("DELETE FROM hourly_rollups")
-        con.execute("DELETE FROM files")
-        con.execute("DELETE FROM seen_claude_msgs")
-        con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
+    prev_ver = row[0] if row is not None else None
+    if prev_ver == SCHEMA_VERSION:
+        return con
+    if prev_ver in ("3", "4"):
+        _migrate_to_v5(con)
+        return con
+    con.execute("DELETE FROM hourly_rollups")
+    con.execute("DELETE FROM files")
+    con.execute("DELETE FROM seen_claude_msgs")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (SCHEMA_VERSION,))
     return con
 
 
@@ -641,6 +765,7 @@ def _read_agy_summaries(agy_dir: Path) -> dict[str, tuple[list[str], str]]:
     if not db_path.is_file():
         return {}
     out: dict[str, tuple[list[str], str]] = {}
+    uri_cache: dict[str, str] = {}
     con = None
     try:
         uri = f"file:{db_path.resolve()}?mode=ro"
@@ -657,7 +782,13 @@ def _read_agy_summaries(agy_dir: Path) -> dict[str, tuple[list[str], str]]:
                 parsed = []
             if isinstance(parsed, list):
                 for u in parsed:
-                    p = _uri_to_path(u)
+                    if isinstance(u, str):
+                        p = uri_cache.get(u)
+                        if p is None:
+                            p = _uri_to_path(u)
+                            uri_cache[u] = p
+                    else:
+                        p = _uri_to_path(u)
                     if p:
                         paths.append(p)
             out[cid] = (paths, str(parent_id or ""))
@@ -688,6 +819,7 @@ def _read_opening_meta(agent: str, path: Path) -> tuple[str, str, str]:
 
     parts: list[str] = []
     derived_parent = ""
+    is_codex_exec = False
     for raw, _ in lines:
         if not raw or not raw.strip():
             continue
@@ -730,6 +862,22 @@ def _read_opening_meta(agent: str, path: Path) -> tuple[str, str, str]:
                     parts.append(txt)
         elif agent == "codex":
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            if rtype == "session_meta":
+                source = payload.get("source")
+                originator = str(payload.get("originator") or "").strip().lower()
+                if source == "exec" or originator == "codex_exec":
+                    is_codex_exec = True
+                if not derived_parent:
+                    forked = payload.get("forked_from_id")
+                    if isinstance(forked, str) and forked:
+                        derived_parent = forked
+                    elif isinstance(source, dict):
+                        sub = source.get("subagent")
+                        ts_info = sub.get("thread_spawn") if isinstance(sub, dict) else None
+                        pid = ts_info.get("parent_thread_id") if isinstance(ts_info, dict) else None
+                        if isinstance(pid, str) and pid:
+                            derived_parent = pid
+                continue
             if rtype == "token_usage_record":
                 break
             if rtype == "response_item":
@@ -758,6 +906,8 @@ def _read_opening_meta(agent: str, path: Path) -> tuple[str, str, str]:
             break
 
     role, hint = _detect_opening_meta("\n".join(parts))
+    if agent == "codex" and is_codex_exec and not role:
+        role = "codex_exec"
     return role, hint, derived_parent
 
 

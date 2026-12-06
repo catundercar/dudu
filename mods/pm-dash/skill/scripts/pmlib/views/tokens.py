@@ -71,6 +71,33 @@ def _pricing_for(model: str, custom_pricing: dict[str, Any] | None = None) -> di
     return FALLBACK_PRICING
 
 
+def estimate_weighted_tokens(
+    model: str,
+    *,
+    input_tok: int,
+    output_tok: int,
+    cache_read_tok: int,
+    cache_write_5m_tok: int,
+    cache_write_1h_tok: int,
+    custom_pricing: dict[str, Any] | None = None,
+) -> int:
+    """Return price-weighted effective tokens normalized to uncached input token units (1.0x input).
+
+    Each token category is weighted by `rate / input_rate` from the model's pricing table
+    (e.g. cache_read ~0.1x, output ~4x-6x, cache_write_5m ~1.25x, cache_write_1h ~2.0x).
+    """
+    rates = _pricing_for(model, custom_pricing)
+    base = rates["input"] if rates["input"] > 0.0 else FALLBACK_PRICING["input"]
+    weighted = (
+        input_tok * (rates["input"] / base)
+        + output_tok * (rates["output"] / base)
+        + cache_read_tok * (rates["cache_read"] / base)
+        + cache_write_5m_tok * (rates["cache_write_5m"] / base)
+        + cache_write_1h_tok * (rates["cache_write_1h"] / base)
+    )
+    return int(round(max(0.0, weighted)))
+
+
 def estimate_cost_and_savings(
     model: str,
     *,
@@ -137,19 +164,22 @@ def _add_pm_path_and_sid(
     all_pm_sids: set[str],
     all_pm_paths: set[str],
     is_agy: bool = False,
+    auxiliary: bool = False,
 ) -> None:
     if not isinstance(raw_path, str) or not raw_path.strip():
         return
     rp = raw_path.strip()
     np = _norm(rp)
+    paths_key = "aux_pm_paths" if auxiliary else "pm_paths"
+    sids_key = "aux_pm_sids" if auxiliary else "pm_sids"
     if np:
-        pinfo["pm_paths"].add(np)
+        pinfo[paths_key].add(np)
         all_pm_paths.add(np)
         if np != rp:
-            pinfo["pm_paths"].add(rp)
+            pinfo[paths_key].add(rp)
     sid = _extract_sid_from_path(rp)
     if sid:
-        pinfo["pm_sids"].add(sid)
+        pinfo[sids_key].add(sid)
         all_pm_sids.add(sid)
         if is_agy or "/antigravity-cli/" in rp or Path(rp).stem in ("transcript", "transcript_full"):
             agy_cids.add(sid)
@@ -162,12 +192,17 @@ def _add_pm_sid(
     agy_cids: set[str],
     all_pm_sids: set[str],
     is_agy: bool = False,
+    auxiliary: bool = False,
+    expected_kind: str = "",
 ) -> None:
     if not isinstance(raw_sid, str) or not raw_sid.strip():
         return
     sid = raw_sid.strip()
-    pinfo["pm_sids"].add(sid)
+    sids_key = "aux_pm_sids" if auxiliary else "pm_sids"
+    pinfo[sids_key].add(sid)
     all_pm_sids.add(sid)
+    if auxiliary and expected_kind:
+        pinfo["aux_pm_sid_kinds"][sid] = expected_kind
     if is_agy:
         agy_cids.add(sid)
 
@@ -224,21 +259,44 @@ def _build_project_index(
     """Build per-slug project metadata, equal-folder scopes, worktree homes, PM/agy ids, and QuickSession index."""
     projects: dict[str, dict[str, Any]] = {}
     scopes: list[str] = []
+    scopes_seen: set[str] = set()
     wt_homes: list[str] = []
+    wt_seen: set[str] = set()
     agy_cids: set[str] = set()
     all_pm_sids: set[str] = set()
     all_pm_paths: set[str] = set()
     repo_to_slugs: dict[str, list[str]] = defaultdict(list)
     promoted_quick_cwds: dict[str, str] = {}
+    norm_cache: dict[str, str] = {}
+    wt_home_cache: dict[str, tuple[str, str]] = {}
+
+    def _add_scope(val: str) -> None:
+        if val and val not in scopes_seen:
+            scopes_seen.add(val)
+            scopes.append(val)
+
+    def _add_wt_home(val: str) -> None:
+        if val and val not in wt_seen:
+            wt_seen.add(val)
+            wt_homes.append(val)
+
+    def _norm_c(raw: Any) -> str:
+        if not raw:
+            return ""
+        s = str(raw)
+        hit = norm_cache.get(s)
+        if hit is None:
+            hit = _norm(s)
+            norm_cache[s] = hit
+        return hit
 
     def _add_root(pinfo: dict[str, Any], raw_path: str, *, include_wt: bool = True) -> None:
         raw_s = str(raw_path or "").strip()
         if not raw_s:
             return
-        norm_p = _norm(raw_s)
-        for cand in (norm_p, raw_s):
-            if cand and cand not in scopes:
-                scopes.append(cand)
+        norm_p = _norm_c(raw_s)
+        _add_scope(norm_p)
+        _add_scope(raw_s)
         if norm_p and norm_p not in pinfo["roots"]:
             pinfo["roots"].append(norm_p)
         if include_wt:
@@ -247,14 +305,17 @@ def _build_project_index(
             slug_key = pinfo["slug"]
             if norm_p and slug_key not in repo_to_slugs[norm_p]:
                 repo_to_slugs[norm_p].append(slug_key)
-            wt = _norm(ctx.git.worktree_home(norm_p or raw_s))
-            raw_wt = str(ctx.git.worktree_home(raw_s))
+            wt_pair = wt_home_cache.get(norm_p or raw_s)
+            if wt_pair is None:
+                wt = _norm_c(ctx.git.worktree_home(norm_p or raw_s))
+                raw_wt = str(ctx.git.worktree_home(raw_s))
+                wt_pair = (wt, raw_wt)
+                wt_home_cache[norm_p or raw_s] = wt_pair
+            wt, raw_wt = wt_pair
             for wt_cand in (wt, raw_wt):
                 if wt_cand:
-                    if wt_cand not in scopes:
-                        scopes.append(wt_cand)
-                    if wt_cand not in wt_homes:
-                        wt_homes.append(wt_cand)
+                    _add_scope(wt_cand)
+                    _add_wt_home(wt_cand)
             if wt and wt not in pinfo["wt_homes"]:
                 pinfo["wt_homes"].append(wt)
             if wt and not pinfo["wt_home"]:
@@ -270,7 +331,7 @@ def _build_project_index(
         raw_repo: str,
         folders: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        norm_repo = _norm(repo) if repo else ""
+        norm_repo = _norm_c(repo) if repo else ""
         if slug not in projects:
             projects[slug] = {
                 "slug": slug,
@@ -285,6 +346,9 @@ def _build_project_index(
                 "last_active_ts": 0.0,
                 "pm_sids": set(),
                 "pm_paths": set(),
+                "aux_pm_sids": set(),
+                "aux_pm_paths": set(),
+                "aux_pm_sid_kinds": {},
             }
         pinfo = projects[slug]
         if norm_repo and not pinfo["repo"]:
@@ -302,7 +366,7 @@ def _build_project_index(
         slug = registration_slug(rec)
         folders = project_folders(rec)
         raw_repo = str(rec.get("repo") or (folders[0]["path"] if folders else "") or "")
-        repo = _norm(raw_repo) if raw_repo else ""
+        repo = _norm_c(raw_repo) if raw_repo else ""
         if not slug and not repo:
             continue
         slug = slug or project_slug(repo)
@@ -379,7 +443,8 @@ def _build_project_index(
             except (OSError, ValueError):
                 pass
 
-        # 2. taken-in.json (tracks every Claude/Codex/pi PM transcript ingested into conversation.jsonl)
+        # 2. taken-in.json (auxiliary: tracks Claude/Codex/pi PM transcripts ingested into conversation.jsonl;
+        #    never overrides worker/codex_exec openings or explicit task sessions)
         taken_in = proj_files.taken_in
         if taken_in.is_file():
             try:
@@ -387,19 +452,27 @@ def _build_project_index(
                 files_map = ti_data.get("files") if isinstance(ti_data, dict) else None
                 if isinstance(files_map, dict):
                     for tpath in files_map.keys():
-                        _add_pm_path_and_sid(pinfo, tpath, agy_cids=agy_cids, all_pm_sids=all_pm_sids, all_pm_paths=all_pm_paths)
+                        _add_pm_path_and_sid(
+                            pinfo, tpath, agy_cids=agy_cids, all_pm_sids=all_pm_sids,
+                            all_pm_paths=all_pm_paths, auxiliary=True,
+                        )
             except (OSError, ValueError):
                 pass
 
-        # 3. pm-turn.json (current PM session_id)
+        # 3. pm-turn.json (auxiliary: current PM session_id; constrained by recorded agent_kind when present)
         pm_turn = proj_files.root / "pm-turn.json"
         if pm_turn.is_file():
             try:
                 pt_data = json.loads(pm_turn.read_text(encoding="utf-8"))
                 pt_sess = pt_data.get("session") if isinstance(pt_data, dict) else None
                 if isinstance(pt_sess, dict):
-                    pt_agy = str(pt_sess.get("agent_kind") or "").lower() in ("agy", "antigravity")
-                    _add_pm_sid(pinfo, pt_sess.get("session_id"), agy_cids=agy_cids, all_pm_sids=all_pm_sids, is_agy=pt_agy)
+                    raw_kind = str(pt_sess.get("agent_kind") or "").strip().lower()
+                    norm_kind = {"antigravity": "agy", "claude-code": "claude"}.get(raw_kind, raw_kind)
+                    pt_kind = norm_kind if norm_kind in AGENT_ORDER else ""
+                    _add_pm_sid(
+                        pinfo, pt_sess.get("session_id"), agy_cids=agy_cids, all_pm_sids=all_pm_sids,
+                        is_agy=(pt_kind == "agy"), auxiliary=True, expected_kind=pt_kind,
+                    )
             except (OSError, ValueError):
                 pass
 
@@ -427,12 +500,11 @@ def _build_project_index(
             pq_cwd_raw = str(pq.get("cwd") or "").strip()
             if not pq_cwd_raw:
                 continue
-            pq_cwd_norm = _norm(pq_cwd_raw)
+            pq_cwd_norm = _norm_c(pq_cwd_raw)
             for cand in (pq_cwd_norm, pq_cwd_raw):
-                if cand and cand not in scopes:
-                    scopes.append(cand)
-                if cand and cand not in wt_homes:
-                    wt_homes.append(cand)
+                if cand:
+                    _add_scope(cand)
+                    _add_wt_home(cand)
             if pq_cwd_norm:
                 promoted_quick_cwds[pq_cwd_norm] = slug
 
@@ -440,7 +512,7 @@ def _build_project_index(
         if not isinstance(t, dict):
             continue
         t_slug = str(t.get("project_slug") or "").strip()
-        repo = _norm(t.get("repo"))
+        repo = _norm_c(t.get("repo"))
         owners = repo_to_slugs.get(repo, []) if repo else []
         slug = t_slug or (owners[0] if len(owners) == 1 else (project_slug(repo) if repo else ""))
         if slug:
@@ -457,24 +529,22 @@ def _build_project_index(
                 pinfo["last_active_ts"] = ts_val
         for pkey in ("worktree", "in_place"):
             raw_wp = str(t.get(pkey) or "")
-            wp = _norm(raw_wp)
-            if wp:
-                scopes.append(wp)
             if raw_wp:
-                scopes.append(raw_wp)
+                wp = _norm_c(raw_wp)
+                _add_scope(wp)
+                _add_scope(raw_wp)
         sess = t.get("session")
         if isinstance(sess, dict) and sess.get("kind") == "agy" and sess.get("id"):
             agy_cids.add(str(sess["id"]))
 
     qs_list = load_all_sessions(ctx.home) if quick_sessions is None else quick_sessions
     quick_root_raw = str(ctx.home.quick)
-    quick_root_norm = _norm(quick_root_raw)
+    quick_root_norm = _norm_c(quick_root_raw)
     if qs_list or ctx.home.quick.is_dir():
         for cand in (quick_root_norm, quick_root_raw):
-            if cand and cand not in scopes:
-                scopes.append(cand)
-            if cand and cand not in wt_homes:
-                wt_homes.append(cand)
+            if cand:
+                _add_scope(cand)
+                _add_wt_home(cand)
 
     sid_to_quick: dict[str, dict[str, Any]] = {}
     path_to_quick: dict[str, dict[str, Any]] = {}
@@ -506,12 +576,11 @@ def _build_project_index(
         if not isinstance(qs, dict):
             continue
         q_cwd_raw = str(qs.get("cwd") or "").strip()
-        q_cwd_norm = _norm(q_cwd_raw) if q_cwd_raw else ""
+        q_cwd_norm = _norm_c(q_cwd_raw) if q_cwd_raw else ""
         for cand in (q_cwd_norm, q_cwd_raw):
-            if cand and cand not in scopes:
-                scopes.append(cand)
-            if cand and cand not in wt_homes:
-                wt_homes.append(cand)
+            if cand:
+                _add_scope(cand)
+                _add_wt_home(cand)
         is_qs_agy = str(qs.get("kind") or "").lower() in ("agy", "antigravity")
         promo_slug = str(qs.get("promoted_to") or "").strip()
         if promo_slug and promo_slug in projects:
@@ -541,7 +610,7 @@ def _build_project_index(
             if sid and sid not in all_pm_sids:
                 sid_to_quick[sid] = qs
             if raw_p:
-                norm_rp = _norm(raw_p)
+                norm_rp = _norm_c(raw_p)
                 if norm_rp and norm_rp not in all_pm_paths:
                     path_to_quick[norm_rp] = qs
                 if raw_p not in all_pm_paths:
@@ -577,6 +646,9 @@ def _attribute_files(
     }
     sid_to_pm: dict[str, dict[str, Any]] = {}
     path_to_pm: dict[str, dict[str, Any]] = {}
+    aux_sid_to_pm: dict[str, dict[str, Any]] = {}
+    aux_path_to_pm: dict[str, dict[str, Any]] = {}
+    aux_sid_kind: dict[str, str] = {}
     repo_set: set[str] = set()
     wt_home_set: set[str] = set()
     repo_owners: dict[str, list[str]] = defaultdict(list)
@@ -598,13 +670,33 @@ def _attribute_files(
             sid_to_pm[sid] = pinfo
         for pm_p in pinfo.get("pm_paths") or ():
             path_to_pm[pm_p] = pinfo
+        for sid in pinfo.get("aux_pm_sids") or ():
+            aux_sid_to_pm[sid] = pinfo
+        for pm_p in pinfo.get("aux_pm_paths") or ():
+            aux_path_to_pm[pm_p] = pinfo
+        for sid, kind in (pinfo.get("aux_pm_sid_kinds") or {}).items():
+            if kind:
+                aux_sid_kind[sid] = kind
 
     unambiguous_repo_owner: dict[str, str] = {
         rr: owners[0] for rr, owners in repo_owners.items() if len(owners) == 1
     }
 
+    norm_cache: dict[str, str] = {}
+
+    def _norm_cached(val: Any) -> str:
+        if not val:
+            return ""
+        s = str(val)
+        hit = norm_cache.get(s)
+        if hit is None:
+            hit = _norm(s)
+            norm_cache[s] = hit
+        return hit
+
     sid_to_task: dict[str, dict[str, Any]] = {}
-    workdir_tasks: list[tuple[str, dict[str, Any]]] = []
+    workdir_by_path: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
+    wd_seq = 0
     for t in tasks:
         if not isinstance(t, dict) or not t.get("id"):
             continue
@@ -615,13 +707,15 @@ def _attribute_files(
         for old_sid in t.get("prior_sessions") or []:
             if isinstance(old_sid, str) and old_sid and old_sid not in sid_to_task and old_sid not in sid_to_pm:
                 sid_to_task[old_sid] = t
-        wt = _norm(t.get("worktree"))
+        wt = _norm_cached(t.get("worktree"))
         if wt and wt not in repo_set:
-            workdir_tasks.append((wt, t))
-        ip = _norm(t.get("in_place"))
+            workdir_by_path[wt].append((wd_seq, t))
+            wd_seq += 1
+        ip = _norm_cached(t.get("in_place"))
         # Only match dedicated subdirs by cwd; main-repo in_place tasks match via session.id or opening_task_hint
         if ip and ip not in repo_set:
-            workdir_tasks.append((ip, t))
+            workdir_by_path[ip].append((wd_seq, t))
+            wd_seq += 1
 
     def _pm_attr(pinfo: dict[str, Any], agent: str) -> dict[str, Any]:
         return {
@@ -664,7 +758,7 @@ def _attribute_files(
         is_review = bool(rev_of and rev_of in by_id)
         parent_t = by_id[rev_of] if is_review else t
         explicit_slug = str(parent_t.get("project_slug") or t.get("project_slug") or "").strip()
-        repo = _norm(parent_t.get("repo") or t.get("repo"))
+        repo = _norm_cached(parent_t.get("repo") or t.get("repo"))
         if explicit_slug:
             slug = explicit_slug
         elif repo and repo in unambiguous_repo_owner:
@@ -688,30 +782,53 @@ def _attribute_files(
             "is_review": is_review,
         }
 
+    def _workdir_hits(cwd: str) -> list[dict[str, Any]]:
+        if not cwd or not workdir_by_path:
+            return []
+        hits: list[tuple[int, dict[str, Any]]] = []
+        cur = cwd
+        while cur:
+            bucket = workdir_by_path.get(cur)
+            if bucket:
+                hits.extend(bucket)
+            head, sep, _ = cur.rpartition("/")
+            if not sep:
+                break
+            cur = head if head else ("/" if cur != "/" else "")
+        if len(hits) > 1:
+            hits.sort(key=lambda item: item[0])
+        return [t for _, t in hits]
+
+    in_wt_cache: dict[str, bool] = {}
+
     def _in_any_worktree(cwd: str) -> bool:
         if not cwd:
             return False
-        for wh in wt_home_set:
-            if _fast_in_scope(cwd, wh):
-                return True
-        for wp, _ in workdir_tasks:
-            if _fast_in_scope(cwd, wp):
-                return True
-        return False
+        hit = in_wt_cache.get(cwd)
+        if hit is not None:
+            return hit
+        res = any(_fast_in_scope(cwd, wh) for wh in wt_home_set)
+        if not res and workdir_by_path:
+            cur = cwd
+            while cur:
+                if cur in workdir_by_path:
+                    res = True
+                    break
+                head, sep, _ = cur.rpartition("/")
+                if not sep:
+                    break
+                cur = head if head else ("/" if cur != "/" else "")
+        in_wt_cache[cwd] = res
+        return res
 
-    norm_cache: dict[str, str] = {}
     out: dict[str, dict[str, Any]] = {}
     sid_to_attr: dict[str, dict[str, Any]] = {}
     deferred: list[tuple[dict[str, Any], str]] = []
 
-    def _norm_cached(val: str) -> str:
-        if val not in norm_cache:
-            norm_cache[val] = _norm(val)
-        return norm_cache[val]
-
     def _fallback_attr(pinfo: dict[str, Any], agent: str, role: str) -> dict[str, Any]:
         if role == "pm":
             return _pm_attr(pinfo, agent)
+        clean_role = "session" if role == "codex_exec" else (role or "session")
         return {
             "agent": agent,
             "slug": pinfo["slug"],
@@ -721,7 +838,7 @@ def _attribute_files(
             "task_num": 0,
             "task_title": f"{pinfo['project']} · Ad-hoc",
             "task_status": "adhoc",
-            "role": role or "session",
+            "role": clean_role,
             "is_review": False,
         }
 
@@ -780,7 +897,9 @@ def _attribute_files(
                 return projects[p_slug]
         return None
 
-    # Pass 1: direct attribution (PM registry -> task session -> promoted quick -> quick -> PM opening -> task hint -> worktree)
+    non_pm_roles = frozenset({"worker", "helper", "reviewer", "codex_exec"})
+
+    # Pass 1: direct attribution (strong PM registry -> task session -> aux PM registry -> promoted quick -> quick -> PM opening -> task hint -> worktree)
     for f in files_rows:
         p_str = f["path"]
         norm_p = _norm_cached(p_str)
@@ -790,22 +909,24 @@ def _attribute_files(
         cwd = _norm_cached(f["cwd"])
         role = f["opening_role"]
         hint = f["opening_task_hint"]
+        pm_eligible = (role not in non_pm_roles) and not _in_any_worktree(cwd)
 
-        # 1. Exact PM path or PM session id (current, retired, agy-transcript, taken-in, previous, pm-turn)
-        matched_pm = (
-            path_to_pm.get(norm_p)
-            or path_to_pm.get(p_str)
-            or sid_to_pm.get(sid)
-            or (sid_to_pm.get(parent_sid) if parent_sid else None)
-        )
-        if matched_pm is not None:
-            attr = _pm_attr(matched_pm, agent)
-            out[p_str] = attr
-            if sid:
-                sid_to_attr[sid] = attr
-            continue
+        # 1. Strong PM registry (pms/*.json current/retired/previous/endpoint, agy-transcript.json, seat.json)
+        if pm_eligible:
+            matched_pm = (
+                path_to_pm.get(norm_p)
+                or path_to_pm.get(p_str)
+                or sid_to_pm.get(sid)
+                or (sid_to_pm.get(parent_sid) if parent_sid else None)
+            )
+            if matched_pm is not None:
+                attr = _pm_attr(matched_pm, agent)
+                out[p_str] = attr
+                if sid:
+                    sid_to_attr[sid] = attr
+                continue
 
-        # 2. Exact session id / parent session id match on a task
+        # 2. Exact session id / parent session id match on a task (beats auxiliary PM files)
         matched_task = sid_to_task.get(sid) or (sid_to_task.get(parent_sid) if parent_sid else None)
         if matched_task is not None:
             attr = _task_attr(matched_task, role, agent)
@@ -813,6 +934,31 @@ def _attribute_files(
             if sid:
                 sid_to_attr[sid] = attr
             continue
+
+        # 2.2 Auxiliary PM registry (taken-in.json, pm-turn.json): never overrides worker/codex_exec or mismatched agent_kind
+        if pm_eligible:
+            expected_kind = aux_sid_kind.get(sid, "")
+            aux_pm = None
+            if not (expected_kind and expected_kind != agent):
+                aux_pm = aux_path_to_pm.get(norm_p) or aux_path_to_pm.get(p_str)
+            if aux_pm is None:
+                for cand_sid in (sid, parent_sid):
+                    if not cand_sid:
+                        continue
+                    cand_p = aux_sid_to_pm.get(cand_sid)
+                    if cand_p is None:
+                        continue
+                    cand_kind = aux_sid_kind.get(cand_sid, "")
+                    if cand_kind and cand_kind != agent:
+                        continue
+                    aux_pm = cand_p
+                    break
+            if aux_pm is not None:
+                attr = _pm_attr(aux_pm, agent)
+                out[p_str] = attr
+                if sid:
+                    sid_to_attr[sid] = attr
+                continue
 
         # 2.5 Promoted QuickSession sandbox cwd -> attribute directly to target project (zero double-counting)
         promo_proj = _promoted_quick_project(cwd)
@@ -863,7 +1009,7 @@ def _attribute_files(
 
         # 5. Dedicated worktree / non-repo in_place match
         if cwd and role != "pm":
-            wt_hits = [t for wp, t in workdir_tasks if _fast_in_scope(cwd, wp)]
+            wt_hits = _workdir_hits(cwd)
             if wt_hits:
                 if role == "reviewer":
                     rev_hits = [t for t in wt_hits if t.get("review_of")]
@@ -996,14 +1142,14 @@ def _build_slice(
 
     filtered = [r for r in rows if r["hour_epoch"] >= start_ep]
 
-    tot_in = tot_out = tot_cr = tot_cw = tot_calls = tot_errs = 0
+    tot_in = tot_out = tot_cr = tot_cw = tot_calls = tot_errs = tot_weighted = 0
     tot_cost = tot_save = 0.0
     sessions: set[str] = set()
     task_ids: set[str] = set()
     agent_prompt: dict[str, int] = _empty_agent_map()
     agent_cr: dict[str, int] = _empty_agent_map()
 
-    pm_in = pm_out = pm_cr = pm_cw = pm_calls = pm_errs = 0
+    pm_in = pm_out = pm_cr = pm_cw = pm_calls = pm_errs = pm_weighted = 0
     pm_cost = pm_save = 0.0
     pm_sessions: set[str] = set()
     pm_agents: set[str] = set()
@@ -1017,7 +1163,9 @@ def _build_slice(
             "start_epoch": s,
             "end_epoch": e,
             "total_tokens": 0,
+            "weighted_tokens": 0,
             "cost_usd": 0.0,
+            "estimated_cost_usd": 0.0,
             "requests": 0,
             "errors": 0,
             "by_agent_tokens": _empty_agent_map(),
@@ -1040,6 +1188,7 @@ def _build_slice(
             "sessions": set(),
             "tasks": set(),
             "total_tokens": 0,
+            "weighted_tokens": 0,
             "input_tokens": 0,
             "output_tokens": 0,
             "cache_read_tokens": 0,
@@ -1048,6 +1197,7 @@ def _build_slice(
             "cost_usd": 0.0,
             "cache_savings_usd": 0.0,
             "pm_tokens": 0,
+            "pm_weighted_tokens": 0,
             "pm_cost_usd": 0.0,
             "pm_requests": 0,
             "pm_sessions": set(),
@@ -1088,6 +1238,15 @@ def _build_slice(
             explicit_usd=r["explicit_usd"],
             custom_pricing=custom_pricing,
         )
+        w_tok = estimate_weighted_tokens(
+            model,
+            input_tok=in_tok,
+            output_tok=out_tok,
+            cache_read_tok=cr_tok,
+            cache_write_5m_tok=cw5,
+            cache_write_1h_tok=cw1,
+            custom_pricing=custom_pricing,
+        )
 
         tot_in += in_tok
         tot_out += out_tok
@@ -1095,6 +1254,7 @@ def _build_slice(
         tot_cw += cw_tok
         tot_calls += calls
         tot_errs += errs
+        tot_weighted += w_tok
         tot_cost += cost
         tot_save += save
         sessions.add(r["path"])
@@ -1108,6 +1268,7 @@ def _build_slice(
             pm_cw += cw_tok
             pm_calls += calls
             pm_errs += errs
+            pm_weighted += w_tok
             pm_cost += cost
             pm_save += save
             pm_sessions.add(r["path"])
@@ -1117,6 +1278,7 @@ def _build_slice(
             if pba is None:
                 pba = {
                     "total_tokens": 0,
+                    "weighted_tokens": 0,
                     "input_tokens": 0,
                     "output_tokens": 0,
                     "cache_read_tokens": 0,
@@ -1130,6 +1292,7 @@ def _build_slice(
                 }
                 pm_by_agent[agent] = pba
             pba["total_tokens"] += tok_sum
+            pba["weighted_tokens"] += w_tok
             pba["input_tokens"] += in_tok
             pba["output_tokens"] += out_tok
             pba["cache_read_tokens"] += cr_tok
@@ -1149,6 +1312,7 @@ def _build_slice(
         b = _find_bucket(r["hour_epoch"])
         if b is not None:
             b["total_tokens"] += tok_sum
+            b["weighted_tokens"] += w_tok
             b["cost_usd"] += cost
             b["requests"] += calls
             b["errors"] += errs
@@ -1170,6 +1334,7 @@ def _build_slice(
                 "requests": 0,
                 "errors": 0,
                 "total_tokens": 0,
+                "weighted_tokens": 0,
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cache_read_tokens": 0,
@@ -1178,6 +1343,7 @@ def _build_slice(
                 "cost_usd": 0.0,
                 "cache_savings_usd": 0.0,
                 "pm_tokens": 0,
+                "pm_weighted_tokens": 0,
                 "pm_cost_usd": 0.0,
                 "pm_requests": 0,
             }
@@ -1185,6 +1351,7 @@ def _build_slice(
         ma["requests"] += calls
         ma["errors"] += errs
         ma["total_tokens"] += tok_sum
+        ma["weighted_tokens"] += w_tok
         ma["input_tokens"] += in_tok
         ma["output_tokens"] += out_tok
         ma["cache_read_tokens"] += cr_tok
@@ -1193,6 +1360,7 @@ def _build_slice(
         ma["cache_savings_usd"] += save
         if is_pm_row:
             ma["pm_tokens"] += tok_sum
+            ma["pm_weighted_tokens"] += w_tok
             ma["pm_cost_usd"] += cost
             ma["pm_requests"] += calls
 
@@ -1212,6 +1380,7 @@ def _build_slice(
                 "requests": 0,
                 "errors": 0,
                 "total_tokens": 0,
+                "weighted_tokens": 0,
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cache_read_tokens": 0,
@@ -1238,6 +1407,7 @@ def _build_slice(
         ta["requests"] += calls
         ta["errors"] += errs
         ta["total_tokens"] += tok_sum
+        ta["weighted_tokens"] += w_tok
         ta["input_tokens"] += in_tok
         ta["output_tokens"] += out_tok
         ta["cache_read_tokens"] += cr_tok
@@ -1271,6 +1441,7 @@ def _build_slice(
             if tid and not tid.startswith("pm:") and not tid.startswith("other:"):
                 aa["tasks"].add(tid)
             aa["total_tokens"] += tok_sum
+            aa["weighted_tokens"] += w_tok
             aa["input_tokens"] += in_tok
             aa["output_tokens"] += out_tok
             aa["cache_read_tokens"] += cr_tok
@@ -1279,6 +1450,7 @@ def _build_slice(
             aa["cache_savings_usd"] += save
             if is_pm_row:
                 aa["pm_tokens"] += tok_sum
+                aa["pm_weighted_tokens"] += w_tok
                 aa["pm_cost_usd"] += cost
                 aa["pm_requests"] += calls
                 aa["pm_sessions"].add(r["path"])
@@ -1300,12 +1472,16 @@ def _build_slice(
     by_model = []
     for ma in sorted(model_agg.values(), key=lambda x: (x["total_tokens"], x["cost_usd"]), reverse=True)[:TOP_MODELS_CAP]:
         m_prompt = ma["input_tokens"] + ma["cache_read_tokens"] + ma["cache_write_tokens"]
+        m_cost = round(ma["cost_usd"], 4)
+        m_pm_cost = round(ma["pm_cost_usd"], 4)
         by_model.append({
             **ma,
             "cache_hit_rate": round(ma["cache_read_tokens"] / m_prompt, 4) if m_prompt > 0 else 0.0,
-            "cost_usd": round(ma["cost_usd"], 4),
+            "cost_usd": m_cost,
+            "estimated_cost_usd": m_cost,
             "cache_savings_usd": round(max(0.0, ma["cache_savings_usd"]), 4),
-            "pm_cost_usd": round(ma["pm_cost_usd"], 4),
+            "pm_cost_usd": m_pm_cost,
+            "pm_estimated_cost_usd": m_pm_cost,
         })
 
     sorted_tasks = sorted(task_agg.values(), key=lambda x: (x["total_tokens"], x["cost_usd"]), reverse=True)
@@ -1319,6 +1495,7 @@ def _build_slice(
 
     by_task = []
     for ta in picked_tasks:
+        t_cost = round(ta["cost_usd"], 4)
         by_task.append({
             "id": ta["id"],
             "number": ta["number"],
@@ -1333,13 +1510,15 @@ def _build_slice(
             "requests": ta["requests"],
             "errors": ta["errors"],
             "total_tokens": ta["total_tokens"],
+            "weighted_tokens": ta["weighted_tokens"],
             "input_tokens": ta["input_tokens"],
             "output_tokens": ta["output_tokens"],
             "cache_read_tokens": ta["cache_read_tokens"],
             "cache_write_tokens": ta["cache_write_tokens"],
             "work_tokens": ta["work_tokens"],
             "review_tokens": ta["review_tokens"],
-            "cost_usd": round(ta["cost_usd"], 4),
+            "cost_usd": t_cost,
+            "estimated_cost_usd": t_cost,
             "work_cost_usd": round(ta["work_cost_usd"], 4),
             "review_cost_usd": round(ta["review_cost_usd"], 4),
             "cache_savings_usd": round(max(0.0, ta["cache_savings_usd"]), 4),
@@ -1364,6 +1543,8 @@ def _build_slice(
     for a in AGENT_ORDER:
         aa = agent_agg[a]
         ap = aa["input_tokens"] + aa["cache_read_tokens"] + aa["cache_write_tokens"]
+        a_cost = round(aa["cost_usd"], 4)
+        a_pm_cost = round(aa["pm_cost_usd"], 4)
         by_agent.append({
             "agent": a,
             "label": aa["label"],
@@ -1372,16 +1553,20 @@ def _build_slice(
             "sessions": len(aa["sessions"]),
             "tasks": len(aa["tasks"]),
             "total_tokens": aa["total_tokens"],
+            "weighted_tokens": aa["weighted_tokens"],
             "input_tokens": aa["input_tokens"],
             "output_tokens": aa["output_tokens"],
             "cache_read_tokens": aa["cache_read_tokens"],
             "cache_write_tokens": aa["cache_write_tokens"],
             "cache_write_available": aa["cache_write_available"],
             "cache_hit_rate": round(aa["cache_read_tokens"] / ap, 4) if ap > 0 else 0.0,
-            "cost_usd": round(aa["cost_usd"], 4),
+            "cost_usd": a_cost,
+            "estimated_cost_usd": a_cost,
             "cache_savings_usd": round(max(0.0, aa["cache_savings_usd"]), 4),
             "pm_tokens": aa["pm_tokens"],
-            "pm_cost_usd": round(aa["pm_cost_usd"], 4),
+            "pm_weighted_tokens": aa["pm_weighted_tokens"],
+            "pm_cost_usd": a_pm_cost,
+            "pm_estimated_cost_usd": a_pm_cost,
             "pm_requests": aa["pm_requests"],
             "pm_sessions": len(aa["pm_sessions"]),
         })
@@ -1392,8 +1577,10 @@ def _build_slice(
         if pba is None:
             continue
         pp = pba["input_tokens"] + pba["cache_read_tokens"] + pba["cache_write_tokens"]
+        pba_cost = round(pba["cost_usd"], 4)
         pm_by_agent_out[a] = {
             "total_tokens": pba["total_tokens"],
+            "weighted_tokens": pba["weighted_tokens"],
             "input_tokens": pba["input_tokens"],
             "output_tokens": pba["output_tokens"],
             "cache_read_tokens": pba["cache_read_tokens"],
@@ -1402,14 +1589,17 @@ def _build_slice(
             "requests": pba["requests"],
             "errors": pba["errors"],
             "sessions": len(pba["sessions"]),
-            "cost_usd": round(pba["cost_usd"], 4),
+            "cost_usd": pba_cost,
+            "estimated_cost_usd": pba_cost,
             "cache_savings_usd": round(max(0.0, pba["cache_savings_usd"]), 4),
             "cache_hit_rate": round(pba["cache_read_tokens"] / pp, 4) if pp > 0 else 0.0,
             "models": sorted(pba["models"]),
         }
 
+    pm_cost_rounded = round(pm_cost, 4)
     pm_summary = {
         "total_tokens": pm_tok,
+        "weighted_tokens": pm_weighted,
         "input_tokens": pm_in,
         "output_tokens": pm_out,
         "cache_read_tokens": pm_cr,
@@ -1418,7 +1608,8 @@ def _build_slice(
         "requests": pm_calls,
         "errors": pm_errs,
         "sessions": len(pm_sessions),
-        "cost_usd": round(pm_cost, 4),
+        "cost_usd": pm_cost_rounded,
+        "estimated_cost_usd": pm_cost_rounded,
         "cache_savings_usd": round(max(0.0, pm_save), 4),
         "cache_hit_rate": round(pm_hit_rate, 4),
         "share": round(pm_tok / tot_tok, 4) if tot_tok > 0 else 0.0,
@@ -1428,17 +1619,21 @@ def _build_slice(
     }
 
     for b in buckets_data:
-        b["cost_usd"] = round(b["cost_usd"], 4)
+        b_cost = round(b["cost_usd"], 4)
+        b["cost_usd"] = b_cost
+        b["estimated_cost_usd"] = b_cost
         b["advisor_cost"] = round(b["advisor_cost"], 4)
         b["by_agent_tokens"] = {k: v for k, v in b["by_agent_tokens"].items() if v > 0}
         b["by_agent_cost"] = {k: round(v, 4) for k, v in b["by_agent_cost"].items() if v > 0}
         b["by_agent_requests"] = {k: v for k, v in b["by_agent_requests"].items() if v > 0}
 
+    tot_cost_rounded = round(tot_cost, 4)
     return {
         "range": range_name,
         "bucket_mode": bucket_mode,
         "kpi": {
             "total_tokens": tot_tok,
+            "weighted_tokens": tot_weighted,
             "input_tokens": tot_in,
             "output_tokens": tot_out,
             "cache_read_tokens": tot_cr,
@@ -1448,11 +1643,14 @@ def _build_slice(
             "errors": tot_errs,
             "tasks": len(task_ids),
             "sessions": len(sessions),
-            "cost_usd": round(tot_cost, 4),
+            "cost_usd": tot_cost_rounded,
+            "estimated_cost_usd": tot_cost_rounded,
             "cache_savings_usd": round(max(0.0, tot_save), 4),
             "cache_hit_rate": round(hit_rate, 4),
             "pm_tokens": pm_tok,
-            "pm_cost_usd": round(pm_cost, 4),
+            "pm_weighted_tokens": pm_weighted,
+            "pm_cost_usd": pm_cost_rounded,
+            "pm_estimated_cost_usd": pm_cost_rounded,
             "pm_requests": pm_calls,
             "pm_sessions": len(pm_sessions),
             "by_agent_hit_rate": {k: round(v, 4) for k, v in by_agent_hit.items()},
@@ -1490,7 +1688,7 @@ def token_analytics(
 
     reg_mod = ProjectRegistry(ctx)
     regs = reg_mod.pm_records()
-    tasks = Ledger(ctx).raw_tasks()
+    tasks = Ledger(ctx).raw_tasks(readonly=True)
     projects_meta, scopes, wt_homes, agy_cids, pm_sids, pm_paths, quick_meta = _build_project_index(ctx, regs, tasks)
 
     target_slug = ""
@@ -1601,28 +1799,35 @@ def cmd_tokens(a: Any, ctx: Context | None = None) -> None:
     sl = data["projects"][scope_key]["ranges"][rng]
     kpi = sl["kpi"]
     ctx.out.line(
-        f"tokens ({data['scope']}, {rng}): {_fmt_tokens(kpi['total_tokens'])} "
-        f"[in {_fmt_tokens(kpi['input_tokens'])}, out {_fmt_tokens(kpi['output_tokens'])}, "
-        f"cache {_fmt_tokens(kpi['cache_read_tokens'] + kpi['cache_write_tokens'])}] | "
-        f"{kpi['requests']} reqs | ${kpi['cost_usd']:.2f} (saved ${kpi['cache_savings_usd']:.2f}) | "
+        f"tokens ({data['scope']}, {rng}): ${kpi['estimated_cost_usd']:.2f} "
+        f"(weighted {_fmt_tokens(kpi['weighted_tokens'])}, raw {_fmt_tokens(kpi['total_tokens'])}: "
+        f"in {_fmt_tokens(kpi['input_tokens'])}, out {_fmt_tokens(kpi['output_tokens'])}, "
+        f"cache {_fmt_tokens(kpi['cache_read_tokens'] + kpi['cache_write_tokens'])}) | "
+        f"{kpi['requests']} reqs | saved ${kpi['cache_savings_usd']:.2f} | "
         f"{kpi['cache_hit_rate'] * 100:.1f}% hit ({data['scan_ms']}ms)"
     )
     pm_info = sl.get("pm") or {}
     if pm_info.get("total_tokens", 0) > 0:
         pm_models_txt = f" | {', '.join(pm_info.get('models', [])[:2])}" if pm_info.get("models") else ""
         ctx.out.line(
-            f"  - PM: {_fmt_tokens(pm_info['total_tokens'])} "
-            f"[in {_fmt_tokens(pm_info['input_tokens'])}, out {_fmt_tokens(pm_info['output_tokens'])}, "
-            f"cache {_fmt_tokens(pm_info['cache_read_tokens'] + pm_info['cache_write_tokens'])}] | "
-            f"{pm_info['requests']} reqs ({pm_info['sessions']} sess) | ${pm_info['cost_usd']:.2f} | "
+            f"  - PM: ${pm_info['estimated_cost_usd']:.2f} "
+            f"(weighted {_fmt_tokens(pm_info['weighted_tokens'])}, raw {_fmt_tokens(pm_info['total_tokens'])}: "
+            f"in {_fmt_tokens(pm_info['input_tokens'])}, out {_fmt_tokens(pm_info['output_tokens'])}, "
+            f"cache {_fmt_tokens(pm_info['cache_read_tokens'] + pm_info['cache_write_tokens'])}) | "
+            f"{pm_info['requests']} reqs ({pm_info['sessions']} sess) | "
             f"{pm_info['share'] * 100:.1f}% share{pm_models_txt}"
         )
     for row in sl["by_agent"]:
         if row["total_tokens"] > 0 or row["errors"] > 0:
-            pm_part = f" (PM {_fmt_tokens(row['pm_tokens'])})" if row.get("pm_tokens", 0) > 0 else ""
+            pm_part = (
+                f" (PM ${row['pm_estimated_cost_usd']:.2f} / {_fmt_tokens(row['pm_weighted_tokens'])}w)"
+                if row.get("pm_tokens", 0) > 0
+                else ""
+            )
             ctx.out.line(
-                f"  - {row['label']}: {_fmt_tokens(row['total_tokens'])}{pm_part} | "
-                f"{row['requests']} reqs | ${row['cost_usd']:.2f} | {row['cache_hit_rate'] * 100:.1f}% hit"
+                f"  - {row['label']}: ${row['estimated_cost_usd']:.2f} "
+                f"(weighted {_fmt_tokens(row['weighted_tokens'])}, raw {_fmt_tokens(row['total_tokens'])}){pm_part} | "
+                f"{row['requests']} reqs | {row['cache_hit_rate'] * 100:.1f}% hit"
             )
 
 

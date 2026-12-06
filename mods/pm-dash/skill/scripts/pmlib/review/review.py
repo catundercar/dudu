@@ -468,6 +468,7 @@ class Reviews:
                 if checkpoint:
                     checkpoint()
                 workspace = task_workspace_for(self.ctx, task)
+                self.ctx.agents.ensure_workspace_trusted(spec.kind, worktree, repo=task.get("repo") or None)
                 pane, failed = tui_tab_agent_for(self.ctx, workspace, worktree, name, spec.kind, argv)
                 workers.pool_started(spec, task["repo"])
                 if failed:
@@ -483,6 +484,8 @@ class Reviews:
                         raise fail("previous_effect_unverified")
                 if checkpoint:
                     checkpoint()
+                if not resume_terminal:
+                    self.ctx.agents.ensure_workspace_trusted(spec.kind, worktree, repo=task.get("repo") or None)
                 made = resume_terminal or self.ctx.hc.start_terminal(name, worktree, argv, review_placement_for(self.ctx, task),
                                                   **({"labels": ["operation=" + operation_id]} if operation_id else {}))
                 workers.pool_started(spec, task["repo"])
@@ -564,7 +567,7 @@ class Reviews:
                 delivery = {"checkpoint": checkpoint, "sender": sender}
             sent_ok = send_when_ready_for(self.ctx, pane[3:], sent.read_text(), tries=30, pause=2,
                                           strict=spec.kind in ("claude", "codex"), trust=worktree,
-                                          kind=spec.kind, seen=seen, **delivery)
+                                          kind=spec.kind, seen=seen, task_id=rid, **delivery)
             if seen.get("hook_review"):
                 workers._hold_hook_review(rid, pane[3:])
                 workers._deliver_later(task.get("repo"), slug=pslug)

@@ -244,9 +244,68 @@ def cmd_rotate(a: Any, ctx: Context | None = None) -> None:
         ctx.out.line(line)
 
 
+def _parse_seat_upgrade_args(a: Any) -> tuple[bool, bool, str, str, bool, bool, int]:
+    """Parse `pm.py seat upgrade|reload [--project P] [--repo R] [--force] [--wait-idle N] [--json]`
+    or `--upgrade|--reload` flags.
+
+    Returns `(is_upgrade_action, reload_only, repo, slug, force, use_json, wait_idle)`."""
+    raw_argv = list(getattr(a, "argv", None) or [])
+    upgrade_flag = bool(getattr(a, "upgrade", False))
+    reload_flag = bool(getattr(a, "reload", False))
+    action = raw_argv[0] if (raw_argv and raw_argv[0] in ("upgrade", "reload")) else ""
+    if not (upgrade_flag or reload_flag or action):
+        return False, False, str(getattr(a, "repo", ".") or "."), str(getattr(a, "slug", "") or ""), False, False, 0
+    repo = str(getattr(a, "repo", ".") or ".")
+    slug = str(getattr(a, "project", None) or getattr(a, "slug", "") or "").strip()
+    force = bool(getattr(a, "force", False))
+    use_json = bool(getattr(a, "json", False))
+    wait_idle = max(0, int(getattr(a, "wait_idle", 0) or 0))
+    if action:
+        sub_p = argparse.ArgumentParser(prog=f"pm.py seat {action}")
+        sub_p.add_argument("--project", default="")
+        sub_p.add_argument("--slug", default="")
+        sub_p.add_argument("--repo", default="")
+        sub_p.add_argument("--force", action="store_true")
+        sub_p.add_argument("--wait-idle", type=int, default=0)
+        sub_p.add_argument("--json", action="store_true")
+        parsed = sub_p.parse_args(raw_argv[1:])
+        if parsed.project or parsed.slug:
+            slug = str(parsed.project or parsed.slug).strip()
+        if parsed.repo:
+            repo = str(parsed.repo)
+        force = force or bool(parsed.force)
+        use_json = use_json or bool(parsed.json)
+        if parsed.wait_idle:
+            wait_idle = max(0, int(parsed.wait_idle))
+    reload_only = (action == "reload") or (reload_flag and not upgrade_flag and action != "upgrade")
+    return True, reload_only, repo, slug, force, use_json, wait_idle
+
+
 def cmd_seat(a: Any, ctx: Context | None = None) -> None:
-    """Run inside the project's fixed PM terminal and host one PM session after another across rotations."""
+    """Run inside the project's fixed PM terminal and host one PM session after another across rotations,
+    or smoothly upgrade/reload an existing PM seat (`pm.py seat upgrade|reload --project <slug>`)."""
     ctx = Context.from_env() if ctx is None else ctx
+    is_upgrade, reload_only, repo, slug, force, use_json, wait_idle = _parse_seat_upgrade_args(a)
+    if is_upgrade:
+        try:
+            up = ManagerSessions(ctx).upgrade_seat(
+                repo, slug=slug or None, force=force, reload_only=reload_only, wait_idle_s=float(wait_idle),
+            )
+        except PmError as err:
+            _exit_on_error(err)
+        if use_json:
+            ctx.out.line(json.dumps({
+                "ok": True,
+                "mode": up.mode,
+                "slug": up.slug,
+                "terminal": up.terminal,
+                "previous_terminal": up.previous_terminal,
+                "session_id": up.session_id,
+            }, ensure_ascii=False))
+            return
+        for line in up.lines:
+            ctx.out.line(line)
+        return
     try:
         res = ManagerSessions(ctx).seat(
             a.repo,
@@ -342,13 +401,20 @@ def register_manager_session_commands(sub):
     ro.add_argument("--profile", help="profile name from profiles / config.json for the new session (recovery ladder)")
     ro.add_argument("--transcript", help="the outgoing session's transcript (default: this session's)")
     ro.add_argument("--force", action="store_true", help="immediately end the outgoing session without waiting for idle (recovery)")
-    se = sub.add_parser("seat", help="run inside the project's fixed PM terminal and swap agent sessions across rotations")
+    se = sub.add_parser("seat", help="run inside the project's fixed PM terminal, or upgrade/reload an existing PM seat")
     se.add_argument("--repo", default=".")
+    se.add_argument("--project", default="", help="project slug for `seat upgrade|reload`")
     se.add_argument("--slug", default="", help="project identifier when it differs from the working folder name")
     se.add_argument("--kind", default="", help="agent kind for the initial session")
     se.add_argument("--prompt", default="", help="initial prompt for an agent that takes no CLI prompt argument")
     se.add_argument("--no-shell", action="store_true", help="compatibility flag (the PM seat always exits without a shell)")
-    se.add_argument("argv", nargs=argparse.REMAINDER, help="`--` followed by the initial PM agent command")
+    se.add_argument("--upgrade", action="store_true", help="upgrade/replace a stale or legacy PM seat while preserving its session")
+    se.add_argument("--reload", action="store_true", help="request a smooth session-preserving reload of the PM seat")
+    se.add_argument("--force", action="store_true", help="upgrade/reload immediately without waiting for idle")
+    se.add_argument("--wait-idle", type=int, default=0,
+                    help="wait up to N seconds for the PM to finish its current turn before replacing a legacy seat")
+    se.add_argument("--json", action="store_true", help="print upgrade/reload result as JSON")
+    se.add_argument("argv", nargs=argparse.REMAINDER, help="`--` followed by the initial PM agent command, or `upgrade|reload`")
     es_cmd = sub.add_parser("end-session", help="(run by rotate) end the outgoing PM session once its turn is over")
     es_cmd.add_argument("terminal")
     es_cmd.add_argument("--repo", default=".")

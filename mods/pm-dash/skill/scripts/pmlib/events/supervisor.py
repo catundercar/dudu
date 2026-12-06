@@ -16,11 +16,12 @@ import re
 import signal
 from typing import Any, Mapping
 
+from ..agents.base import HOOKED_KINDS
 from ..agents.turn_adapters import adapter_for
 from ..context import Context
 from ..home import project_slug
 from ..messaging.address import Endpoint, LogicalAddress, parse_legacy_endpoint, safe_endpoint_uid
-from ..messaging.envelope import P2_RESUME, P4_BATCH, Envelope, new_env_id, uses_user_anchor
+from ..messaging.envelope import P2_RESUME, P4_BATCH, Envelope, is_slash_command, new_env_id, uses_user_anchor
 from ..messaging.mailbox import MailboxItem, MailboxStore
 from ..messaging.principal import Principal
 from ..messaging.router import (
@@ -63,14 +64,40 @@ from .deliver import Delivery
 HEARTBEAT_STALE_MS = 10_000
 HEARTBEAT_INTERVAL_S = 3.0
 _BG_SHELL_MSG_RE = re.compile(r"(?:(\d+)\s+)?shells?\s+still\s+running\b", re.I)
+# {(beat_path_str, pid): (st_ino, st_size, last_touch_s)}
+_HEARTBEAT_CACHE: dict[tuple[str, int], tuple[int, int, float]] = {}
+_HEARTBEAT_CACHE_MAX = 128
 
 
-def touch_heartbeat(beat_path: Path, now_s: float, *, pid: int | None = None) -> None:
-    """Update `pm-turn.beat` mtime (and pid metadata if missing/changed) without rewriting large files."""
-    beat_path.parent.mkdir(parents=True, exist_ok=True)
+def touch_heartbeat(
+    beat_path: Path,
+    now_s: float,
+    *,
+    pid: int | None = None,
+    min_interval_s: float = 0.0,
+) -> None:
+    """Update `pm-turn.beat` mtime (and pid metadata if missing/changed) without rewriting large files.
+
+    When `min_interval_s > 0`, skips redundant `os.utime()`/reads if this PID already touched the same
+    inode within `min_interval_s` seconds, avoiding unnecessary FSEvents churn on frequent ticks.
+    """
     cur_pid = int(pid if pid is not None else os.getpid())
-    need_write = not beat_path.is_file()
-    if not need_write:
+    key = (str(beat_path), cur_pid)
+    try:
+        st = beat_path.stat()
+    except OSError:
+        st = None
+
+    cached = _HEARTBEAT_CACHE.get(key)
+    same_file = st is not None and cached is not None and cached[0] == st.st_ino and cached[1] == st.st_size
+    if same_file and min_interval_s > 0.0:
+        elapsed = now_s - cached[2]
+        if 0.0 <= elapsed < min_interval_s:
+            return
+
+    beat_path.parent.mkdir(parents=True, exist_ok=True)
+    need_write = st is None
+    if not need_write and not same_file:
         try:
             raw = json.loads(beat_path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict) or raw.get("pid") != cur_pid:
@@ -85,6 +112,13 @@ def touch_heartbeat(beat_path: Path, now_s: float, *, pid: int | None = None) ->
             )
     with contextlib.suppress(OSError):
         os.utime(beat_path, (now_s, now_s))
+    try:
+        st_after = beat_path.stat()
+        if key not in _HEARTBEAT_CACHE and len(_HEARTBEAT_CACHE) >= _HEARTBEAT_CACHE_MAX:
+            _HEARTBEAT_CACHE.pop(next(iter(_HEARTBEAT_CACHE)))
+        _HEARTBEAT_CACHE[key] = (st_after.st_ino, st_after.st_size, now_s)
+    except OSError:
+        _HEARTBEAT_CACHE.pop(key, None)
 
 
 def heartbeat_age_ms(beat_path: Path, now_ms: int) -> int | None:
@@ -333,6 +367,8 @@ class ProjectSupervisor:
         self._last_proc_probe_ms: int = 0
         self._last_proc_sig: tuple[Any, ...] | None = None
         self._last_incident_sig: tuple[Any, ...] | None = None
+        self._open_incident: dict[str, Any] | None = None
+        self._reconciled_dangling_incidents: bool = False
         self._logged_stall_turn_seq: int = 0
 
     def _transport_for(self, endpoint: Endpoint) -> Any:
@@ -340,21 +376,7 @@ class ProjectSupervisor:
             return self._transport
         return transport_for(self.ctx, endpoint)
 
-    def _sync_incident_row(self, state: Mapping[str, Any]) -> None:
-        inc = state.get("incident")
-        if not isinstance(inc, Mapping) or not inc.get("key"):
-            return
-        sig = (
-            str(inc.get("key") or ""),
-            str(inc.get("class") or ""),
-            str(inc.get("status") or ""),
-            int(inc.get("stage") or 0),
-            str(inc.get("step_name") or ""),
-            bool(inc.get("folded")),
-        )
-        if sig == self._last_incident_sig:
-            return
-        self._last_incident_sig = sig
+    def _record_incident_row(self, state: Mapping[str, Any], inc: Mapping[str, Any]) -> None:
         if not self.repo:
             return
         ep = record_endpoint({"session": state.get("session")}) if isinstance(state.get("session"), Mapping) else None
@@ -377,6 +399,69 @@ class ProjectSupervisor:
             suggested_profile=str(inc.get("suggested_profile") or ""),
             text=_format_incident_text(self.ctx, inc),
         )
+
+    def _reconcile_dangling_incidents(self, state: Mapping[str, Any]) -> None:
+        """Close any pre-existing open/recovering `pm-incident` rows in `conversation.jsonl` once the
+        coordinator is healthy idle with no active incident (e.g. left behind after a crash or older code)."""
+        if self._reconciled_dangling_incidents or not self.repo:
+            return
+        turn = state.get("turn") if isinstance(state.get("turn"), Mapping) else {}
+        inc = state.get("incident")
+        has_active_inc = isinstance(inc, Mapping) and str(inc.get("status") or "") in ("open", "recovering")
+        if str(turn.get("phase") or "idle") != "idle" or str(turn.get("health") or "ok") != "ok" or has_active_inc:
+            return
+        self._reconciled_dangling_incidents = True
+        latest_by_key: dict[str, Mapping[str, Any]] = {}
+        for ev in Conversation(self.ctx, self.repo).events():
+            if not isinstance(ev, Mapping):
+                continue
+            if ev.get("type") != "event" or (ev.get("source") != "pm-incident" and not ev.get("incident_id")):
+                continue
+            k = str(ev.get("key") or ev.get("incident_id") or "").strip()
+            if k:
+                latest_by_key[k] = ev
+        for k, ev in latest_by_key.items():
+            if str(ev.get("status") or "open") not in ("open", "recovering"):
+                continue
+            closed = {
+                "key": k,
+                "id": str(ev.get("incident_id") or ""),
+                "class": str(ev.get("incident_class") or ev.get("class") or "W2"),
+                "status": "resolved",
+                "stage": int(ev.get("stage") or 0),
+                "step_name": str(ev.get("step") or ""),
+                "folded": True,
+                "reason": str(ev.get("reason") or ""),
+                "error": str(ev.get("error") or ""),
+                "suggested_profile": str(ev.get("suggested_profile") or ""),
+            }
+            self._record_incident_row(state, closed)
+
+    def _sync_incident_row(self, state: Mapping[str, Any]) -> None:
+        inc = state.get("incident")
+        cur_key = str(inc.get("key") or "") if isinstance(inc, Mapping) else ""
+        if self._open_incident is not None and cur_key != str(self._open_incident.get("key") or ""):
+            closed = {**self._open_incident, "status": "resolved", "folded": True}
+            self._record_incident_row(state, closed)
+            self._open_incident = None
+            self._last_incident_sig = None
+        self._reconcile_dangling_incidents(state)
+        if not isinstance(inc, Mapping) or not cur_key:
+            return
+        status = str(inc.get("status") or "open")
+        sig = (
+            cur_key,
+            str(inc.get("class") or ""),
+            status,
+            int(inc.get("stage") or 0),
+            str(inc.get("step_name") or ""),
+            bool(inc.get("folded")),
+        )
+        if sig == self._last_incident_sig:
+            return
+        self._last_incident_sig = sig
+        self._record_incident_row(state, inc)
+        self._open_incident = dict(inc) if status in ("open", "recovering") else None
 
     def _emit_incident_alert(self, inc_or_act: Mapping[str, Any], now_ms: int, detail: str = "") -> None:
         alert = {
@@ -807,7 +892,11 @@ class ProjectSupervisor:
         observations, touch `pm-turn.beat`, and return `(reduced_state, next_due_seconds)`."""
         now_s = float(self.ctx.clock.time())
         now_ms = int(now_s * 1000)
-        touch_heartbeat(self.tracker.files.pm_turn_beat, now_s)
+        touch_heartbeat(
+            self.tracker.files.pm_turn_beat,
+            now_s,
+            min_interval_s=HEARTBEAT_INTERVAL_S * 0.8,
+        )
 
         ep = _endpoint_with_live(rec, info)
         term = ep.hc_target if ep is not None else str(rec.get("terminal") or "")
@@ -962,8 +1051,12 @@ class ProjectSupervisor:
         )
         if need_proc_probe and (now_ms - self._last_proc_probe_ms) >= 5_000:
             self._last_proc_probe_ms = now_ms
-            fg_stat = self.ctx.procs.foreground_tool_stat(info)
-            bg_cmds = self.ctx.procs.background_work(info)
+            probe_fn = getattr(self.ctx.procs, "probe_process_activity", None)
+            if callable(probe_fn):
+                fg_stat, bg_cmds = probe_fn(info)
+            else:
+                fg_stat = self.ctx.procs.foreground_tool_stat(info)
+                bg_cmds = self.ctx.procs.background_work(info)
             tool_pid = int(fg_stat.get("tool_pid") or 0)
             cmd = str(fg_stat.get("cmd") or "")
             cpu_ms = int(fg_stat.get("cpu_ms") or 0)
@@ -1044,7 +1137,7 @@ class EndpointDriver:
         self.tracker = TurnTracker(ctx, self.repo or self.slug)
         self._transport = transport
         self._router = router if router is not None else Router()
-        self._active: dict[str, tuple[MailboxItem, AsyncDeliverHandle, Endpoint, int, int, Any]] = {}
+        self._active: dict[str, tuple[MailboxItem, AsyncDeliverHandle, Endpoint, int, int, Any, dict[str, Any]]] = {}
         # Lease owner token of this driver: unique per driver, so an in-process `deliver_under_typist_lock`
         # (same pid) is still excluded while this driver's send is in flight.
         self._lease_owner = f"{os.getpid()}:driver:{os.urandom(4).hex()}"
@@ -1055,7 +1148,7 @@ class EndpointDriver:
 
     def cancel_stale_sends(self, current: Endpoint | None) -> bool:
         """Retire our outstanding hc send before a different session can use its mailbox/lease."""
-        for uid, (pending, handle, old, _, _, _) in list(self._active.items()):
+        for uid, (pending, handle, old, _, _, _, _) in list(self._active.items()):
             if current is not None and (uid, old.epoch) == (current.uid, current.epoch):
                 continue
             handle.cancel()
@@ -1085,6 +1178,7 @@ class EndpointDriver:
         attempt: int,
         now_ms: int,
         on_typed: Any = None,
+        extra_meta: Mapping[str, Any] | None = None,
     ) -> DeliverOutcome:
         env_id = item.envelope.env_id
         if outcome.status == "typed":
@@ -1111,6 +1205,9 @@ class EndpointDriver:
                 if callable(on_typed) and cur is not None:
                     on_typed(cur, outcome)
                 return outcome
+            final_meta = typed_meta(cur, outcome)
+            if extra_meta:
+                final_meta.update(extra_meta)
             typed_item = mailbox.transition(
                 env_id,
                 "typed",
@@ -1121,7 +1218,7 @@ class EndpointDriver:
                 target_endpoint_uid=endpoint.uid,
                 hold_reason="",
                 clear_intent=True,
-                meta=typed_meta(cur, outcome),
+                meta=final_meta,
             )
             if typed_item.state != "typed":
                 if callable(on_typed):
@@ -1203,6 +1300,63 @@ class EndpointDriver:
             else:
                 mailbox.clear_intent(item.envelope.env_id, now_ms=now_ms)
 
+    def _reap_stale_typed_batches(
+        self,
+        mailbox: MailboxStore,
+        endpoint: Endpoint,
+        state: Mapping[str, Any],
+        *,
+        now_ms: int,
+    ) -> None:
+        """Retire orphaned `typed` `event.batch` items once the coordinator is idle and later turns/batches moved past them."""
+        if not self.repo:
+            return
+        typed_batches = [
+            it for it in mailbox.active_items(("typed",))
+            if it.envelope.kind == "event.batch"
+            and (not it.target_endpoint_uid or it.target_endpoint_uid == endpoint.uid)
+        ]
+        if not typed_batches:
+            return
+        turn_cur = state.get("turn") if isinstance(state.get("turn"), Mapping) else {}
+        phase_cur = str(turn_cur.get("phase") or state.get("phase") or "idle")
+        if phase_cur != "idle" or incident_holds_batch(state):
+            return
+        lt = state.get("last_turn") if isinstance(state.get("last_turn"), Mapping) else {}
+        lt_ended = int(lt.get("ended_ms") or 0)
+        dlv = Delivery(self.ctx, self.repo, settle=0)
+        received_ranges: list[tuple[int, int]] | None = None
+        for item in typed_batches:
+            body = item.envelope.body if isinstance(item.envelope.body, Mapping) else {}
+            b_start, b_end = body.get("start"), body.get("end")
+            if not (
+                isinstance(b_start, int) and not isinstance(b_start, bool)
+                and isinstance(b_end, int) and not isinstance(b_end, bool)
+                and 0 <= b_start < b_end
+            ):
+                continue
+            typed_ms = int(item.typed_ms or item.updated_ms or 0)
+            stale = _stale_batch_reason(self.ctx, self.repo, item)
+            if stale == "events_superseded" and not (
+                lt_ended > typed_ms or (typed_ms > 0 and now_ms - typed_ms >= 30_000)
+            ):
+                stale = ""
+            if not stale and lt_ended > typed_ms:
+                if received_ranges is None:
+                    received_ranges = dlv.received_ranges()
+                if any(r_start >= b_end for r_start, _ in received_ranges):
+                    stale = "superseded_by_later_batch"
+            if not stale:
+                continue
+            mailbox.transition(
+                item.envelope.env_id,
+                "superseded",
+                now_ms=now_ms,
+                hold_reason=stale,
+                clear_intent=True,
+            )
+            dlv.advance_delivered(b_end)
+
     def _check_undelivered_alerts(
         self,
         mailbox: MailboxStore,
@@ -1267,6 +1421,7 @@ class EndpointDriver:
         ep_snap_override: EndpointSnapshot | None = None,
         on_typed: Any = None,
         on_undelivered_alert: Any = None,
+        passive_piggyback: tuple[int, int, str] | None = None,
     ) -> tuple[DeliverOutcome | None, float | None]:
         """Run one non-blocking single-typist pass on the project's PM endpoint."""
         rotation_hold = ep_snap_override.rotation_hold if ep_snap_override else ""
@@ -1305,7 +1460,7 @@ class EndpointDriver:
         try:
             if active_entry is not None:
                 # Our own send is in flight: poll it (even if the lease could not be renewed, settling types nothing).
-                pending_item, handle, act_ep, started_ms, attempt, act_on_typed = active_entry
+                pending_item, handle, act_ep, started_ms, attempt, act_on_typed, act_extra_meta = active_entry
                 act_env_id = pending_item.envelope.env_id
                 outcome = handle.poll()
                 if outcome is None:
@@ -1322,6 +1477,7 @@ class EndpointDriver:
                     settled = self._settle_deliver_outcome(
                         mailbox, item, act_ep, outcome, attempt=attempt, now_ms=now_ms,
                         on_typed=on_typed if callable(on_typed) else act_on_typed,
+                        extra_meta=act_extra_meta,
                     )
                     self.tracker.sync_mailbox_projection(now_ms)
                     if settled.status == "typed":
@@ -1333,6 +1489,9 @@ class EndpointDriver:
             if not rotation_hold:
                 self._reconcile_stale_intents(mailbox, ep, info, now_ms=now_ms)
             self._check_undelivered_alerts(mailbox, now_ms, on_undelivered_alert=on_undelivered_alert)
+            st_cur = self.tracker.read()
+            if not rotation_hold:
+                self._reap_stale_typed_batches(mailbox, ep, st_cur, now_ms=now_ms)
 
             pending = mailbox.pending_for_endpoint(ep.uid)
             if not pending:
@@ -1340,7 +1499,6 @@ class EndpointDriver:
                 return None, None
 
             t_state, a_state, s_msg, cur_sms, cur_turn, reported = _status_parts(info)
-            st_cur = self.tracker.read()
             phase_cur = str((st_cur.get("turn") or {}).get("phase") or st_cur.get("phase") or "")
             if phase_cur == "working" and isinstance(st_cur.get("activity"), Mapping) and st_cur["activity"].get("kind") == "recovering":
                 phase_cur = "recovering"
@@ -1371,7 +1529,8 @@ class EndpointDriver:
                 )
 
             tasks_map = {}
-            for raw_t in self.ctx.store.tasks():
+            read_tasks = getattr(self.ctx.store, "tasks_readonly", self.ctx.store.tasks)
+            for raw_t in read_tasks():
                 if isinstance(raw_t, dict) and raw_t.get("id"):
                     tasks_map[str(raw_t["id"])] = raw_t
 
@@ -1436,17 +1595,34 @@ class EndpointDriver:
                     "if_idle": bool(dec.if_idle_only and a_state not in ("done", "error")),
                     "timeout_s": PM_SEND_TIMEOUT_S,
                 }
+                pb_meta: dict[str, Any] = {}
+                attach_pb = (
+                    passive_piggyback is not None
+                    and item.envelope.kind in ("chat.user", "event.timer", "event.approval")
+                    and ep.agent_kind not in HOOKED_KINDS
+                    and (
+                        item.envelope.kind != "chat.user"
+                        or not is_slash_command(str((item.envelope.body or {}).get("text") or ""))
+                    )
+                    and isinstance(transport, (LocalHcTransport, RemoteHcTransport))
+                )
                 if isinstance(transport, (LocalHcTransport, RemoteHcTransport)):
                     kw["occupation_hint"] = occ_hint
                     kw["retry_note"] = retry_note
                     kw["pre_info"] = info
+                    if attach_pb and passive_piggyback is not None:
+                        kw["piggyback"] = passive_piggyback[2]
+                        pb_meta = {
+                            "piggyback_start": int(passive_piggyback[0]),
+                            "piggyback_end": int(passive_piggyback[1]),
+                        }
 
                 start_fn = getattr(transport, "start_deliver_async", None)
                 if callable(start_fn):
                     handle = start_fn(ep, item, **kw)
                     outcome = handle.poll()
                     if outcome is None:
-                        self._active[ep.uid] = (pending_item, handle, ep, now_ms, attempt, on_typed)
+                        self._active[ep.uid] = (pending_item, handle, ep, now_ms, attempt, on_typed, pb_meta)
                         if item.hold_reason == "":
                             mailbox.update_hold_reason(item.envelope.env_id, "typing", now_ms=now_ms)
                         self.tracker.sync_mailbox_projection(now_ms)
@@ -1456,7 +1632,8 @@ class EndpointDriver:
 
                 now_ms = now_ms_of(self.ctx)
                 settled = self._settle_deliver_outcome(
-                    mailbox, item, ep, outcome, attempt=attempt, now_ms=now_ms, on_typed=on_typed
+                    mailbox, item, ep, outcome, attempt=attempt, now_ms=now_ms, on_typed=on_typed,
+                    extra_meta=pb_meta,
                 )
                 self.tracker.sync_mailbox_projection(now_ms)
                 if settled.status == "typed":

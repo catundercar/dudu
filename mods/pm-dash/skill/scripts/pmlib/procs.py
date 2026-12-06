@@ -531,13 +531,38 @@ def _parse_ps_time_ms(raw: str) -> int:
     return max(0, int(round(total_s * 1000)))
 
 
-def foreground_tool_stat(info: Mapping[str, Any] | Any) -> dict[str, Any]:
-    """Return `{"tool_pid": int, "cmd": str, "cpu_ms": int}` for an active foreground child command of an agent.
+def _process_table_with_cpu() -> tuple[dict[int, tuple[int, int, str]], dict[int, int], dict[int, list[int]]]:
+    rows: dict[int, tuple[int, int, str]] = {}
+    cpu_by_pid: dict[int, int] = {}
+    children: dict[int, list[int]] = {}
+    if osutil.WINDOWS:
+        return rows, cpu_by_pid, children
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,pgid=,time=,command="],
+            capture_output=True, text=True, timeout=1.5,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return rows, cpu_by_pid, children
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5 or not (parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit()):
+            continue
+        pid, ppid, pgid, cputime, cmd = int(parts[0]), int(parts[1]), int(parts[2]), parts[3], parts[4]
+        rows[pid] = (ppid, pgid, cmd)
+        cpu_by_pid[pid] = _parse_ps_time_ms(cputime)
+        children.setdefault(ppid, []).append(pid)
+    return rows, cpu_by_pid, children
 
-    Uses `ps` on POSIX (1.5s timeout); returns zeros on Windows or when no foreground tool process is active.
-    """
+
+def _foreground_tool_from_table(
+    info: Mapping[str, Any] | Any,
+    rows: Mapping[int, tuple[int, int, str]],
+    cpu_by_pid: Mapping[int, int],
+    children: Mapping[int, list[int]],
+) -> dict[str, Any]:
     empty = {"tool_pid": 0, "cmd": "", "cpu_ms": 0}
-    if info is None or osutil.WINDOWS:
+    if info is None or not rows:
         return empty
     if isinstance(info, Mapping):
         root = info.get("pid")
@@ -548,28 +573,6 @@ def foreground_tool_stat(info: Mapping[str, Any] | Any) -> dict[str, Any]:
         fg_pid = getattr(info, "foreground_pid", None)
     if not root and not fg_pid:
         return empty
-    try:
-        out = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid=,pgid=,time=,command="],
-            capture_output=True, text=True, timeout=1.5,
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return empty
-
-    rows: dict[int, tuple[int, int, str]] = {}
-    cpu_by_pid: dict[int, int] = {}
-    children: dict[int, list[int]] = {}
-    for line in out.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) < 5 or not (parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit()):
-            continue
-        pid, ppid, pgid, cputime, cmd = int(parts[0]), int(parts[1]), int(parts[2]), parts[3], parts[4]
-        rows[pid] = (ppid, pgid, cmd)
-        cpu_by_pid[pid] = _parse_ps_time_ms(cputime)
-        children.setdefault(ppid, []).append(pid)
-    if not rows:
-        return empty
-
     start_pid = int(root or fg_pid)
     agent_pid, _ = _resolve_agent_root(start_pid, int(fg_pid) if fg_pid else None, rows, children, info)
     if agent_pid not in rows:
@@ -604,6 +607,55 @@ def foreground_tool_stat(info: Mapping[str, Any] | Any) -> dict[str, Any]:
         total_cpu += cpu_by_pid.get(cur, 0)
         stack.extend(children.get(cur, ()))
     return {"tool_pid": fg_child, "cmd": fg_cmd, "cpu_ms": total_cpu}
+
+
+def foreground_tool_stat(info: Mapping[str, Any] | Any) -> dict[str, Any]:
+    """Return `{"tool_pid": int, "cmd": str, "cpu_ms": int}` for an active foreground child command of an agent.
+
+    Uses `ps` on POSIX (1.5s timeout); returns zeros on Windows or when no foreground tool process is active.
+    """
+    empty = {"tool_pid": 0, "cmd": "", "cpu_ms": 0}
+    if info is None or osutil.WINDOWS:
+        return empty
+    if isinstance(info, Mapping):
+        root = info.get("pid")
+        fg = info.get("foreground")
+        fg_pid = fg.get("pid") if isinstance(fg, Mapping) else None
+    else:
+        root = getattr(info, "pid", None)
+        fg_pid = getattr(info, "foreground_pid", None)
+    if not root and not fg_pid:
+        return empty
+    rows, cpu_by_pid, children = _process_table_with_cpu()
+    return _foreground_tool_from_table(info, rows, cpu_by_pid, children)
+
+
+def probe_process_activity(info: Mapping[str, Any] | Any) -> tuple[dict[str, Any], list[str]]:
+    """Return `(foreground_tool_stat, background_work)` using a single `ps` snapshot on POSIX."""
+    empty = {"tool_pid": 0, "cmd": "", "cpu_ms": 0}
+    if info is None:
+        return empty, []
+    if osutil.WINDOWS:
+        return empty, background_work(info)
+    if isinstance(info, Mapping):
+        root = info.get("pid")
+        fg = info.get("foreground")
+        fg_pid = fg.get("pid") if isinstance(fg, Mapping) else None
+    else:
+        root = getattr(info, "pid", None)
+        fg_pid = getattr(info, "foreground_pid", None)
+    if not root and not fg_pid:
+        return empty, []
+    rows, cpu_by_pid, children = _process_table_with_cpu()
+    if not rows:
+        return empty, []
+    fg_stat = _foreground_tool_from_table(info, rows, cpu_by_pid, children)
+    bg_cmds = [summary for _, summary in _background_candidates(info, rows, children)]
+    return fg_stat, bg_cmds
+
+
+_DEFAULT_BACKGROUND_WORK = background_work
+_DEFAULT_FOREGROUND_TOOL_STAT = foreground_tool_stat
 
 
 def is_descendant_of(
@@ -795,6 +847,73 @@ def terminate_pid(
         return False
 
 
+def pid_is_zombie(pid: int) -> bool:
+    """Return True on POSIX when `pid` is a zombie (`Z` state) waiting to be reaped."""
+    if osutil.WINDOWS or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return False
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if out.returncode != 0:
+        return False
+    stat = (out.stdout or "").strip()
+    return bool(stat) and stat[0].upper() == "Z"
+
+
+_ENV_PRESENT_RE = re.compile(r"(?:^|\s)(?:PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|TMPDIR|PM_HOME|PWD)=")
+
+
+def _parse_ps_eww_env_var(output: str, name: str) -> tuple[str, str | None]:
+    """Parse an environment variable from POSIX `ps eww -o command= -p <pid>` output.
+
+    Returns `("present", value)`, `("missing", None)` when env pairs are visibly present but `name` is absent,
+    or `("unknown", None)` when the environment block could not be observed."""
+    text = (output or "").strip()
+    if not text or not name:
+        return "unknown", None
+    pat = re.compile(rf"(?:^|\s){re.escape(name)}=(\S*)")
+    m = pat.search(text)
+    if m is not None:
+        return "present", m.group(1)
+    if _ENV_PRESENT_RE.search(text):
+        return "missing", None
+    return "unknown", None
+
+
+def process_env_var(pid: int, name: str) -> tuple[str, str | None]:
+    """Read environment variable `name` of live process `pid` without modifying it.
+
+    Returns `("present", value)`, `("missing", None)`, or `("unknown", None)` (Windows, dead PID, or unreadable)."""
+    if osutil.WINDOWS or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or not name:
+        return "unknown", None
+    proc_env = Path(f"/proc/{pid}/environ")
+    if proc_env.is_file():
+        try:
+            raw = proc_env.read_bytes()
+        except OSError:
+            raw = b""
+        if raw:
+            prefix = f"{name}=".encode("utf-8")
+            for chunk in raw.split(b"\x00"):
+                if chunk.startswith(prefix):
+                    return "present", chunk[len(prefix):].decode("utf-8", errors="replace")
+            return "missing", None
+    try:
+        res = subprocess.run(
+            ["ps", "eww", "-o", "command=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=1.5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown", None
+    if res.returncode != 0:
+        return "unknown", None
+    return _parse_ps_eww_env_var(res.stdout or "", name)
+
+
 class Processes:
     """Port for launching detached `pm.py` subprocesses, computing code marks, and building clean environments."""
 
@@ -866,6 +985,19 @@ class Processes:
     def foreground_tool_stat(self, info: Mapping[str, Any] | Any) -> dict[str, Any]:
         return foreground_tool_stat(info)
 
+    def probe_process_activity(self, info: Mapping[str, Any] | Any) -> tuple[dict[str, Any], list[str]]:
+        """Query both foreground tool stats and background work in one `ps` call unless individually patched."""
+        if (
+            type(self).foreground_tool_stat is Processes.foreground_tool_stat
+            and type(self).background_work is Processes.background_work
+            and "foreground_tool_stat" not in self.__dict__
+            and "background_work" not in self.__dict__
+            and foreground_tool_stat is _DEFAULT_FOREGROUND_TOOL_STAT
+            and background_work is _DEFAULT_BACKGROUND_WORK
+        ):
+            return probe_process_activity(info)
+        return self.foreground_tool_stat(info), self.background_work(info)
+
     def signal_foreground_tool(
         self,
         tool_pid: int,
@@ -880,6 +1012,9 @@ class Processes:
 
     def terminate_pid(self, pid: int, *, expected_substrings: Sequence[str] = ()) -> bool:
         return terminate_pid(pid, expected_substrings=expected_substrings)
+
+    def process_env_var(self, pid: int, name: str) -> tuple[str, str | None]:
+        return process_env_var(pid, name)
 
     def spawn_detached(
         self,
@@ -1103,6 +1238,45 @@ def build_context(
             sup = build_context(str(home_obj.root), env=supervisor_env(env_map))
             return landing_mod.Landing(sup).handoff_to_helper(task_id, approval, principal=principal)
         ctx.land_handoff = _land_handoff
+
+        def _auto_triage_approve(
+            task_id: str,
+            *,
+            principal: Any,
+            via: str = "auto",
+            note: str = "",
+            expected_status: str | None = None,
+            expected_commit: str | None = None,
+        ) -> Any:
+            sup = build_context(str(home_obj.root), env=supervisor_env(env_map))
+            req = landing_mod.ApproveRequest(
+                id=task_id,
+                via=via,
+                note=note or None,
+                auto_triage=True,
+                expected_status=expected_status,
+                expected_commit=expected_commit,
+            )
+            return landing_mod.Landing(sup).approve(req, principal=principal)
+        ctx.auto_triage_approve = _auto_triage_approve
+    land_mod = _load_hook_module("pmlib.review.land")
+    if land_mod is not None:
+        def _auto_triage_verify(task: Mapping[str, Any], *, worktree: str, timeout: float = 120.0) -> tuple[bool, bool, str]:
+            checks = land_mod.verify_commands_for(
+                ctx,
+                task.get("repo") or "",
+                project_slug_val=task.get("project_slug") or None,
+                folder_alias=task.get("folder_alias") or None,
+            )
+            if not checks:
+                return True, False, ""
+            running: list[Any] = []
+            failed = land_mod.run_checks(worktree, checks, float(timeout), running, env=ctx.env, tr=ctx.config.tr)
+            if failed is None:
+                return True, True, ""
+            check, why, _out = failed
+            return False, True, f"{check} ({why})"
+        ctx.auto_triage_verify = _auto_triage_verify
     handover_mod = _load_hook_module("pmlib.manager.handover")
     if handover_mod is not None:
         ctx.compact_sync = lambda repo: handover_mod.handover_compact_text(repo, ctx=ctx)

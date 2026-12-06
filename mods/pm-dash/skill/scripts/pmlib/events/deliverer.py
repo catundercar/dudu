@@ -4,16 +4,20 @@ its workers, and injected watchers/holds, and sends the batch once the PM is idl
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 import sys
-import re
+import threading
 from typing import Any, Callable, Iterable
 
+from ..agents.base import HOOKED_KINDS
 from ..agents.foreground import entrypoint
 from ..context import Context
 from ..home import project_slug
 from ..ledger.archive import sweep_archive
+from ..ledger.plan import has_pending_review_step, post_merge_steps
 from ..ledger.task import hc_terminal_of
+from ..project.diff_policy import RISK_TAGS, inspect_branch_diff, risk_text_reasons, task_brief_body, task_plan_texts
 from ..project.rotation import Rotation
 from ..messaging.address import LogicalAddress
 from ..messaging.envelope import P4_BATCH, Envelope, extract_env_id, new_env_id
@@ -32,7 +36,7 @@ from ..project.turn_reducer import incident_holds_batch, record_endpoint
 from ..project.turn_state import TurnTracker
 from ..terminals.screen import classify_stuck_screen
 from .agy_watch import agy_compact_sync_pending, clear_agy_compact_sync, format_agy_compact_sync
-from .deliver import Delivery
+from .deliver import PASSED, Delivery, DeliveryPolicy, _review_verdict_text, event_age_seconds
 from .stalls import StallWatcher
 from .supervisor import HEARTBEAT_INTERVAL_S, EndpointDriver, ProjectSupervisor, _status_parts, touch_heartbeat
 
@@ -71,6 +75,12 @@ class Deliverer(Delivery):
         warn_seconds: float | None = None,
         unknown_wait: float | None = None,
         script_mark_fn: Callable[[], Any] | None = None,
+        coalesce_seconds: float | None = None,
+        coalesce_max: int | None = None,
+        passive_confirmations: bool | None = None,
+        auto_triage_review: bool | None = None,
+        auto_triage_approve_fn: Callable[..., Any] | None = None,
+        auto_triage_verify_fn: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(ctx, repo, slug=slug, watchers=watchers, holds=holds, settle=settle)
         self._pause = DELIVER_PAUSE if pause is None else pause
@@ -79,6 +89,12 @@ class Deliverer(Delivery):
         self._warn_seconds_override = warn_seconds
         self._unknown_wait_override = unknown_wait
         self._script_mark_fn = script_mark_fn
+        self._coalesce_seconds_override = coalesce_seconds
+        self._coalesce_max_override = coalesce_max
+        self._passive_confirmations_override = passive_confirmations
+        self._auto_triage_review_override = auto_triage_review
+        self._auto_triage_approve_fn = auto_triage_approve_fn
+        self._auto_triage_verify_fn = auto_triage_verify_fn
         self._pump = None
         self._next_pump_check = 0.0
         self._next_archive_sweep = 0.0
@@ -88,11 +104,352 @@ class Deliverer(Delivery):
         self._driver = EndpointDriver(ctx, sup_target)
         self._waiting_since: float | None = None
         self._stall_warned: bool = False
+        self._coalesce_since: float | None = None
+        self._coalesce_anchor: int | None = None
+        self._triage_cache: dict[tuple[str, str], str] = {}
+        self._triage_inflight: dict[tuple[str, str], dict[str, Any]] = {}
         self._bg_sent_stop_offset: int | None = None
         self._bg_sent_stop_seq: int | None = None
         self._quiet_looks = 0                      # P4: quiet looks in a row towards a dormancy sleep
         self._quiet_since_ms: int | None = None    # P4: since when the PM has been seen quiet (wall clock)
         self._quiet_mark: tuple[Any, ...] | None = None
+
+    def _effective_policy(self) -> DeliveryPolicy:
+        pol = self.delivery_policy()
+        updates: dict[str, Any] = {}
+        if self._coalesce_seconds_override is not None:
+            updates["coalesce_seconds"] = max(0.0, float(self._coalesce_seconds_override))
+        if self._coalesce_max_override is not None:
+            updates["coalesce_max"] = max(1, int(self._coalesce_max_override))
+        if self._passive_confirmations_override is not None:
+            updates["passive_confirmations"] = bool(self._passive_confirmations_override)
+        if self._auto_triage_review_override is not None:
+            updates["auto_triage_review"] = bool(self._auto_triage_review_override)
+        if not updates:
+            return pol
+        return DeliveryPolicy(**{**pol.__dict__, **updates})
+
+    def _reset_coalesce(self) -> None:
+        self._coalesce_since = None
+        self._coalesce_anchor = None
+
+    def _coalesce_decision(
+        self,
+        items: list[dict[str, Any]],
+        start: int,
+        *,
+        has_urgent_mailbox: bool,
+        has_queued_batch: bool,
+        policy: DeliveryPolicy,
+    ) -> tuple[str, float | None]:
+        """Decide how to handle pending conversation items:
+        - `"empty"`: nothing pending;
+        - `"passive_only"`: only passive confirmations pending (never wake PM alone; preserve offset for piggyback);
+        - `"wait"`: non-urgent items accumulating inside coalesce window, returning remaining seconds;
+        - `"flush"`: ready to enqueue/deliver all pending items (including any piggybacked passive items)."""
+        if not items:
+            self._reset_coalesce()
+            return "empty", None
+        urgent, coalesced, _passive = self.classify_items(items, policy=policy)
+        waking = urgent + coalesced
+        if not waking:
+            self._reset_coalesce()
+            return "passive_only", None
+        if urgent or has_urgent_mailbox or has_queued_batch:
+            self._reset_coalesce()
+            return "flush", None
+        if policy.coalesce_seconds <= 0 or policy.coalesce_max <= 1 or len(waking) >= policy.coalesce_max:
+            self._reset_coalesce()
+            return "flush", None
+
+        now_mono = self.ctx.clock.monotonic()
+        if self._coalesce_since is None or self._coalesce_anchor != start:
+            self._coalesce_since = now_mono
+            self._coalesce_anchor = start
+        mono_elapsed = max(0.0, now_mono - self._coalesce_since)
+        oldest_age = event_age_seconds(waking[0]["event"], self.ctx.clock)
+        elapsed = max(mono_elapsed, oldest_age) if oldest_age is not None else mono_elapsed
+        remaining = policy.coalesce_seconds - elapsed
+        if remaining <= 0:
+            self._reset_coalesce()
+            return "flush", None
+        return "wait", max(0.1, remaining)
+
+    def _merge_tree_has_conflicts(self, repo: str, base: str, branch: str) -> bool:
+        """Read-only merge conflict check via `git merge-tree --write-tree`; returns False if unsupported."""
+        res = self.ctx.git.run_raw(repo, "merge-tree", "--write-tree", base, branch, timeout=15)
+        if res is None or res.ok:
+            return False
+        combined = f"{res.stdout}\n{res.stderr}"
+        if "CONFLICT" in combined:
+            return True
+        return False
+
+    def _try_auto_triage(
+        self,
+        items: list[dict[str, Any]],
+        policy: DeliveryPolicy,
+    ) -> tuple[bool, set[str], float | None]:
+        """When `delivery.auto_triage_review` is enabled, automatically approve clearly safe small-diff review
+        events (clean small diff in an isolated worktree, no UI/binary/deletion/risk/branch-only markers, and
+        verify checks passing asynchronously off the deliverer loop). Fail-closed: any ineligibility, missing
+        verify/worktree, stale status/commit, or failure falls back to normal PM delivery without blocking."""
+        if not policy.auto_triage_review or not items:
+            return False, set(), None
+        reg = self._projects.app_pm(self.slug or self.repo)
+        if not reg or reg.get("runtime") == "tui":
+            return False, set(), None
+        approve_fn = self._auto_triage_approve_fn or getattr(self.ctx, "auto_triage_approve", None)
+        if not callable(approve_fn):
+            return False, set(), None
+        verify_fn = self._auto_triage_verify_fn or getattr(self.ctx, "auto_triage_verify", None)
+        slug = self.slug or project_slug(self.repo)
+        triaged_any = False
+        inflight_tids: set[str] = set()
+        active_keys: set[tuple[str, str]] = set()
+
+        for item in items:
+            e = item.get("event") if isinstance(item, dict) else None
+            if not isinstance(e, dict) or e.get("type") != "thread":
+                continue
+            status = str(e.get("status") or "")
+            raw_tid = str(e.get("task") or "")
+            if not raw_tid:
+                continue
+            raw_task = self.ctx.store.task(raw_tid) or {}
+            rev_parent = str(e.get("review_of") or raw_task.get("review_of") or "")
+            is_passed_review = False
+            if rev_parent:
+                if status != "done":
+                    continue
+                if not PASSED.match(_review_verdict_text(e.get("text"))):
+                    continue
+                tid = rev_parent
+                is_passed_review = True
+            else:
+                if status != "review":
+                    continue
+                tid = raw_tid
+
+            task = self.ctx.store.task(tid)
+            if not isinstance(task, dict):
+                continue
+            if task.get("status") != "review" or task.get("land_approved") or task.get("landed") or task.get("review_of"):
+                continue
+            if task.get("machine") or task.get("require_pm_review") or task.get("risk"):
+                continue
+            if task.get("brief_mode") == "readonly":
+                continue
+            pane = str(task.get("pane") or "")
+            if pane and not pane.startswith("hc:"):
+                continue
+            raw_tags = task.get("tags")
+            if isinstance(raw_tags, (list, tuple, set)) and any(str(t).strip().lower() in RISK_TAGS for t in raw_tags):
+                continue
+            if post_merge_steps(task):
+                continue
+            if not is_passed_review:
+                if not task.get("no_review") and has_pending_review_step(task):
+                    continue
+                ar = task.get("auto_review") if isinstance(task.get("auto_review"), dict) else {}
+                if ar.get("status") in ("starting", "running", "blockers", "failed"):
+                    continue
+
+            repo, branch, base = str(task.get("repo") or ""), str(task.get("branch") or ""), str(task.get("base") or "")
+            if not (repo and branch and base):
+                continue
+            branch_head = self.ctx.git.rev_parse(repo, f"{branch}^{{commit}}", quiet=True) or ""
+            if not branch_head:
+                continue
+            reported_commit = str(task.get("commit") or "")
+            if reported_commit:
+                resolved_rep = self.ctx.git.rev_parse(repo, f"{reported_commit}^{{commit}}", quiet=True) or ""
+                if not resolved_rep or resolved_rep != branch_head:
+                    continue
+
+            cache_key = (tid, branch_head)
+            if cache_key in self._triage_cache:
+                continue
+
+            recent_logs = [
+                str(entry.get("text") or "")
+                for entry in (task.get("log") or [])[-5:]
+                if isinstance(entry, dict)
+            ]
+            risk_texts = risk_text_reasons(
+                (
+                    task.get("title") or "",
+                    task_brief_body(task.get("brief")),
+                    *task_plan_texts(task),
+                    e.get("text") or "",
+                    e.get("worker_note") or "",
+                    *recent_logs,
+                ),
+                extra_patterns=policy.auto_triage_risk_texts,
+            )
+            if risk_texts:
+                self._triage_cache[cache_key] = f"risk_text:{','.join(risk_texts[:3])}"
+                continue
+
+            diff = inspect_branch_diff(
+                self.ctx.git,
+                repo,
+                branch,
+                base,
+                worktree=task.get("worktree"),
+                max_source=policy.auto_triage_max_source,
+                max_total=policy.auto_triage_max_total,
+                extra_risk_paths=policy.auto_triage_risk_paths,
+                require_worktree=True,
+            )
+            if diff is None or not diff.get("small"):
+                reasons = ",".join(diff["reasons"][:3]) if isinstance(diff, dict) else "diff_failed"
+                self._triage_cache[cache_key] = f"not_small:{reasons}"
+                continue
+
+            wt_head = self.ctx.git.rev_parse(str(diff["repo"]), "HEAD", quiet=True) or ""
+            if not wt_head or wt_head != branch_head:
+                self._triage_cache[cache_key] = "worktree_head_mismatch"
+                continue
+
+            if self._merge_tree_has_conflicts(repo, diff["base"], branch):
+                self._triage_cache[cache_key] = "merge_conflict"
+                continue
+
+            # Auto-triage always requires executable verify checks to exist and pass (fail-closed regardless of
+            # `require_verify` configuration).
+            if not policy.auto_triage_run_verify:
+                self._triage_cache[cache_key] = "verify_disabled"
+                continue
+            if not callable(verify_fn):
+                self._triage_cache[cache_key] = "no_verify_runner"
+                continue
+            active_keys.add(cache_key)
+            job = self._triage_inflight.get(cache_key)
+            if job is None:
+                done_ev = threading.Event()
+                job = {"done": done_ev, "result": None, "error": None, "diff": diff}
+                self._triage_inflight[cache_key] = job
+                wake_path = self.ctx.home.deliver_wake(slug)
+
+                def _run_verify(
+                    t_snap: dict[str, Any] = dict(task),
+                    wt: str = str(diff["repo"]),
+                    t_out: float = float(policy.auto_triage_verify_timeout),
+                    j: dict[str, Any] = job,
+                    w_path: Path = wake_path,
+                    clock: Any = self.ctx.clock,
+                ) -> None:
+                    try:
+                        j["result"] = verify_fn(t_snap, worktree=wt, timeout=t_out)
+                    except Exception as exc:  # noqa: BLE001
+                        j["error"] = str(exc)
+                    finally:
+                        j["done"].set()
+                        try:
+                            w_path.parent.mkdir(parents=True, exist_ok=True)
+                            w_path.write_text(f"{clock.time()}\n", encoding="utf-8")
+                        except OSError:
+                            pass
+
+                th = threading.Thread(
+                    target=_run_verify,
+                    name=f"auto-triage-verify-{tid}",
+                    daemon=True,
+                )
+                th.start()
+                inflight_tids.add(tid)
+                inflight_tids.add(raw_tid)
+                continue
+            if not job["done"].is_set():
+                inflight_tids.add(tid)
+                inflight_tids.add(raw_tid)
+                continue
+            self._triage_inflight.pop(cache_key, None)
+            if job["error"] is not None:
+                self._triage_cache[cache_key] = f"verify_error:{job['error']}"
+                continue
+            v_ok, has_checks, v_detail = job["result"]
+            if not v_ok:
+                self._triage_cache[cache_key] = f"verify_failed:{v_detail}"
+                continue
+            if not has_checks:
+                self._triage_cache[cache_key] = "no_verify_file"
+                continue
+
+            # Re-verify task state, recorded commit, branch head, and worktree HEAD right before approving
+            # (in addition to Landing's locked atomic check).
+            fresh_task = self.ctx.store.task(tid) or {}
+            if (
+                fresh_task.get("status") != "review"
+                or fresh_task.get("land_approved")
+                or fresh_task.get("landed")
+                or fresh_task.get("review_of")
+            ):
+                continue
+            fresh_commit = str(fresh_task.get("commit") or "")
+            if fresh_commit:
+                resolved_fresh = self.ctx.git.rev_parse(repo, f"{fresh_commit}^{{commit}}", quiet=True) or ""
+                if not resolved_fresh or resolved_fresh != branch_head:
+                    self._triage_cache[cache_key] = "stale_or_unresolvable_commit"
+                    continue
+            fresh_head = self.ctx.git.rev_parse(repo, f"{branch}^{{commit}}", quiet=True) or ""
+            if not fresh_head or fresh_head != branch_head:
+                continue
+            wt_head_now = self.ctx.git.rev_parse(str(diff["repo"]), "HEAD", quiet=True) or ""
+            if not wt_head_now or wt_head_now != branch_head:
+                self._triage_cache[cache_key] = "worktree_head_mismatch"
+                continue
+
+            try:
+                note = self.ctx.config.tr(
+                    f"auto-triage: small diff ({diff['source_lines']} src / {diff['total_lines']} total lines, gates green)",
+                    f"规则自动分流：小改动（源码 {diff['source_lines']} 行 / 总计 {diff['total_lines']} 行，门禁全绿）",
+                )
+                approve_fn(
+                    tid,
+                    principal=Principal.supervisor(slug),
+                    via=policy.auto_triage_via,
+                    note=note,
+                    expected_status="review",
+                    expected_commit=branch_head,
+                )
+                self._triage_cache[cache_key] = "approved"
+                triaged_any = True
+            except Exception as exc:  # noqa: BLE001
+                self._triage_cache[cache_key] = f"approve_error:{exc}"
+                continue
+
+        for stale_key in list(self._triage_inflight):
+            if stale_key not in active_keys and self._triage_inflight[stale_key]["done"].is_set():
+                self._triage_inflight.pop(stale_key, None)
+
+        triage_due = 0.5 if inflight_tids else None
+        return triaged_any, inflight_tids, triage_due
+
+    def _resolve_inflight_triage(
+        self,
+        items: list[dict[str, Any]],
+        inflight_tids: set[str],
+        policy: DeliveryPolicy,
+    ) -> tuple[bool, set[str]]:
+        """When async auto-triage verify is running for some items, return `(hold_batch, remaining_inflight)`:
+        - If another item in `items` is urgent (e.g. another task went `blocked`), mark verifying items as
+          handed to PM and flush the whole batch immediately so no urgent event waits and offsets stay intact.
+        - Otherwise hold the conversation batch (do not advance cursor) while letting mailbox items deliver."""
+        if not inflight_tids:
+            return False, set()
+        ready_items = [
+            it for it in items
+            if str((it.get("event") or {}).get("task") or "") not in inflight_tids
+        ]
+        urgent_ready, _, _ = self.classify_items(ready_items, policy=policy)
+        if urgent_ready:
+            for key in list(self._triage_inflight):
+                if key[0] in inflight_tids:
+                    self._triage_cache[key] = "delivered_with_urgent"
+            return False, set()
+        return True, inflight_tids
 
     def _warn_seconds(self) -> float:
         if self._warn_seconds_override is not None:
@@ -238,7 +595,11 @@ class Deliverer(Delivery):
             chunk = min(remaining, self._heartbeat_interval())
             if changes.wait(chunk):
                 return True
-            touch_heartbeat(self._supervisor.tracker.files.pm_turn_beat, float(self.ctx.clock.time()))
+            touch_heartbeat(
+                self._supervisor.tracker.files.pm_turn_beat,
+                float(self.ctx.clock.time()),
+                min_interval_s=max(0.5, chunk * 0.8),
+            )
             remaining = deadline - self.ctx.clock.monotonic()
         return False
 
@@ -377,16 +738,42 @@ class Deliverer(Delivery):
         due = self._stalls.watch_workers(tasks, stops, {} if bases is None else bases)
         due = self.watchers_look(stops, bases, due)
         tracker = TurnTracker(self.ctx, self.slug or self.repo, slug=self.slug or None)
-        _start, _end, items = self.pending_batch(settle=False)
+        policy = self._effective_policy()
+        start, _end, items = self.pending_batch(settle=False)
+        inflight_tids: set[str] = set()
+        triage_due: float | None = None
+        if items and policy.auto_triage_review:
+            triaged_any, inflight_tids, triage_due = self._try_auto_triage(items, policy)
+            if triaged_any:
+                start, _end, items = self.pending_batch(settle=False)
+        hold_verifying, inflight_tids = self._resolve_inflight_triage(items, inflight_tids, policy)
+        if not inflight_tids:
+            triage_due = None
         waiting = tracker.pm_mailbox.pending_for_endpoint() if tracker.files.pm_mailbox.is_dir() else []
-        if items or waiting or dorm.state() == "waking":
+        has_urgent_mailbox = any(it.envelope.kind != "event.batch" for it in waiting)
+        has_queued_batch = any(it.envelope.kind == "event.batch" for it in waiting)
+        if hold_verifying:
+            decision, coalesce_due = "verifying", triage_due
+        else:
+            decision, coalesce_due = self._coalesce_decision(
+                items,
+                start,
+                has_urgent_mailbox=has_urgent_mailbox,
+                has_queued_batch=has_queued_batch,
+                policy=policy,
+            )
+        should_wake = decision == "flush" or bool(waiting) or dorm.state() == "waking"
+        if should_wake:
             if dorm.state() == "sleeping":
                 try:
-                    dorm.request_wake(dormancy_mod.wake_kinds(items, waiting), by="deliverer",
+                    wake_items = items if decision == "flush" else []
+                    dorm.request_wake(dormancy_mod.wake_kinds(wake_items, waiting), by="deliverer",
                                       timeout=dormancy_mod.WAKE_LOCK_TIMEOUT_S)
                 except Exception:  # noqa: BLE001 - dormancy.lock busy: asked again on the next look
                     pass
             return min(due, 1.0)  # look again soon: deliver the merged batch as soon as the seat has resumed it
+        if decision in ("wait", "verifying") and coalesce_due is not None:
+            return min(due, coalesce_due)
         return min(due, float(self._pause) * 12)
 
     def sleep_look(self, due: float, *, dorm: Any, rec: dict[str, Any], ep: Any, info: dict[str, Any], term: str,
@@ -441,17 +828,44 @@ class Deliverer(Delivery):
         tracker.ensure_mailbox_migrated()
         now_ms = int(self.ctx.clock.time() * 1000)
         tracker.sync_mailbox_projection(now_ms)
+        policy = self._effective_policy()
         start, end, items = self.pending_batch(settle=True)
-        if items:
+        inflight_tids: set[str] = set()
+        triage_due: float | None = None
+        if items and policy.auto_triage_review and ep.runtime != "tui":
+            triaged_any, inflight_tids, triage_due = self._try_auto_triage(items, policy)
+            if triaged_any:
+                start, end, items = self.pending_batch(settle=True)
+        hold_verifying, inflight_tids = self._resolve_inflight_triage(items, inflight_tids, policy)
+        if not inflight_tids:
+            triage_due = None
+        pending_mb = tracker.pm_mailbox.pending_for_endpoint() if tracker.files.pm_mailbox.is_dir() else []
+        has_urgent_mailbox = any(it.envelope.kind != "event.batch" for it in pending_mb)
+        has_queued_batch = any(it.envelope.kind == "event.batch" for it in pending_mb)
+        if hold_verifying:
+            decision, coalesce_due = "verifying", triage_due
+        else:
+            decision, coalesce_due = self._coalesce_decision(
+                items,
+                start,
+                has_urgent_mailbox=has_urgent_mailbox,
+                has_queued_batch=has_queued_batch,
+                policy=policy,
+            )
+        if decision == "flush" and items:
             env_id = new_env_id(now_ms)
             slug = tracker.slug
             batch = Envelope(env_id=env_id, idempotency_key=f"batch:{slug}:{start}-{end}", schema_version=1,
                              created_ms=now_ms, kind="event.batch", sender=Principal.supervisor(slug),
                              recipient=LogicalAddress.pm(slug), project=slug, cause={"kind": "deliver_batch"},
-                             priority=P4_BATCH, body={"text": self.batch_text(start, end, items, env_id=env_id),
+                             priority=P4_BATCH, body={"text": self.batch_text(start, end, items, env_id=env_id, policy=policy),
                                                       "start": start, "end": end}, require_reply=True)
             tracker.pm_mailbox.enqueue(batch, now_ms=now_ms, target_endpoint_uid=ep.uid, endpoint_epoch=ep.epoch)
-        self.advance_delivered(end)
+            self.advance_delivered(end)
+        elif decision == "empty":
+            self.advance_delivered(end)
+        elif decision in ("wait", "verifying") and coalesce_due is not None:
+            return min(due, coalesce_due)
         return min(due, 2)
 
     def look(self, changes: Any, stops: dict[Any, Any], bases: dict[Any, Any] | None = None) -> float | None:
@@ -488,7 +902,7 @@ class Deliverer(Delivery):
                 tracker = TurnTracker(self.ctx, self.slug or self.repo, slug=self.slug or None)
                 return self.deliver_managed_batch(tracker, ep, self._pause)
             return self._pause
-        records = self._ledger.project_tasks(self.slug or self.repo)
+        records = self._ledger.project_tasks(self.slug or self.repo, readonly=True)
         now = self.ctx.clock.monotonic()
         if now >= self._next_archive_sweep:
             self._next_archive_sweep = now + 3600
@@ -550,21 +964,52 @@ class Deliverer(Delivery):
             if rotation_hold:
                 return self._pause
             return self.deliver_managed_batch(tracker, ep, due)
+        policy = self._effective_policy()
         start, end, items = self.pending_batch(settle=True)
+        inflight_tids: set[str] = set()
+        triage_due: float | None = None
+        if items and policy.auto_triage_review:
+            triaged_any, inflight_tids, triage_due = self._try_auto_triage(items, policy)
+            if triaged_any:
+                start, end, items = self.pending_batch(settle=True)
+        hold_verifying, inflight_tids = self._resolve_inflight_triage(items, inflight_tids, policy)
+        if not inflight_tids:
+            triage_due = None
         log = self._project_dir() / "conversation.jsonl"
         if log.exists() and log.stat().st_size > end:
             due = min(due, self._settle or self._pause)  # lines written just now: judged once they settle
+        pending_mailbox = (
+            tracker.pm_mailbox.pending_for_endpoint()
+            if tracker.files.pm_mailbox.is_dir()
+            else []
+        )
+        queued_batches_pre = [it for it in pending_mailbox if it.envelope.kind == "event.batch"]
+        has_urgent_mailbox = any(it.envelope.kind != "event.batch" for it in pending_mailbox)
+        if hold_verifying:
+            decision, coalesce_due = "verifying", triage_due
+        else:
+            decision, coalesce_due = self._coalesce_decision(
+                items,
+                start,
+                has_urgent_mailbox=has_urgent_mailbox,
+                has_queued_batch=bool(queued_batches_pre),
+                policy=policy,
+            )
         # An in-flight send must still be polled (and its typist lease renewed) even when the hook already
         # consumed its envelope and nothing else is pending.
-        if not items and not self._driver.has_inflight() and not (
-            tracker.files.pm_mailbox.is_dir() and tracker.pm_mailbox.pending_for_endpoint()
-        ):
+        if decision in ("empty", "passive_only") and not self._driver.has_inflight() and not pending_mailbox:
             self._waiting_since = None
             self._stall_warned = False
-            self.advance_delivered(end)
+            if decision == "empty":
+                self.advance_delivered(end)
             return self.sleep_look(due, dorm=dorm, rec=rec, ep=ep, info=info, term=term, tracker=tracker,
                                    seat_state=seat_state, rotation_hold=rotation_hold, rotation=rotation,
-                                   tasks=[t.raw for t in records], end=end)
+                                   tasks=[t.raw for t in records], end=end if decision == "empty" else start)
+        if decision in ("wait", "verifying") and not self._driver.has_inflight() and not pending_mailbox:
+            self._waiting_since = None
+            self._stall_warned = False
+            self._quiet_looks, self._quiet_since_ms = 0, None
+            return min(due, coalesce_due) if coalesce_due is not None else due
         self._quiet_looks, self._quiet_since_ms = 0, None
 
         state = str((info.get("status") or {}).get("state") or "")
@@ -639,9 +1084,10 @@ class Deliverer(Delivery):
             recovery_hold=incident_holds_batch(st_sup),
             waited_ms=int(waited * 1000),
         )
+        flush_items = items if decision == "flush" else []
         ready, _if_idle, _reason = evaluate_batch_readiness(ep_snap, unknown_wait_ms=int(unknown_wait * 1000))
         held = self.is_held_back()
-        if not ready and not held and items and state == "" and turn_stopped is None:
+        if not ready and not held and flush_items and state == "" and turn_stopped is None:
             if waited < unknown_wait:
                 due = min(due, max(0.0, unknown_wait - waited))
             elif blocking_dialog:
@@ -650,7 +1096,7 @@ class Deliverer(Delivery):
         now_ms = int(float(self.ctx.clock.time()) * 1000)
         slug = self._driver.slug
         batch_env_id = ""
-        if items:
+        if flush_items:
             queued_batches = [
                 it for it in tracker.pm_mailbox.active_items(("accepted",)) if it.envelope.kind == "event.batch"
             ]
@@ -670,7 +1116,7 @@ class Deliverer(Delivery):
                             old_it.envelope.env_id, "superseded", now_ms=now_ms, hold_reason="widened_batch"
                         )
                 batch_env_id = new_env_id(now_ms)
-                payload_text = self.batch_text(start, end, items, env_id=batch_env_id)
+                payload_text = self.batch_text(start, end, flush_items, env_id=batch_env_id, policy=policy)
                 compact_sync_attached = False
                 if agy_compact_sync_pending(self.ctx, self.repo):
                     sync_block = format_agy_compact_sync(self.ctx, self.repo)
@@ -702,6 +1148,18 @@ class Deliverer(Delivery):
                     endpoint_epoch=ep.epoch,
                 )
 
+        passive_piggyback: tuple[int, int, str] | None = None
+        if (
+            decision == "passive_only"
+            and items
+            and not inflight_tids
+            and ep.agent_kind not in HOOKED_KINDS
+            and any(it.envelope.kind in ("chat.user", "event.timer", "event.approval") for it in pending_mailbox)
+        ):
+            pb_text = self.batch_text(start, end, items, include_git_state=False, policy=policy)
+            if pb_text:
+                passive_piggyback = (start, end, pb_text)
+
         typed_events: list[tuple[Any, Any]] = []
         outcome, drv_due = self._driver.drive_pm_endpoint(
             rec,
@@ -710,14 +1168,16 @@ class Deliverer(Delivery):
             ep_snap_override=ep_snap,
             on_typed=lambda it, out: typed_events.append((it, out)),
             on_undelivered_alert=self._undelivered_alert,
+            passive_piggyback=passive_piggyback,
         )
-        if items and typed_events and (self._projects.app_pm(self.slug or self.repo) or {}).get("terminal") == term:
+        if flush_items and typed_events and (self._projects.app_pm(self.slug or self.repo) or {}).get("terminal") == term:
             typed_item, _ = typed_events[0]
             if typed_item.envelope.kind == "event.batch" or (
                 batch_env_id and typed_item.envelope.env_id == batch_env_id
             ):
                 self._waiting_since = None
                 self._stall_warned = False
+                self._reset_coalesce()
                 # An async send settles on a later look, when `end` may have grown: the cursor moves to the end of
                 # the batch that was typed, never past events it did not carry.
                 tb = typed_item.envelope.body if isinstance(typed_item.envelope.body, dict) else {}
@@ -740,14 +1200,21 @@ class Deliverer(Delivery):
                 return 0
             return 0 if drv_due == 0 else min(due, drv_due or due)
 
-        if not items:
+        if not flush_items:
             self._waiting_since = None
             self._stall_warned = False
-            self.advance_delivered(end)
-            return min(due, drv_due) if drv_due is not None else due
+            if typed_events and (self._projects.app_pm(self.slug or self.repo) or {}).get("terminal") == term:
+                for typed_item, _ in typed_events:
+                    pb_end = typed_item.meta.get("piggyback_end") if isinstance(typed_item.meta, dict) else None
+                    if isinstance(pb_end, int) and not isinstance(pb_end, bool) and pb_end > 0:
+                        self.advance_delivered(pb_end)
+            if decision == "empty":
+                self.advance_delivered(end)
+            next_due = min(due, coalesce_due) if (decision in ("wait", "verifying") and coalesce_due is not None) else due
+            return min(next_due, drv_due) if drv_due is not None else next_due
 
         pause_due = drv_due if drv_due is not None else (due if (not ready or held) else self._pause)
-        return self._note_undelivered(term, info, len(items), pause_due, held=held)
+        return self._note_undelivered(term, info, len(flush_items), pause_due, held=held)
 
 
 # ── Legacy module-level wrappers (Stages 1-5 compatibility bridge) ─────────────────────────────────────────────

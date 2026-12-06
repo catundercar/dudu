@@ -447,6 +447,35 @@ class TurnDurationMetricsAndBudgetTests(unittest.TestCase):
         s_notified["incident"] = {"status": "notified", "cause_kind": "deliver", "awaiting_verify": ""}
         self.assertTrue(tr.incident_holds_batch(s_notified))
 
+    def test_classify_screen_dialog_resolves_incident_and_self_reply_closes_notified(self) -> None:
+        cfg = tr.TurnConfig()
+        ep = {"runtime": "hc", "machine": None, "terminal": "t241", "workspace": "", "session_id": "", "agent_kind": "agy", "fg_pid": 52229, "epoch": 3}
+        s = tr.default_state_v2(cfg)
+        s = tr.reduce(s, {"seq": 1, "t": 100_000, "src": "supervisor", "kind": "send_submitted", "cause": "deliver", "batch": [10, 20], "started": False, "endpoint": ep}, cfg)
+        s, acts = tr.tick(s, 121_000, cfg)
+        self.assertEqual(acts[-1]["action"], "classify_screen")
+        inc_id = s["incident"]["id"]
+        inc_key = s["incident"]["key"]
+        s = tr.reduce(s, {"seq": 2, "t": 121_000, "src": "supervisor", "kind": "recovery_started", "incident_id": inc_id, "class": "W6", "stage": 0, "action": "classify_screen"}, cfg)
+        s = tr.reduce(s, {"seq": 3, "t": 121_000, "src": "supervisor", "kind": "recovery_result", "incident_id": inc_id, "class": "W6", "stage": 0, "action": "classify_screen", "outcome": "dialog", "dialog_kind": "auth", "detail": "Not logged in"}, cfg)
+        self.assertEqual(s["turn"]["phase"], "blocked")
+        self.assertIsInstance(s["incident"], dict)
+        self.assertEqual(s["incident"]["key"], inc_key)
+        self.assertEqual(s["incident"]["status"], "resolved")
+        self.assertEqual(s["incident"]["resolution"], "dialog:auth")
+        self.assertTrue(s["incident"]["folded"])
+        self.assertFalse(tr.incident_holds_batch(s))
+
+        # A previously `notified` incident also resolves cleanly once PM finishes a normal turn with a reply.
+        s2 = tr.default_state_v2(cfg)
+        tr._open_incident(s2, cls="W2", turn_id="t241:1", turn_seq=1, cause_kind="deliver", msg_ids=[], batch=[10, 20], reason="errored", now_ms=10_000, cfg=cfg)
+        s2["incident"]["status"] = "notified"
+        s2 = tr.reduce(s2, {"seq": 10, "t": 20_000, "src": "supervisor", "kind": "hc_state", "state": "live", "status": "working", "status_ms": 20_000, "turn": 2, "reported": True, "endpoint": ep}, cfg)
+        s2 = tr.reduce(s2, {"seq": 11, "t": 25_000, "src": "watcher:agy", "kind": "step_reply", "close_turn": True}, cfg)
+        self.assertEqual(s2["turn"]["phase"], "idle")
+        self.assertEqual(s2["incident"]["status"], "resolved")
+        self.assertEqual(s2["incident"]["resolution"], "replied")
+
 
 if __name__ == "__main__":
     unittest.main()

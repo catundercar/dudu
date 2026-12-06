@@ -10,7 +10,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import pmlib.config
 import pmlib.home
-from . import base as base_mod, profiles as profiles_mod, reads as reads_mod, sessions as sessions_mod
+from . import base as base_mod, profiles as profiles_mod, reads as reads_mod, sessions as sessions_mod, trust as trust_mod
 
 
 def _accepts_kwarg(fn: Any, name: str) -> bool:
@@ -67,12 +67,34 @@ class AgentRegistry:
         return Path.home() / ".claude"
 
     @property
+    def claude_state_file(self) -> Path:
+        env_dir = self._env_map().get("CLAUDE_CONFIG_DIR")
+        if env_dir:
+            return Path(env_dir) / ".claude.json"
+        if self._ctx is not None and getattr(self._ctx, "claude_dir", None) is not None:
+            return Path(self._ctx.claude_dir).parent / ".claude.json"
+        if self._claude_dir is not None:
+            return self._claude_dir.parent / ".claude.json"
+        return Path.home() / ".claude.json"
+
+    @property
     def claude_projects(self) -> Path:
         if self._ctx is not None and getattr(self._ctx, "claude_projects", None) is not None:
             return Path(self._ctx.claude_projects)
         if self._claude_projects is not None:
             return self._claude_projects
         return sessions_mod.CLAUDE_PROJECTS
+
+    @property
+    def codex_dir(self) -> Path:
+        env_home = self._env_map().get("CODEX_HOME")
+        if env_home:
+            return Path(env_home)
+        if self._ctx is not None and getattr(self._ctx, "codex_sessions", None) is not None:
+            return Path(self._ctx.codex_sessions).parent
+        if self._codex_sessions is not None:
+            return self._codex_sessions.parent
+        return Path.home() / ".codex"
 
     @property
     def codex_sessions(self) -> Path:
@@ -298,6 +320,26 @@ class AgentRegistry:
 
     def claude_lean_settings(self) -> dict[str, Any]:
         return base_mod.ClaudeAgent.lean_settings(self.claude_dir)
+
+    def ensure_workspace_trusted(
+        self,
+        kind: str,
+        cwd: str | Path | None,
+        *,
+        repo: str | Path | None = None,
+    ) -> bool:
+        """Pre-trust `cwd` (and `repo` for Codex) in the local agent config before launching a local agent."""
+        return trust_mod.ensure_workspace_trusted(
+            kind,
+            cwd,
+            repo=repo,
+            agy_dir=self.agy_dir,
+            claude_state_file=self.claude_state_file,
+            codex_dir=self.codex_dir,
+            lock_dir=self._ledger_home().root / "locks",
+            cfg=self._cfg_dict(),
+            kinds=self.kinds(),
+        )
 
 
 __all__ = ["AgentRegistry"]

@@ -349,7 +349,9 @@ class Offline(unittest.TestCase):
         self.assertTrue(worker.exists())
         out = self.reattach(tid)
         run = self.started()
-        self.assertEqual(run[run.index("--") + 1:], ["claude", "--resume", "s-worker"])
+        reattach_argv = run[run.index("--") + 1:]
+        self.assertEqual(reattach_argv[:3], ["claude", "--resume", "s-worker"])
+        self.assertIn("--settings", reattach_argv)
         self.assertEqual(run[run.index("--parent") + 1], "tpm")       # under the PM, as dispatch places a worker
         self.assertEqual(run[run.index("--cwd") + 1], self.repo)
         task = self.ledger.load(tid)
@@ -454,7 +456,8 @@ class Offline(unittest.TestCase):
         parent_dir = str(Path(self.repo).parent)
         self.session(parent_dir, "s-up", f"pm.py log {tid} 定位中", cwd=parent_dir)
         plan = workers_reattach.reattach_plan_for(self.ctx, self.ledger.load(tid))
-        self.assertEqual((plan["how"], plan["argv"][-2:], plan["cwd"]), ("resume", ["--resume", "s-up"], parent_dir))
+        self.assertEqual((plan["how"], plan["argv"][:3], plan["cwd"]), ("resume", ["claude", "--resume", "s-up"], parent_dir))
+        self.assertIn("--settings", plan["argv"])
 
     def test_reattach_resumes_a_codex_session(self):
         tid = self.task("cx", log=[{
@@ -549,7 +552,8 @@ class Offline(unittest.TestCase):
         self.assertEqual(run[2], "wS:p9")
         argv = shlex.split(run[3])
         self.assertEqual(argv[:3], ["claude", "--resume", "s-tui"])
-        self.assertIn(f"show {tid}", argv[3])                            # the prompt goes on its command line
+        self.assertIn("--settings", argv)
+        self.assertIn(f"show {tid}", argv[-1])                            # the prompt goes on its command line
         self.assertFalse([c for c in self.hc.raw_calls if c[0] == "run"])  # no hc terminal anywhere
         task = self.ledger.load(tid)
         self.assertEqual((task["pane"], task["workspace"], task["status"]), ("wS:p9", "wS", "in_progress"))

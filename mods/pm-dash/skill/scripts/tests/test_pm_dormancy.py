@@ -927,5 +927,152 @@ class ReviewResume(SeatBase):
         self.assertIn("error", last["reason"])
 
 
+class AgyResumableSessionFallback(unittest.TestCase):
+    """Fallback to projects/<slug>/agy-transcript.json when an agy PM has agent_session=None."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="pm-dorm-agy-fb-")
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.repo_dir = self.base / "dudu"
+        self.repo_dir.mkdir()
+        self.repo = str(self.repo_dir)
+        self.slug = "dudu"
+        self.ctx = make_ctx(self.base, pane="hc:t1k6")
+        self.proj = self.ctx.home.project(self.slug)
+        self.proj.ensure()
+        self.reg = {
+            "name": "pm-dudu",
+            "project": "dudu",
+            "slug": self.slug,
+            "repo": self.repo,
+            "pane": "hc:t1k6",
+            "runtime": "hc",
+            "terminal": "t1k6",
+            "agent": "agy",
+            "claimed": "2026-11-28 00:30",
+            "rotations": 6,
+            "agent_session": None,
+        }
+
+    def _write_transcript(self, cid: str) -> Path:
+        tp = self.ctx.agents.agy_dir / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
+        tp.parent.mkdir(parents=True, exist_ok=True)
+        tp.write_text('{"type":"USER_INPUT","content":"hi"}\n', encoding="utf-8")
+        return tp
+
+    def _write_agy_state(self, payload: dict) -> None:
+        self.proj.agy_transcript.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_fallback_reads_valid_v2_agy_transcript(self):
+        from pmlib.workers.sessions import pm_session_info_for
+
+        cid = "b731c8fe-b8f5-47a1-8483-d7d89928f536"
+        tp = self._write_transcript(cid)
+        self._write_agy_state({
+            "version": 2,
+            "session": {
+                "id": cid,
+                "pane": "hc:t1k6",
+                "claimed": "2026-11-28 00:30",
+                "rotations": 6,
+            },
+            "retired": ["old-conv-1"],
+            "cursors": {cid: {"path": str(tp), "offset": 42}},
+        })
+
+        self.assertEqual(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"), {"kind": "agy", "id": cid})
+        self.assertEqual(dormancy_mod.resumable_session(self.ctx, self.reg, "antigravity"), {"kind": "agy", "id": cid})
+        info = pm_session_info_for(self.ctx, self.reg)
+        self.assertEqual(info, {"kind": "agy", "id": cid, "path": str(tp), "hints": [self.repo]})
+        # Non-agy engines must NEVER fall back to agy-transcript.json.
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, dict(self.reg, agent="claude"), "claude"))
+
+    def test_fallback_reads_valid_v1_conversation_and_session_id(self):
+        reg0 = dict(self.reg, rotations=0)
+        self._write_agy_state({"conversation_id": "conv-v1-abc"})
+        self.assertEqual(dormancy_mod.resumable_session(self.ctx, reg0, "agy"), {"kind": "agy", "id": "conv-v1-abc"})
+
+        self._write_agy_state({"session_id": "sess-v1-xyz"})
+        self.assertEqual(dormancy_mod.resumable_session(self.ctx, reg0, "agy"), {"kind": "agy", "id": "sess-v1-xyz"})
+
+        # Bare v1 without pane/claimed/rotations is rejected once the PM has rotated.
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"))
+
+    def test_fallback_rejects_invalid_stale_retired_or_wrong_project_transcript(self):
+        import sqlite3
+
+        cid = "b731c8fe-b8f5-47a1-8483-d7d89928f536"
+        base_v2 = {
+            "version": 2,
+            "session": {"id": cid, "pane": "hc:t1k6", "claimed": "2026-11-28 00:30", "rotations": 6},
+            "retired": [],
+            "cursors": {},
+        }
+
+        # Invalid id formats
+        for bad_id in ("", "   ", "../escape", "-flag", "bad id"):
+            st = json.loads(json.dumps(base_v2))
+            st["session"]["id"] = bad_id
+            self._write_agy_state(st)
+            self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"), bad_id)
+
+        # Pane mismatch
+        st = json.loads(json.dumps(base_v2))
+        st["session"]["pane"] = "hc:old-pane"
+        self._write_agy_state(st)
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"))
+
+        # Claimed mismatch
+        st = json.loads(json.dumps(base_v2))
+        st["session"]["claimed"] = "2026-11-20 00:00"
+        self._write_agy_state(st)
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"))
+
+        # Rotations mismatch
+        st = json.loads(json.dumps(base_v2))
+        st["session"]["rotations"] = 5
+        self._write_agy_state(st)
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"))
+
+        # Retired in agy-transcript.json or registration or previous.agent_session
+        st = json.loads(json.dumps(base_v2))
+        st["retired"] = [cid]
+        self._write_agy_state(st)
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"))
+
+        self._write_agy_state(base_v2)
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, dict(self.reg, retired_sessions=[cid]), "agy"))
+        self.assertIsNone(dormancy_mod.resumable_session(
+            self.ctx, dict(self.reg, previous={"agent_session": {"kind": "agy", "id": cid}}), "agy",
+        ))
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, dict(self.reg, archived="2026-12-05"), "agy"))
+
+        # When agy brain directory exists, missing conversation dir is rejected.
+        (self.ctx.agents.agy_dir / "brain").mkdir(parents=True, exist_ok=True)
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"))
+
+        # Create brain dir, then verify conversation_summaries.db repo mismatch is rejected.
+        self._write_transcript(cid)
+        self.assertEqual(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"), {"kind": "agy", "id": cid})
+
+        other_repo = self.base / "other-project"
+        other_repo.mkdir()
+        db_path = self.ctx.agents.agy_dir / "conversation_summaries.db"
+        con = sqlite3.connect(db_path)
+        try:
+            con.execute(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)"
+            )
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?)",
+                (cid, json.dumps([f"file://{other_repo}"])),
+            )
+            con.commit()
+        finally:
+            con.close()
+        self.assertIsNone(dormancy_mod.resumable_session(self.ctx, self.reg, "agy"))
+
+
 if __name__ == "__main__":
     unittest.main()

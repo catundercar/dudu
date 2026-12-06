@@ -18,7 +18,9 @@ from ..ledger.task import Task, hc_terminal_of
 from ..messaging.envelope import P4_BATCH
 from ..osutil import clip
 from ..project.conversation import Conversation
+from ..secrets.perms import ensure_private_dir, is_within_root
 from ..store import lock_file, replace_task_file, unlock_file, write_atomic
+from ..terminals.hc import terminal_has_active_report
 from ..workers.send import queue_send_for, terminal_envelope
 from .config import HELPER_SCREEN_LINES, HELPER_TIMEOUT, HELPER_WAIT_MAX_PRINT, _positive_int
 
@@ -121,7 +123,10 @@ def capture_helper_screen_for(
         f"<!-- Captured from terminal screen ({note_en}). -->\n\n",
         f"<!-- 从终端屏幕截取（{note_zh}）。 -->\n\n",
     )
-    write_atomic(Path(result_path), (header + tail + "\n").encode("utf-8"), replace_fn=replace_task_file)
+    target_path = Path(result_path)
+    ensure_private_dir(target_path.parent, within=ctx.home.root)
+    target_mode = 0o600 if is_within_root(target_path, ctx.home.root) else None
+    write_atomic(target_path, (header + tail + "\n").encode("utf-8"), replace_fn=replace_task_file, mode=target_mode)
     return tail
 
 
@@ -496,7 +501,7 @@ def reconcile_owner_helpers_for(
             info = ctx.hc.get_raw(term, errors=True) or {}
         gone = ((info.get("error") or {}).get("kind") == "not_found"
                 or (not info.get("error") and info.get("state") != "live")
-                or (info.get("reported") and not info.get("status")))
+                or (info.get("reported") and not terminal_has_active_report(info)))
         if gone:
             entry, _ = _harvest_entry_for(
                 ctx, owner_kind, owner_id, slug, repo, h, reason="gone", kill_term=False, notify=eff_notify,

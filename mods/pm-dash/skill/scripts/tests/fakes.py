@@ -475,7 +475,8 @@ class FakeHc:
             return ""
         if info.get("state") != "live":
             return "exited"
-        state = (info.get("status") or {}).get("state")
+        from pmlib.terminals.hc import terminal_record_status
+        state = terminal_record_status(info)[0]
         return state if state in ("idle", "done", "blocked", "error") else ""
 
     def run(
@@ -1274,6 +1275,8 @@ class FakeProcs:
         self.terminated_pids: list[int] = []
         self.terminated_calls: list[dict[str, Any]] = []
         self.pid_commands: dict[int, str] = {}
+        self.pid_envs: dict[int, Mapping[str, str]] = {}
+        self._process_env_var_fn: Callable[[int, str], tuple[str, str | None]] | None = None
         self._tool_alive_fn: Callable[[int, int | None], bool] | None = None
         self._signal_tool_fn: Callable[[int, int, int | None], dict[str, Any]] | None = None
         self._next_pid = 10_000
@@ -1355,6 +1358,16 @@ class FakeProcs:
                 return False
         self.terminated_pids.append(int(pid))
         return True
+
+    def process_env_var(self, pid: int, name: str) -> tuple[str, str | None]:
+        if self._process_env_var_fn is not None:
+            return self._process_env_var_fn(int(pid), name)
+        env = self.pid_envs.get(int(pid))
+        if env is None:
+            return "unknown", None
+        if name in env:
+            return "present", str(env[name])
+        return "missing", None
 
     def spawn_pm(
         self,

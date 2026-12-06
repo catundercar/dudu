@@ -24,6 +24,7 @@ from ..ledger.deps import evaluate_depends_on
 from ..ledger.ledger import Ledger
 from ..ledger.task import ACTIVE, CLOSED, needs_cleanup, task_number
 from ..manager.launch import pm_compact_tokens
+from ..manager.seat import inspect_seat_health, live_source_sha
 from ..osutil import stale_lock, unfailing
 from ..project.conversation import conversation_events
 from ..project import dormancy as dormancy_mod
@@ -34,6 +35,7 @@ from ..quick.service import QuickSessions
 from ..quick.store import load_all_sessions
 from ..project.readmodel import (
     LiveSnapshot,
+    OwnerIndex,
     Projects,
     answered_tasks,
     asked_at,
@@ -309,13 +311,15 @@ def dash_state(ctx=None, *, operations=False):
         pms.append(pm_entry)
         pm_sources.append((rec, pm_entry, alive, repo_ok))
 
+    owner_idx = OwnerIndex(pms)
+
     def owner_pm(t):
-        hit = owner_of(t, pms)
+        hit = owner_idx.owner_of(t)
         return hit["name"] if hit else ""
 
     # The blocked tasks the user has answered, from each project's conversation log (read only when one of
     # its tasks is blocked): the project view says Answered, and they are not counted as waiting.
-    every = ledger.raw_tasks()
+    every = ledger.raw_tasks(readonly=True)
     blocked, asked = {}, {}
     for t in every:
         if t["status"] == "blocked":
@@ -349,6 +353,7 @@ def dash_state(ctx=None, *, operations=False):
     quick_svc = QuickSessions(ctx)
     if live_rows is not None and raw_quick:
         unfailing(lambda: quick_svc.reap_idle_terminals(live_rows=live_rows))
+    disk_source_sha = None
     for rec, p, alive, _ in pm_sources:
         pm_helpers = state_helpers(rec, hc_live, live_rows, hc_ended)
         if pm_helpers:
@@ -360,13 +365,23 @@ def dash_state(ctx=None, *, operations=False):
             term_addr = str(rec.get("terminal") or (p["pane"][3:] if str(p.get("pane") or "").startswith("hc:") else ""))
             term_row = (live_rows or {}).get(term_addr) if term_addr and isinstance(live_rows, dict) else None
             if term_addr and is_hc:
-                raw_info = ctx.hc.get_raw(term_addr, errors=True)
+                raw_info = projects_reg.last_hc_raw.get(term_addr)
+                if raw_info is None and (live_rows is None or term_addr in live_rows):
+                    raw_info = ctx.hc.get_raw(term_addr, errors=True)
                 if isinstance(raw_info, dict) and not raw_info.get("error") and raw_info.get("state") == "live":
                     term_row = raw_info
                     if slug and not p.get("space_id") and not rec.get("archived"):
                         sp_id = backfill_space_id(ctx, slug, rec, raw_info)
                         if sp_id:
                             p["space_id"] = sp_id
+            if alive and is_hc and not rec.get("archived") and not rec.get("machine"):
+                if disk_source_sha is None:
+                    disk_source_sha = live_source_sha(ctx)
+                seat_health = inspect_seat_health(
+                    ctx, repo, rec, slug=slug, term_info=term_row, disk_sha=disk_source_sha,
+                )
+                if seat_health is not None:
+                    p["seat_health"] = seat_health
             turn_target = repo or str(home.project(slug).root)
             turn_view = read_pm_turn_view(
                 ctx,
@@ -391,7 +406,7 @@ def dash_state(ctx=None, *, operations=False):
     for t in every:
         # Keep the archive index compact, including retired tasks outside the board's time window.
         if t.get("archived_at"):
-            owner = owner_of(t, pms)
+            owner = owner_idx.owner_of(t)
             if owner is not None:
                 row = {k: t.get(k) or "" for k in ("id", "title", "status", "archived_at")}
                 if task_number(t):
@@ -486,7 +501,7 @@ def dash_state(ctx=None, *, operations=False):
         tui_panes=frozenset(tui_panes) if tui_panes is not None else None,
     )
     counted = Projects(ctx.store, sessions=sessions, live=live_snap).counts(
-        today=today, pms=pms, tasks=every, answered=answered, shown=shown
+        today=today, pms=pms, tasks=every, answered=answered, shown=shown, owner_index=owner_idx
     )
     for p in pms:
         archived = p.get("archived_tasks", [])
@@ -511,6 +526,7 @@ def dash_state(ctx=None, *, operations=False):
                 ended=hc_ended,
                 repo_exists=repo_ok,
                 reattaching=reattaching,
+                owner_index=owner_idx,
             )
             if lost:
                 p["lost"] = lost

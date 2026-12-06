@@ -9,6 +9,7 @@ from pathlib import Path
 import select
 import signal
 import sys
+import threading
 import types
 from typing import Any, Callable, Mapping, Sequence
 
@@ -21,6 +22,7 @@ from .. import discord as discord_mod, osutil
 from ..agents.sessions import context_tokens
 from ..caller import Caller
 from ..context import Context
+from ..contracts.build import runtime_identity
 from ..errors import NotFound, PmError, Refused
 from ..events import deliver as deliver_mod
 from ..home import project_slug
@@ -28,6 +30,7 @@ from ..ledger.ledger import Ledger
 from ..ledger.task import ACTIVE
 from ..messaging.address import parse_legacy_endpoint
 from ..osutil import shell_join, slugify
+from ..procs import pid_is_zombie, supervisor_env
 from ..project.conversation import Conversation
 from ..project.operations import legacy_seat_files
 from ..project.project import (
@@ -95,6 +98,13 @@ from .seat import (
 
 # Statuses of open work that an archive pauses; a restore puts each back.
 ARCHIVE_PAUSES = ("proposed", "in_progress", "review", "blocked")
+
+# Legacy seat replacement timing knobs (`pm.py seat upgrade`).
+SEAT_UPGRADE_SELF_WAIT_S = 180
+SEAT_UPGRADE_IDLE_POLL_S = 0.5
+SEAT_UPGRADE_START_TIMEOUT_S = 5.0
+SEAT_UPGRADE_CONFIRM_S = 1.2
+SEAT_UPGRADE_AGENT_CONFIRM_S = 0.6
 
 
 def _bind_hc_session(rec: dict[str, Any], term: str, kind: str, epoch: int) -> None:
@@ -168,6 +178,16 @@ class RotateResult:
 class SeatResult:
     exit_code: int = 0
     exec_shell: bool = False
+
+
+@dataclass
+class SeatUpgradeResult:
+    mode: str
+    slug: str
+    terminal: str = ""
+    previous_terminal: str = ""
+    session_id: str = ""
+    lines: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1818,12 +1838,18 @@ class ManagerSessions:
             lock_fh.close()
             label = owner_slug if (slug or seat_registration) else Path(repo).name
             raise Refused(f"PM for {label} already exists at {live['pane_id']}; refusing second seat")
-        # Discard any leftover next-session.json from before this seat process started.
-        proj_files.next_session.unlink(missing_ok=True)
-        # A sleep left behind by an earlier seat of this terminal (it ended or crashed while the PM slept): this seat
-        # starts the PM afresh, so the project PM is awake again (P4).
+        hc_term = self.ctx.hc_terminal
+        loaded_source_sha = str(runtime_identity().get("source_sha") or "")
+        reloaded = seat_mod.pop_seat_reload(repo, slug=owner_slug, terminal=hc_term or self.ctx.pane, ctx=self.ctx)
         dorm = dormancy_mod.Dormancy(self.ctx, owner_slug, seat_root=proj_files.root)
-        dorm.reset("seat started")
+        if reloaded is None:
+            # Discard any leftover next-session.json from before this seat process started.
+            proj_files.next_session.unlink(missing_ok=True)
+            # A sleep left behind by an earlier seat of this terminal (it ended or crashed while the PM slept): this seat
+            # starts the PM afresh, so the project PM is awake again (P4).
+            dorm.reset("seat started")
+        elif reloaded.get("mode") != "sleep" and not reloaded.get("keep_dormancy"):
+            dorm.reset("seat reloaded")
 
         tty_fd, saved_termios = None, None
         if not osutil.WINDOWS and sys.stdin.isatty() and sys.stdout.isatty():
@@ -1870,18 +1896,78 @@ class ManagerSessions:
         win_job = _create_win_kill_job() if osutil.WINDOWS else None
         last_rc = 0
         managed = False
-        hc_term = self.ctx.hc_terminal
+        reexecing = False
+        patrol = seat_mod.SeatPatrol(self.ctx, repo, owner_slug)
+
+        def _try_reexec(payload: Mapping[str, Any], target_kind: str, fallback_argv: Sequence[str]) -> bool:
+            """Write `seat-reload.json`, restore cooked/sane PTY termios, and `os.execv` into updated `pm.py seat`.
+
+            Returns True only when a test-injected `reexec_seat` returned instead of replacing the process;
+            in production `os.execv` never returns, and on `OSError` we record failure backoff and continue in-process."""
+            if not seat_mod.can_reexec_seat(self.ctx):
+                patrol.record_reexec_failure()
+                return False
+            reexec_cmd = [
+                sys.executable,
+                str(self.ctx.procs.launcher()),
+                "--home", str(self.ctx.home.root),
+                "seat", "--repo", repo,
+                *(["--slug", owner_slug] if owner_slug else []),
+                *(["--kind", target_kind] if target_kind else []),
+                *(["--no-shell"] if no_shell else []),
+                "--", *list(fallback_argv),
+            ]
+            # Restore original cooked PTY termios (ECHO|ICANON) before os.execv so the new seat captures sane
+            # terminal attributes instead of raw mode left behind by the outgoing TUI agent.
+            _reclaim_tty(tty_fd)
+            _reset_seat_tty(tty_fd, saved_termios, flush_input=True)
+            seat_mod.write_seat_reload(repo, payload, slug=owner_slug, ctx=self.ctx)
+            try:
+                seat_mod.reexec_seat(reexec_cmd)
+            except OSError:
+                patrol.record_reexec_failure()
+                with contextlib.suppress(OSError):
+                    seat_mod.seat_reload_path(repo, slug=owner_slug, ctx=self.ctx).unlink(missing_ok=True)
+                return False
+            return True
+
         try:
-            spec: dict[str, Any] | None = {
-                "argv": argv,
-                "kind": kind or self.ctx.agents.kind_from_argv(argv) or "claude",
-                "prompt": prompt or "",
-                "rotated_in": False,
-                "is_fallback": False,
-            }
-            seq = 0
+            seq = int(reloaded.get("seq") or 0) if isinstance(reloaded, Mapping) else 0
+            if isinstance(reloaded, Mapping) and reloaded.get("mode") == "sleep":
+                sleep_kind = str(reloaded.get("kind") or kind or self.ctx.agents.kind_from_argv(argv) or "claude")
+                spec = self._sleep_in_seat(
+                    repo, owner_slug, dorm, rotation, Rotation(self.ctx, owner_slug, repo),
+                    sleep_kind, stopping, tty_fd, seq, patrol=patrol, source_sha=loaded_source_sha,
+                )
+            elif isinstance(reloaded, Mapping) and isinstance(reloaded.get("spec"), Mapping) and reloaded["spec"].get("argv"):
+                spec = dict(reloaded["spec"])
+            else:
+                spec = {
+                    "argv": argv,
+                    "kind": kind or self.ctx.agents.kind_from_argv(argv) or "claude",
+                    "prompt": prompt or "",
+                    "rotated_in": False,
+                    "is_fallback": False,
+                }
             while spec is not None and not stopping[0]:
+                if spec.get("_reexec_sleep"):
+                    sleep_kind = str(spec.get("kind") or kind or "claude")
+                    if _try_reexec(
+                        {"mode": "sleep", "kind": sleep_kind, "seq": seq,
+                         "terminal": hc_term or self.ctx.pane, "reason": str(spec.get("reason") or "code_upgrade"),
+                         "keep_dormancy": True},
+                        sleep_kind,
+                        argv,
+                    ):
+                        reexecing = True
+                        break
+                    spec = self._sleep_in_seat(
+                        repo, owner_slug, dorm, rotation, Rotation(self.ctx, owner_slug, repo),
+                        sleep_kind, stopping, tty_fd, seq, patrol=patrol, source_sha=loaded_source_sha,
+                    )
+                    continue
                 seq += 1
+                patrol.reset_session()
                 _reclaim_tty(tty_fd)
                 _reset_seat_tty(tty_fd, saved_termios, flush_input=(seq > 1))
                 cur_kind = spec.get("kind") or self.ctx.agents.kind_from_argv(spec["argv"]) or "claude"
@@ -1899,6 +1985,7 @@ class ManagerSessions:
                         spec["argv"] = launch_mod.host_command(self.ctx.home.root, seat_slug, spec["argv"], cur_kind)
                 managed = launch_mod.is_host_command(spec["argv"])
                 child_env = successor_env(kind=cur_kind, argv=spec["argv"], ctx=self.ctx)
+                applied_compact_env = launch_mod.pm_compact_env(cur_kind, spec["argv"], ctx=self.ctx)
                 if managed:
                     child_env["PM_FOREGROUND_OPENING"] = spec.get("prompt") or ""
                 else:
@@ -1925,6 +2012,8 @@ class ManagerSessions:
                                         "kind": cur_kind, "argv": spec["argv"], "started_at": self.ctx.clock.now(),
                                         "started_ms": started_ms, "base_turn": base_turn,
                                         "session_seq": seq, "foreground_host": managed,
+                                        "source_sha": loaded_source_sha,
+                                        **({"compact_env": applied_compact_env} if applied_compact_env else {}),
                                         # P4: this seat waits for a wake when its agent is put to sleep; an older
                                         # seat would end instead, so the deliverer never puts its agent to sleep.
                                         **({} if managed else {"dormancy": dormancy_mod.SEAT_CAPABILITY})},
@@ -1944,6 +2033,35 @@ class ManagerSessions:
                         continue
                     dorm.finish_wake(spec["wake_id"], mode="fallback" if spec.get("is_fallback") else "resumed",
                                      reason=spec.get("wake_reason") or how, agent_pid=proc.pid)
+                    if spec.get("resume_of"):
+                        reg_now = (self.ctx.store.registration(seat_slug) if seat_slug else None) or self.projects.pm_record(repo)
+                        if isinstance(reg_now, Mapping):
+                            osutil.unfailing(
+                                dormancy_mod.remember_pm_session_for,
+                                self.ctx, reg_now, session_id=str(spec["resume_of"]), kind=cur_kind,
+                            )
+                elif spec.get("reloaded_resume") and spec.get("resume_of"):
+                    woke, how = dormancy_mod.confirm_resume(self.ctx, proc, hc_term, cur_kind, started_ms)
+                    if not woke:
+                        active_proc[0] = None
+                        if proc.poll() is None:
+                            osutil.stop_pid_group(proc.pid)
+                        proc.wait()
+                        _reclaim_tty(tty_fd)
+                        spec = self._dormancy_fallback(repo, seat_slug, dorm, spec, how)
+                        continue
+                    reg_now = (self.ctx.store.registration(seat_slug) if seat_slug else None) or self.projects.pm_record(repo)
+                    if isinstance(reg_now, Mapping):
+                        osutil.unfailing(
+                            dormancy_mod.remember_pm_session_for,
+                            self.ctx, reg_now, session_id=str(spec["resume_of"]), kind=cur_kind,
+                        )
+                    reload_why = str(spec.get("reload_reason") or "seat reload")
+                    by = f"hc:{hc_term}" if hc_term else self.ctx.pane
+                    Conversation(self.ctx, repo, slug=seat_slug).record("pm", by=by, notice=True, text=tr(
+                        f"PM seat reloaded smoothly ({reload_why}) and resumed the active session.",
+                        f"PM 座位已平滑重载（{reload_why}），并无损续接原会话。",
+                    ))
                 elif dorm.state() != "awake":
                     dorm.reset("another session started")
                 if not managed and hc_term and spec.get("prompt"):
@@ -1958,9 +2076,34 @@ class ManagerSessions:
                             osutil.stop_pid_group(proc.pid)
                             break
                         self.ctx.clock.sleep(seat_mod.SEAT_POLL)
+
+                pending_reload: list[dict[str, Any]] = []
+
+                def _on_patrol_tick() -> bool:
+                    if not patrol.due():
+                        return False
+                    plan = patrol.check_smooth_reload(
+                        proc.pid, cur_kind, spec["argv"],
+                        term=hc_term, managed=managed, rotation=transaction, dorm=dorm,
+                    )
+                    if plan is not None:
+                        resume_argv = _resume_command(
+                            self.ctx, repo, owner_slug,
+                            {"kind": cur_kind, "argv": spec["argv"], "session": plan["session"]},
+                        )
+                        if resume_argv and patrol.execute_smooth_stop(proc.pid, plan, term=hc_term, rotation=transaction):
+                            pending_reload.append({**plan, "resume_argv": resume_argv})
+                            return True
+                    patrol.check_idle_compact(
+                        proc.pid, cur_kind, spec["argv"],
+                        term=hc_term, managed=managed, rotation=transaction, dorm=dorm,
+                    )
+                    return False
+
                 started, reason = _wait_seat_session(repo, proc, cur_kind, base_turn,
                     rotated_in=bool(spec.get("rotated_in") and not managed and not spec.get("rotation_id")),
-                    stopping=stopping, slug=owner_slug, ctx=self.ctx)
+                    stopping=stopping, slug=owner_slug,
+                    on_tick=None if managed else _on_patrol_tick, ctx=self.ctx)
                 last_rc = proc.wait()
                 if spec.get("rotation_id"):
                     started = not transaction.pending.exists()
@@ -1968,14 +2111,26 @@ class ManagerSessions:
                 _reclaim_tty(tty_fd)
                 write_seat_state(repo, {"pid": os.getpid(), "terminal": hc_term or self.ctx.pane, "agent_pid": None,
                                         "kind": cur_kind, "argv": spec["argv"], "started_at": self.ctx.clock.now(),
-                                        "session_seq": seq, "foreground_host": managed},
+                                        "session_seq": seq, "foreground_host": managed,
+                                        "source_sha": loaded_source_sha},
                                        slug=owner_slug, ctx=self.ctx)
                 if stopping[0]:
                     break
                 with file_lock(rotation.lock):
                     nxt, expired_nxt = pop_next_session(repo, slug=owner_slug, ctx=self.ctx)
                 if nxt is not None:
-                    spec = {**nxt, "rotated_in": True, "is_fallback": False}
+                    next_spec = {**nxt, "rotated_in": True, "is_fallback": False}
+                    patrol.check_code_upgrade()
+                    if patrol.code_stale and launch_mod.pm_auto_reload_seat(ctx=self.ctx) and patrol.can_attempt_reexec(explicit=False):
+                        if _try_reexec(
+                            {"mode": "spec", "spec": next_spec, "seq": seq,
+                             "terminal": hc_term or self.ctx.pane, "reason": "code_upgrade"},
+                            str(next_spec.get("kind") or cur_kind),
+                            next_spec["argv"],
+                        ):
+                            reexecing = True
+                            break
+                    spec = next_spec
                     continue
                 if expired_nxt is not None:
                     why = tr(f"queued rotation expired after {SEAT_NEXT_MAX_AGE}s",
@@ -1984,10 +2139,49 @@ class ManagerSessions:
                         transaction.fallback(expired_nxt, why, seq + 1)
                     spec = build_fallback_spec(repo, expired_nxt, why, slug=owner_slug, ctx=self.ctx)
                     continue
+                if pending_reload:
+                    plan = pending_reload.pop()
+                    resume_spec = {
+                        "argv": plan["resume_argv"],
+                        "kind": cur_kind,
+                        "prompt": "",
+                        "rotated_in": False,
+                        "is_fallback": False,
+                        "resume_of": str(plan["session"].get("id") or ""),
+                        "reloaded_resume": True,
+                        "reload_reason": str(plan.get("reason") or "seat reload"),
+                        "_checkpoint": {"kind": cur_kind, "session": plan["session"]},
+                    }
+                    if plan.get("reexec"):
+                        if _try_reexec(
+                            {"mode": "resume", "spec": resume_spec, "seq": seq,
+                             "terminal": hc_term or self.ctx.pane, "reason": resume_spec["reload_reason"]},
+                            cur_kind,
+                            plan["resume_argv"],
+                        ):
+                            reexecing = True
+                            break
+                    spec = resume_spec
+                    continue
                 if not managed and dorm.slept(proc.pid):
                     # P4: the deliverer put this PM to sleep. Keep the terminal, wait for one wake, then resume.
-                    spec = self._sleep_in_seat(repo, owner_slug, dorm, rotation, transaction,
-                                               cur_kind, stopping, tty_fd, seq)
+                    woke_spec = self._sleep_in_seat(
+                        repo, owner_slug, dorm, rotation, transaction,
+                        cur_kind, stopping, tty_fd, seq, patrol=patrol, source_sha=loaded_source_sha,
+                    )
+                    if (woke_spec is not None and not woke_spec.get("_reexec_sleep")
+                            and patrol.check_code_upgrade() and launch_mod.pm_auto_reload_seat(ctx=self.ctx)
+                            and patrol.can_attempt_reexec(explicit=False)):
+                        if _try_reexec(
+                            {"mode": "spec", "spec": woke_spec, "seq": seq,
+                             "terminal": hc_term or self.ctx.pane, "reason": "code_upgrade",
+                             "keep_dormancy": True},
+                            str(woke_spec.get("kind") or cur_kind),
+                            woke_spec["argv"],
+                        ):
+                            reexecing = True
+                            break
+                    spec = woke_spec
                     continue
                 if spec.get("rotated_in") and not spec.get("is_fallback") and (
                         not started or (managed and last_rc and not spec.get("rotation_id"))):
@@ -2004,11 +2198,12 @@ class ManagerSessions:
                 with contextlib.suppress(OSError):
                     os.close(tty_fd)
             _close_win_job(win_job)
-            with contextlib.suppress(Exception):
-                dorm.reset("seat ended")
-            proj_files.seat_state.unlink(missing_ok=True)
-            if stopping[0]:
-                proj_files.next_session.unlink(missing_ok=True)
+            if not reexecing:
+                with contextlib.suppress(Exception):
+                    dorm.reset("seat ended")
+                proj_files.seat_state.unlink(missing_ok=True)
+                if stopping[0]:
+                    proj_files.next_session.unlink(missing_ok=True)
             with contextlib.suppress(OSError):
                 unlock_file(lock_fh)
             lock_fh.close()
@@ -2018,15 +2213,557 @@ class ManagerSessions:
 
         return SeatResult(exit_code=last_rc, exec_shell=False)
 
+    def _confirm_upgraded_seat_live(
+        self,
+        repo: str,
+        slug: str,
+        reg: Mapping[str, Any],
+        made: str,
+        *,
+        start_timeout_s: float = SEAT_UPGRADE_START_TIMEOUT_S,
+        confirm_s: float = SEAT_UPGRADE_CONFIRM_S,
+    ) -> tuple[bool, str]:
+        """Briefly probe a newly launched upgraded seat terminal so an immediate resume crash (e.g. non-zero exit)
+        is detected BEFORE switching registration or reporting success."""
+        info = self.ctx.hc.get_raw(made, errors=True)
+        if not isinstance(info, Mapping) or info.get("error") or info.get("state") != "live":
+            exit_code = info.get("exit_code") if isinstance(info, Mapping) else None
+            suffix = f" (exit {exit_code})" if exit_code is not None else ""
+            return False, f"terminal hc:{made} exited immediately{suffix}"
+        raw_pid = info.get("pid")
+        new_pid = raw_pid if (isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 1) else None
+        if not _is_real_hc(self.ctx) and new_pid is None:
+            # Pure mock FakeHc without a spawned OS process: terminal is reported live.
+            return True, ""
+
+        probe_reg = dict(reg)
+        probe_reg["terminal"] = made
+        probe_reg["pane"] = f"hc:{made}"
+
+        def _proc_dead() -> bool:
+            return bool(new_pid and (not osutil.pid_alive(new_pid) or pid_is_zombie(new_pid)))
+
+        def _term_failure(cur_info: Any) -> str:
+            if not isinstance(cur_info, Mapping) or cur_info.get("error") or cur_info.get("state") != "live":
+                code = cur_info.get("exit_code") if isinstance(cur_info, Mapping) else None
+                return f"terminal hc:{made} exited{f' (exit {code})' if code is not None else ''}"
+            return ""
+
+        start_deadline = self.ctx.clock.monotonic() + max(0.5, float(start_timeout_s))
+        lock_seen_at: float | None = None
+        agent_seen_at: float | None = None
+        observed_agent_pid: int | None = None
+        while self.ctx.clock.monotonic() < start_deadline:
+            fail = _term_failure(self.ctx.hc.get_raw(made, errors=True))
+            if fail:
+                return False, fail
+            if _proc_dead():
+                return False, f"seat process {new_pid} exited during startup"
+            if seat_running(repo, slug=slug, rec=probe_reg, ctx=self.ctx):
+                if lock_seen_at is None:
+                    lock_seen_at = self.ctx.clock.monotonic()
+                st = read_seat_state(repo, slug=slug, rec=probe_reg, ctx=self.ctx)
+                cur_agent_pid = (
+                    st.get("agent_pid")
+                    if isinstance(st.get("agent_pid"), int) and not isinstance(st.get("agent_pid"), bool) and st.get("agent_pid") > 1
+                    else None
+                )
+                if cur_agent_pid is not None:
+                    observed_agent_pid = cur_agent_pid
+                    agent_seen_at = self.ctx.clock.monotonic()
+                    break
+                if st.get("session_seq") and not st.get("dormant") and st.get("agent_pid") is None:
+                    return False, f"resumed agent in hc:{made} exited immediately"
+            self.ctx.clock.sleep(0.05)
+
+        if lock_seen_at is None:
+            fail = _term_failure(self.ctx.hc.get_raw(made, errors=True))
+            if fail:
+                return False, fail
+            if _proc_dead():
+                return False, f"seat process {new_pid} exited during startup"
+            return False, f"seat in hc:{made} did not acquire seat.lock within {start_timeout_s:.1f}s"
+        if observed_agent_pid is None:
+            return False, f"resumed agent in hc:{made} did not start within {start_timeout_s:.1f}s"
+
+        stable_until = max(lock_seen_at + max(0.2, float(confirm_s)), (agent_seen_at or lock_seen_at) + SEAT_UPGRADE_AGENT_CONFIRM_S)
+        while self.ctx.clock.monotonic() < stable_until:
+            fail = _term_failure(self.ctx.hc.get_raw(made, errors=True))
+            if fail:
+                return False, fail
+            if _proc_dead():
+                return False, f"seat process {new_pid} exited right after launch"
+            if not seat_running(repo, slug=slug, rec=probe_reg, ctx=self.ctx):
+                return False, f"seat in hc:{made} released seat.lock right after launch"
+            st = read_seat_state(repo, slug=slug, rec=probe_reg, ctx=self.ctx)
+            cur_agent_pid = (
+                st.get("agent_pid")
+                if isinstance(st.get("agent_pid"), int) and not isinstance(st.get("agent_pid"), bool) and st.get("agent_pid") > 1
+                else None
+            )
+            if cur_agent_pid is None and not st.get("dormant"):
+                return False, f"resumed agent in hc:{made} exited right after launch"
+            if cur_agent_pid is not None:
+                observed_agent_pid = cur_agent_pid
+            if observed_agent_pid and (not osutil.pid_alive(observed_agent_pid) or pid_is_zombie(observed_agent_pid)):
+                return False, f"resumed agent process {observed_agent_pid} exited right after launch"
+            self.ctx.clock.sleep(0.05)
+
+        fail = _term_failure(self.ctx.hc.get_raw(made, errors=True))
+        if fail:
+            return False, fail
+        if _proc_dead() or not seat_running(repo, slug=slug, rec=probe_reg, ctx=self.ctx):
+            return False, f"seat in hc:{made} exited during resume confirmation"
+        if observed_agent_pid and (not osutil.pid_alive(observed_agent_pid) or pid_is_zombie(observed_agent_pid)):
+            return False, f"resumed agent process {observed_agent_pid} exited during resume confirmation"
+        return True, ""
+
+    def upgrade_seat(
+        self,
+        repo_arg: str | Path | None = None,
+        *,
+        slug: str | None = None,
+        force: bool = False,
+        reload_only: bool = False,
+        wait_s: float = 10.0,
+        wait_idle_s: float = 0.0,
+    ) -> SeatUpgradeResult:
+        """One-shot session-preserving seat upgrade/reload (`pm.py seat upgrade|reload --project <slug>`).
+
+        - On a current seat (`seat.json` has `source_sha` and re-exec is supported): drops `seat-reload.request`
+          so the seat reloads in place via `os.execv` without changing terminals.
+        - On a legacy seat (e.g. an older `pm.py seat` process that ignores `seat-reload.request` and lacks
+          `AGY_CLI_AUTO_COMPACT_OVERRIDE`): cleanly stops the old seat process under `rotation.lock` + `typist.lock`,
+          waits for `seat.lock` release, and launches a fresh `pm.py seat` terminal in the same Herdr space resuming
+          the exact same native PM session (`--resume <session_id>`) with current `pmlib` and compaction env."""
+        tr = self.ctx.config.tr
+        eff_slug = str(slug or "").strip() if (slug and valid_slug(str(slug).strip())) else ""
+        rec: dict[str, Any] | None = None
+        repo: str = ""
+        if eff_slug:
+            rec = self.ctx.store.registration(eff_slug)
+            if rec:
+                folders = project_folders(rec)
+                repo = str(rec.get("repo") or (folders[0]["path"] if folders else "") or self.ctx.home.project(eff_slug).ensure())
+        elif isinstance(repo_arg, str) and valid_slug(repo_arg):
+            direct = self.ctx.store.registration(repo_arg)
+            if direct is not None:
+                rec = direct
+                eff_slug = registration_slug(rec) or repo_arg
+                folders = project_folders(rec)
+                repo = str(rec.get("repo") or (folders[0]["path"] if folders else "") or self.ctx.home.project(eff_slug).ensure())
+        if rec is None:
+            target = "." if repo_arg is None else repo_arg
+            repo = self.projects.project_root_for(target, slug=eff_slug or None) or ""
+            rec = self.projects.pm_record(repo) if repo else None
+        if not rec:
+            raise NotFound(tr("no PM registered for this project", "未找到该项目的 PM 注册记录"))
+        resolved_slug = eff_slug or registration_slug(rec) or (project_slug(repo) if repo else "")
+        if not repo:
+            folders = project_folders(rec)
+            repo = str(rec.get("repo") or (folders[0]["path"] if folders else "") or self.ctx.home.project(resolved_slug).ensure())
+        if rec.get("archived"):
+            raise Refused(tr("cannot upgrade an archived project's PM seat", "已归档项目的 PM 座位不能升级"))
+        if rec.get("machine") or rec.get("runtime") != "hc":
+            raise Refused(tr("seat upgrade only supports local hc PM seats", "seat 升级仅支持本机 hc PM 座位"))
+
+        seat = read_seat_state(repo, slug=resolved_slug, rec=rec, ctx=self.ctx)
+        if seat.get("foreground_host"):
+            raise Refused(tr("restricted foreground host seats do not use seat upgrade", "受限前台座位不支持 seat 升级"))
+        old_term = str(rec.get("terminal") or (rec["pane"][3:] if str(rec.get("pane") or "").startswith("hc:") else ""))
+        old_info = self.ctx.hc.get_raw(old_term, errors=True) if old_term else None
+        term_live = isinstance(old_info, Mapping) and not old_info.get("error") and old_info.get("state") == "live"
+        kind = str(seat.get("kind") or rec.get("agent") or "claude").strip().lower()
+        if kind in launch_mod.AGY_KINDS:
+            kind = "agy"
+        cur_sess = rec.get("agent_session") if isinstance(rec.get("agent_session"), Mapping) else {}
+        sess_id = str(cur_sess.get("id") or "")
+        sess = dormancy_mod.resumable_session(self.ctx, rec, kind)
+        fb_path = ""
+        if sess is not None and not sess_id:
+            if kind == "agy":
+                fb_full = dormancy_mod.agy_transcript_fallback_session(self.ctx, rec)
+                fb_path = str((fb_full or {}).get("path") or "")
+            osutil.unfailing(
+                dormancy_mod.remember_pm_session_for,
+                self.ctx,
+                rec,
+                transcript=fb_path,
+                session_id=str(sess["id"]),
+                kind=kind,
+            )
+            sess_id = str(sess["id"])
+        health = seat_mod.inspect_seat_health(
+            self.ctx, repo, rec, slug=resolved_slug, seat=seat, term_info=old_info if term_live else None,
+        )
+        seat_live = seat_running(repo, slug=resolved_slug, rec=rec, ctx=self.ctx)
+        is_new_seat = bool(seat.get("source_sha")) and seat_live
+
+        # Modern seat: use in-place `seat-reload.request` when the host supports `os.execv` (POSIX) and terminal is live.
+        if is_new_seat and term_live and not osutil.WINDOWS:
+            if not reload_only and not force and health and health["ok"]:
+                return SeatUpgradeResult(
+                    mode="noop",
+                    slug=resolved_slug,
+                    terminal=old_term,
+                    previous_terminal=old_term,
+                    session_id=sess_id,
+                    lines=[tr(
+                        f"PM seat for {resolved_slug} (hc:{old_term}) is already healthy and up to date.",
+                        f"项目 {resolved_slug} 的 PM 座位（hc:{old_term}）已是最新且健康，无需升级。",
+                    )],
+                )
+            seat_mod.request_seat_reload(
+                repo, slug=resolved_slug,
+                reason="manual reload" if reload_only else "seat upgrade",
+                reexec=True,
+                ctx=self.ctx,
+            )
+            return SeatUpgradeResult(
+                mode="requested_reload",
+                slug=resolved_slug,
+                terminal=old_term,
+                previous_terminal=old_term,
+                session_id=sess_id,
+                lines=[tr(
+                    f"Smooth in-place reload queued for {resolved_slug} (hc:{old_term}); "
+                    "the seat will exec the updated pmlib and resume the active session once idle.",
+                    f"已为 {resolved_slug}（hc:{old_term}）排入原地平滑重载；"
+                    "座位空闲后将原地加载最新 pmlib 并无损续接原会话。",
+                )],
+            )
+
+        # Legacy seat (no `source_sha` — ignores `seat-reload.request`) or dead/Windows seat:
+        # cleanly stop the old seat process and launch a new `pm.py seat` terminal resuming the exact native session.
+        if sess is None:
+            raise Refused(tr(
+                f"PM session for {resolved_slug} has no natively resumable {kind} session; run `pm.py rotate` instead.",
+                f"项目 {resolved_slug} 当前没有可原生续接的 {kind} 会话；请改用 `pm.py rotate`。",
+            ))
+        old_argv = list(seat.get("argv") or [])
+        resume_argv = _resume_command(self.ctx, repo, resolved_slug, {"kind": kind, "argv": old_argv, "session": sess})
+        if not resume_argv:
+            raise Refused(tr(
+                f"cannot build native resume command for {kind} session {sess['id']}",
+                f"无法为 {kind} 会话 {sess['id']} 构造原生续接命令",
+            ))
+
+        is_self = bool(self.ctx.pane and rec.get("pane") == self.ctx.pane)
+        if is_self:
+            det_args = ["seat", "upgrade", "--project", resolved_slug]
+            if force:
+                det_args.append("--force")
+            else:
+                eff_wait = int(wait_idle_s) if wait_idle_s > 0 else SEAT_UPGRADE_SELF_WAIT_S
+                det_args.extend(["--wait-idle", str(eff_wait)])
+            started_det = self.ctx.procs.spawn_pm(det_args, env=supervisor_env(self.ctx.env), cwd=repo)
+            if started_det is None:
+                raise Refused(tr(
+                    f"could not spawn detached seat upgrade; run `pm.py seat upgrade --project {resolved_slug}` from an external shell",
+                    f"无法启动独立升级进程；请在外部终端运行 `pm.py seat upgrade --project {resolved_slug}`",
+                ))
+            return SeatUpgradeResult(
+                mode="scheduled_legacy_replace",
+                slug=resolved_slug,
+                terminal=old_term,
+                previous_terminal=old_term,
+                session_id=str(sess["id"]),
+                lines=[tr(
+                    f"Detached legacy seat upgrade started for {resolved_slug}; end this turn briefly so the new seat can resume session {sess['id']}.",
+                    f"已启动独立的旧座位升级任务（{resolved_slug}）；请简短结束当前轮次，新座位将无损续接会话 {sess['id']}。",
+                )],
+            )
+
+        proj_files = self.ctx.home.project(resolved_slug)
+        proj_files.ensure()
+        idle_deadline = (
+            self.ctx.clock.monotonic() + max(0.0, float(wait_idle_s))
+            if (not force and float(wait_idle_s) > 0)
+            else 0.0
+        )
+
+        while True:
+            retry_busy_msg = ""
+            with file_lock(proj_files.root / "rotation.lock"):
+                reg = self.ctx.store.registration(resolved_slug)
+                if not reg or reg.get("archived"):
+                    raise Refused("target_unavailable")
+                rotation = Rotation(self.ctx, resolved_slug, repo)
+                if rotation.exists():
+                    if rotation.reconcile_locked() != "changed":
+                        raise Refused("rotation_already_pending")
+                    reg = self.ctx.store.registration(resolved_slug) or reg
+                old_term = str(reg.get("terminal") or (reg["pane"][3:] if str(reg.get("pane") or "").startswith("hc:") else ""))
+                old_info = self.ctx.hc.get_raw(old_term, errors=True) if old_term else None
+                if isinstance(old_info, Mapping) and isinstance(old_info.get("error"), Mapping):
+                    ek = str(old_info["error"].get("kind") or "")
+                    if ek not in ("not_found", "finished"):
+                        raise Refused(tr(
+                            f"cannot verify hc terminal {old_term} ({ek}); refusing to stop legacy seat",
+                            f"无法确认 hc 终端 {old_term} 状态（{ek}），拒绝停止旧座位",
+                        ))
+                term_live = isinstance(old_info, Mapping) and not old_info.get("error") and old_info.get("state") == "live"
+                if term_live and not self.projects.owns_pm_label(reg, old_info.get("labels")):
+                    raise Refused("PM terminal ownership unconfirmed")
+
+                seat = read_seat_state(repo, slug=resolved_slug, rec=reg, ctx=self.ctx)
+                seat_was_running = seat_running(repo, slug=resolved_slug, rec=reg, ctx=self.ctx)
+                if not force and seat.get("source_sha") and seat_was_running and term_live:
+                    cur_health = seat_mod.inspect_seat_health(
+                        self.ctx, repo, reg, slug=resolved_slug, seat=seat, term_info=old_info,
+                    )
+                    if cur_health and cur_health["ok"]:
+                        cur_s = reg.get("agent_session") if isinstance(reg.get("agent_session"), Mapping) else {}
+                        return SeatUpgradeResult(
+                            mode="noop",
+                            slug=resolved_slug,
+                            terminal=old_term,
+                            previous_terminal=old_term,
+                            session_id=str(cur_s.get("id") or sess["id"]),
+                            lines=[tr(
+                                f"PM seat for {resolved_slug} (hc:{old_term}) is already healthy and up to date.",
+                                f"项目 {resolved_slug} 的 PM 座位（hc:{old_term}）已是最新且健康，无需升级。",
+                            )],
+                        )
+
+                old_seat_pid = seat.get("pid") if isinstance(seat.get("pid"), int) and not isinstance(seat.get("pid"), bool) else None
+                old_agent_pid = seat.get("agent_pid") if isinstance(seat.get("agent_pid"), int) and not isinstance(seat.get("agent_pid"), bool) else None
+
+                tracker = TurnTracker(self.ctx, repo, slug=resolved_slug)
+                tracker.ensure_mailbox_migrated()
+                mailbox = tracker.pm_mailbox
+                ep = record_endpoint(reg) or (parse_legacy_endpoint(old_term, runtime_hint="hc") if old_term else None)
+                owner_pid = os.getpid()
+                owner = f"{owner_pid}:seat_upgrade:{os.urandom(4).hex()}"
+                now_ms = int(float(self.ctx.clock.time()) * 1000)
+                have_lease = False
+                if ep is not None:
+                    have_lease = mailbox.acquire_typist_lease(ep.uid, owner_pid, ttl_ms=60_000, now_ms=now_ms, owner=owner)
+                    if not have_lease and not force:
+                        retry_busy_msg = tr(
+                            "PM terminal typist is busy; retry once idle or pass --force",
+                            "PM 终端正在投递中；请空闲后重试或加 --force",
+                        )
+                try:
+                    if not retry_busy_msg and not force and term_live:
+                        status = (old_info.get("status") or {}) if isinstance(old_info.get("status"), Mapping) else {}
+                        if status.get("state") not in (None, "", "idle", "done") or tracker.turn_state(old_term)[0] == "working":
+                            retry_busy_msg = tr(
+                                "PM is currently working; wait until idle or pass --force",
+                                "PM 正在执行中；请等空闲后再升级或加 --force",
+                            )
+                        elif seat_was_running and old_agent_pid and old_agent_pid > 1:
+                            try:
+                                if self.ctx.procs.background_jobs({"pid": old_agent_pid}):
+                                    retry_busy_msg = tr(
+                                        "PM has active background work; wait until finished or pass --force",
+                                        "PM 下仍有后台任务运行；请等待完成或加 --force",
+                                    )
+                            except Refused:
+                                raise
+                            except Exception:  # noqa: BLE001
+                                pass
+                            if not retry_busy_msg and dormancy_mod.services_sharing_group(self.ctx, repo, old_agent_pid):
+                                raise Refused(tr(
+                                    "a registered service shares the PM process group; restart it with `pm.py service` first",
+                                    "有常驻服务共享 PM 进程组；请先迁移到 `pm.py service`",
+                                ))
+
+                    if retry_busy_msg:
+                        if idle_deadline > 0 and self.ctx.clock.monotonic() < idle_deadline:
+                            # Release typist lease & rotation.lock before sleeping so the active turn can finish.
+                            pass
+                        else:
+                            raise Refused(retry_busy_msg)
+                    else:
+                        old_space_id = str(
+                            ((old_info or {}).get("labels") or {}).get("herdr.space")
+                            or reg.get("space_id")
+                            or ""
+                        ).strip()
+                        display_name = project_display_name(reg, repo)
+                        pm_label = (
+                            resolved_slug
+                            if (reg.get("slug") or "folders" in reg or resolved_slug != project_slug(repo))
+                            else Path(repo).name
+                        )
+
+                        # Discard any stale next-session.json so the legacy seat exits cleanly instead of spawning another child.
+                        proj_files.next_session.unlink(missing_ok=True)
+                        legacy_files = legacy_seat_files(self.ctx, resolved_slug, reg, require_lock=False)
+                        if legacy_files is not None:
+                            legacy_files.next_session.unlink(missing_ok=True)
+
+                        # Cleanly terminate the legacy seat ONLY when `seat.lock` is actually held; NEVER signal a stale
+                        # `seat.json` PID that no longer owns the lock (prevents PID-reuse false kills).
+                        hc_killed = False
+                        if seat_was_running:
+                            signalled_pid: int | None = None
+                            term_pid = (
+                                old_info.get("pid")
+                                if (term_live and isinstance(old_info, Mapping) and isinstance(old_info.get("pid"), int)
+                                    and not isinstance(old_info.get("pid"), bool))
+                                else None
+                            )
+                            for cand in (old_seat_pid, term_pid):
+                                if cand and cand > 1 and cand != os.getpid():
+                                    # When hc confirms this exact live PM terminal's root PID matches the seated PID
+                                    # while seat.lock is held, it cannot be an unrelated reused PID; otherwise verify
+                                    # the live command line before signaling.
+                                    substrings = () if (term_live and term_pid and cand == term_pid) else ("pm.py", "seat")
+                                    if self.ctx.procs.terminate_pid(cand, expected_substrings=substrings):
+                                        signalled_pid = cand
+                                        break
+                            deadline = self.ctx.clock.monotonic() + max(1.0, float(wait_s))
+                            agent_escalated = False
+                            while self.ctx.clock.monotonic() < deadline:
+                                still_locked = seat_running(repo, slug=resolved_slug, rec=reg, ctx=self.ctx)
+                                seat_up = bool(
+                                    signalled_pid and signalled_pid > 1
+                                    and osutil.pid_alive(signalled_pid) and not pid_is_zombie(signalled_pid)
+                                )
+                                agent_up = bool(
+                                    still_locked and old_agent_pid and old_agent_pid > 1
+                                    and osutil.pid_alive(old_agent_pid) and not pid_is_zombie(old_agent_pid)
+                                )
+                                if not still_locked and not seat_up:
+                                    break
+                                elapsed = max(0.0, float(wait_s) - (deadline - self.ctx.clock.monotonic()))
+                                if elapsed >= 2.0 and still_locked and agent_up and not agent_escalated and old_agent_pid:
+                                    agent_escalated = True
+                                    with contextlib.suppress(OSError):
+                                        osutil.stop_pid_group(old_agent_pid)
+                                if elapsed >= 3.0 and old_term and not hc_killed:
+                                    hc_killed = True
+                                    with contextlib.suppress(Exception):
+                                        self.ctx.hc.kill(old_term)
+                                self.ctx.clock.sleep(0.1)
+                            if seat_running(repo, slug=resolved_slug, rec=reg, ctx=self.ctx):
+                                raise Refused(tr(
+                                    f"legacy seat for {resolved_slug} (pid {old_seat_pid or '?'}) did not stop in time",
+                                    f"旧座位进程（pid {old_seat_pid or '?'}）未在限定时间内退出，已取消升级",
+                                ))
+                        if old_term:
+                            with contextlib.suppress(Exception):
+                                self.ctx.hc.label(old_term, "pm=")
+                            if term_live and not hc_killed:
+                                with contextlib.suppress(Exception):
+                                    self.ctx.hc.kill(old_term)
+
+                        # Launch the brand-new `pm.py seat` running current on-disk `pmlib` and resuming the exact session.
+                        s_argv = seat_argv(repo, resume_argv, kind=kind, slug=resolved_slug, prompt="", ctx=self.ctx)
+                        started = self._start_pm_terminal_result(repo, s_argv, old_space_id or None, display_name=display_name)
+                        made = started.terminal
+                        if not made:
+                            raise Refused(tr(
+                                f"legacy seat stopped, but starting upgraded PM seat failed; resume manually: {shell_join(resume_argv)}",
+                                f"旧座位已停止，但启动新座位失败；请手动续接：{shell_join(resume_argv)}",
+                            ))
+                        self.ctx.hc.keep(made)
+                        self.ctx.hc.label(made, f"pm={pm_label}", "pm.seat=1")
+
+                        # Probe the new seat briefly so an immediate resume crash does not get reported as success.
+                        live_ok, live_reason = self._confirm_upgraded_seat_live(repo, resolved_slug, reg, made)
+                        if not live_ok:
+                            with contextlib.suppress(Exception):
+                                self.ctx.hc.label(made, "pm=")
+                            with contextlib.suppress(Exception):
+                                self.ctx.hc.kill(made)
+                            raise Refused(tr(
+                                f"upgraded PM seat in hc:{made} exited during resume ({live_reason}); resume manually: {shell_join(resume_argv)}",
+                                f"新座位 hc:{made} 续接会话时异常退出（{live_reason}）；请手动续接：{shell_join(resume_argv)}",
+                            ))
+
+                        def _upgrade_reg(cur: dict[str, Any] | None) -> dict[str, Any]:
+                            if not cur or cur.get("archived") or epoch(cur) != epoch(reg):
+                                raise Refused("target_version_changed")
+                            fresh = dict(cur)
+                            cur_ep = record_endpoint(fresh)
+                            next_ep = (cur_ep.epoch if cur_ep else 1) + 1
+                            _bind_hc_session(fresh, made, kind, next_ep)
+                            # Preserve the native session ID (and transcript path if known) so the resumed session stays attached.
+                            kept_sess = dict(sess)
+                            if fb_path and "path" not in kept_sess:
+                                kept_sess["path"] = fb_path
+                            elif (
+                                isinstance(cur.get("agent_session"), Mapping)
+                                and cur["agent_session"].get("id") == sess["id"]
+                                and cur["agent_session"].get("path")
+                            ):
+                                kept_sess["path"] = cur["agent_session"]["path"]
+                            fresh["agent_session"] = kept_sess
+                            sp_id = str(
+                                started.space_id
+                                or ((self.ctx.hc.get_raw(made) or {}).get("labels") or {}).get("herdr.space")
+                                or old_space_id
+                                or ""
+                            ).strip()
+                            if sp_id:
+                                fresh["space_id"] = sp_id
+                            fresh.update({
+                                "seat": True,
+                                "claimed": self.ctx.clock.now(),
+                                "agent": kind,
+                                "previous": {
+                                    "terminal": old_term,
+                                    "pane": reg.get("pane") or (f"hc:{old_term}" if old_term else ""),
+                                    "agent": kind,
+                                    "agent_session": dict(sess),
+                                    "at": self.ctx.clock.now(),
+                                },
+                            })
+                            return fresh
+
+                        updated = self.ctx.store.change_registration(resolved_slug, _upgrade_reg)
+                        new_ep = parse_legacy_endpoint(f"hc:{made}", runtime_hint="hc")
+                        tracker.pm_mailbox.requeue_unconsumed_on_epoch_change(
+                            int(updated.get("epoch") or 1),
+                            endpoint_uid=new_ep.uid if new_ep else "",
+                        )
+                        old_pm_panes = {reg.get("pane"), f"hc:{old_term}" if old_term else ""}
+                        move_pm_tasks_to_pane(repo, {p for p in old_pm_panes if p}, f"hc:{made}", slug=resolved_slug, ctx=self.ctx)
+                        self.ctx.hc.name_tab(made, pm_tab_name(repo, display_name))
+                        if old_term and old_term != made:
+                            self.ctx.hc.name_tab(old_term, "", only_if=pm_tab_name(repo, display_name))
+                        deliver_mod.Delivery(self.ctx, repo, slug=resolved_slug).ensure_running()
+                        Conversation(self.ctx, repo, slug=resolved_slug).record("pm", by=f"hc:{made}", notice=True, text=tr(
+                            f"PM seat upgraded from legacy hc:{old_term or '?'} to hc:{made} with updated pmlib/env; resumed session {sess['id']}.",
+                            f"PM 座位已从旧进程 hc:{old_term or '?'} 升级至 hc:{made}（新 pmlib 与环境变量生效），无损续接原会话 {sess['id']}。",
+                        ))
+                        lines = [
+                            *([] if started.has_tab else [launch_mod.no_tab_warning(made, ctx=self.ctx)]),
+                            tr(
+                                f"upgraded legacy PM seat for {resolved_slug}: hc:{old_term or '?'} -> hc:{made} (resumed {kind} session {sess['id']})",
+                                f"已无损升级 {resolved_slug} 的旧 PM 座位：hc:{old_term or '?'} -> hc:{made}（已续接 {kind} 会话 {sess['id']}）",
+                            ),
+                        ]
+                        return SeatUpgradeResult(
+                            mode="replaced_legacy_seat",
+                            slug=resolved_slug,
+                            terminal=made,
+                            previous_terminal=old_term,
+                            session_id=str(sess["id"]),
+                            lines=lines,
+                        )
+                finally:
+                    if ep is not None and have_lease:
+                        mailbox.release_typist_lease(ep.uid, owner_pid, owner=owner)
+
+            self.ctx.clock.sleep(SEAT_UPGRADE_IDLE_POLL_S)
+
     def _sleep_in_seat(self, repo: str, slug: str, dorm: Any, rotation: Any, transaction: Any, kind: str,
-                       stopping: list[bool], tty_fd: int | None, seq: int) -> dict[str, Any] | None:
+                       stopping: list[bool], tty_fd: int | None, seq: int, *,
+                       patrol: seat_mod.SeatPatrol | None = None,
+                       source_sha: str = "") -> dict[str, Any] | None:
         """The PM sleeps (P4): the seat keeps its terminal and waits for the one wake (or a rotation, or its own
         end), then returns the session to start: the native resume of the stored session, or a new session from the
         handover when the engine cannot resume. Return input typed into the terminal wakes it too."""
         tr = self.ctx.config.tr
         hc_term = self.ctx.hc_terminal
         write_seat_state(repo, {"pid": os.getpid(), "terminal": hc_term or self.ctx.pane, "agent_pid": None,
-                                "kind": kind, "dormant": True, "session_seq": seq, "foreground_host": False},
+                                "kind": kind, "dormant": True, "session_seq": seq, "foreground_host": False,
+                                **({"source_sha": source_sha} if source_sha else {}),
+                                "dormancy": dormancy_mod.SEAT_CAPABILITY},
                          slug=slug, ctx=self.ctx)
         if tty_fd is not None:
             with contextlib.suppress(OSError):
@@ -2055,6 +2792,21 @@ class ManagerSessions:
                 # Reset under it (`dormancy off` asks for a wake instead; this is a hand-edited file): resume anyway.
                 moved = {"state": "waking", "wake": {"id": "", "reason": "state reset"}}
                 return self._wake_spec(repo, slug, dorm, {**cur, **moved})
+            if patrol is not None and patrol.due():
+                req = seat_mod.peek_seat_reload_request(repo, slug=slug, ctx=self.ctx)
+                stale = patrol.check_code_upgrade()
+                explicit_req = req is not None
+                want = explicit_req or (stale and launch_mod.pm_auto_reload_seat(ctx=self.ctx))
+                if want and patrol.can_attempt_reexec(explicit=explicit_req):
+                    if req is not None:
+                        seat_mod.clear_seat_reload_request(repo, slug=slug, ctx=self.ctx)
+                    return {
+                        "_reexec_sleep": True,
+                        "kind": kind,
+                        "reason": str((req or {}).get("reason") or "code_upgrade"),
+                    }
+                if explicit_req and not patrol.can_attempt_reexec(explicit=True):
+                    seat_mod.clear_seat_reload_request(repo, slug=slug, ctx=self.ctx)
             if tty_fd is not None and _tty_has_input(tty_fd):
                 dorm.request_wake("input in the PM terminal", by="user")
                 continue

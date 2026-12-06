@@ -24,7 +24,7 @@ PMLIB = Path(__file__).resolve().parent.parent / "pmlib"
 # Bottom to top. A key is a module or a folder of pmlib, as a path without .py; the longest key that matches wins.
 LAYERS = {
     "__init__": 0, "errors": 0, "osutil": 0, "contracts": 0,
-    "config": 1, "context": 1, "home": 1, "store": 1, "gitrepo": 1, "procs": 1, "terminals": 1, "agents": 1,
+    "config": 1, "context": 1, "home": 1, "store": 1, "gitrepo": 1, "procs": 1, "terminals": 1, "agents": 1, "secrets": 1,
     "ledger": 2, "project": 2, "project/turn_reducer": 2, "caller": 2, "memory": 2,
     "messaging": 2,
     "events": 3, "workers": 3, "review": 3, "reactions": 3, "landing": 3, "manager": 3, "helpers": 3, "library": 3,

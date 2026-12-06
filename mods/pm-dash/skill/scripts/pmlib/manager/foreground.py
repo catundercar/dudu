@@ -268,7 +268,23 @@ class ForegroundSeat:
                 and reg.get("workspace") == self.ctx.workspace
                 and bool(reg.get("session")) and reg["session"] == self.session)
 
-    def handle(self, item, budget=None):
+    def _pending_passive_piggyback(self):
+        """Return `(delivery, start, end, text)` when only passive confirmations are pending in `conversation.jsonl`."""
+        reg = self.ctx.store.registration(self.slug) or {}
+        delivery = Delivery(self.ctx, reg.get("repo") or self.slug, slug=self.slug)
+        start, end, pending = delivery.pending_batch(settle=False)
+        if not pending or delivery.is_received(start, end):
+            return None
+        policy = delivery.delivery_policy()
+        urgent, coalesced, passive = delivery.classify_items(pending, policy=policy)
+        if urgent or coalesced or not passive:
+            return None
+        pb_text = delivery.batch_text(start, end, pending, include_git_state=False, policy=policy)
+        if not pb_text:
+            return None
+        return delivery, start, end, pb_text
+
+    def handle(self, item, budget=None, *, passive_ack=None):
         env = item.envelope
         if (env.project != self.slug or env.recipient != LogicalAddress.pm(self.slug)
                 or not self.current(self.ctx.store.registration(self.slug))):
@@ -291,13 +307,21 @@ class ForegroundSeat:
         authorized = submitted_intent(action, message) if action is not None and action["action"] == "submit" else None
         direct_lookup = action is not None and action["action"] == "lookup"
         history = []
+        passive_bundle = None
         if action is None:
             history = [dict(role=r["type"], text=str(r.get("text") or "")[:1000])
                        for r in self.ctx.store.events(self.slug, limit=12)["events"]
                        if r.get("type") in ("pm", "user") and r.get("msg_id") != message]
+            if env.kind in ("chat.user", "event.timer", "event.approval"):
+                passive_bundle = self._pending_passive_piggyback()
         observations = []
+        passive_delivered = False
         while True:
             if action is None:
+                payload = {"project": self.slug, "history": history, "message": text,
+                           "observations": observations, "question": env.body.get("question", "")}
+                if passive_bundle is not None:
+                    payload["passive_updates"] = passive_bundle[3]
                 prompt = ("Return JSON. Reply with action=reply and text. To read a local operation use "
                           "action=lookup and operation_id. For an explicit model switch use action=submit, "
                           "operation=pm.set_agent, target={machine,project}, desired={agent_kind, optional model}. "
@@ -306,9 +330,14 @@ class ForegroundSeat:
                           "operation.cancel (operation_id). Put these fields in desired. For a missing choice "
                           "use action=ask with question and optional options (strings), recommend (boolean). "
                           "Discussion does not authorize a change. Conversation data follows.\n"
-                          + json.dumps({"project": self.slug, "history": history, "message": text,
-                                        "observations": observations, "question": env.body.get("question", "")}, ensure_ascii=False))
+                          + json.dumps(payload, ensure_ascii=False))
                 action = self.infer(prompt, budget.remaining())
+                if passive_bundle is not None and not passive_delivered:
+                    passive_delivered = True
+                    if passive_ack is not None:
+                        passive_ack.append(passive_bundle[:3])
+                    else:
+                        passive_bundle[0].ack_delivery(passive_bundle[1], passive_bundle[2])
             if not isinstance(action, dict):
                 raise Refused("invalid_action")
             verb = action.get("action")
@@ -398,8 +427,9 @@ class ForegroundSeat:
         self.ctx.store.change_registration(self.slug, begin, timeout=0.45)
         if seq is None:
             return False
+        passive_ack = []
         try:
-            result = self.handle(item, budget)
+            result = self.handle(item, budget, passive_ack=passive_ack)
         except (PmError, OSError, subprocess.TimeoutExpired, sqlite3.Error, ValueError) as exc:
             if isinstance(exc, subprocess.TimeoutExpired):
                 reason = "foreground_deadline"
@@ -422,6 +452,9 @@ class ForegroundSeat:
                 self.ctx.store.append_event(self.slug, event, dedup_since=item.meta.get("event_floor", 0), timeout=0.45)
                 if message_id:
                     self.queue.mark_message(message_id, "t2")
+            if not result.get("error"):
+                for delivery, pb_start, pb_end in passive_ack:
+                    delivery.ack_delivery(pb_start, pb_end)
             self.mailbox.transition(env.env_id, "answered")
             self.tracker.end_turn(expected_seq=seq, has_reply=True)
             self.on_state("ready")

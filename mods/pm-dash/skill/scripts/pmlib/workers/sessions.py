@@ -20,6 +20,7 @@ from ..context import Context
 from ..home import project_slug
 from ..ledger.ledger import Ledger
 from ..ledger.task import ACTIVE, ATTACHED, Task, created_at
+from ..project.dormancy import agy_transcript_fallback_session, remember_pm_session_for
 from ..project.project import in_scope
 from ..project.rotation import Rotation
 from ..store import registration_slug
@@ -31,66 +32,6 @@ def _worker_raw_task(task: Any) -> dict[str, Any]:
 
 def _worker_caller(ctx: Context) -> Caller:
     return ctx.caller if ctx.caller is not None else Caller(ctx)
-
-
-def remember_pm_session_for(ctx: Context, rec: dict[str, Any], transcript: str = "", session_id: str = "") -> None:
-    """Record the current Claude Code or Codex PM session on pms/<slug>.json when it is missing or changed."""
-    repo = rec.get("repo")
-    agent = rec.get("agent")
-    if not repo or agent not in ("", "claude", "codex", None):
-        return
-    if agent == "codex":
-        sid = session_id or ""
-        path = str(Path(transcript)) if transcript else ""
-        if not sid and path and Path(path).is_file():
-            try:
-                meta = (json.loads(Path(path).read_text(errors="replace").split("\n", 1)[0]) or {}).get("payload") or {}
-                sid = str(meta.get("id") or "")
-            except (OSError, ValueError, AttributeError):
-                sid = ""
-        if not sid:
-            return
-        wanted: dict[str, Any] = {"kind": "codex", "id": sid, **({"path": path} if path else {})}
-    else:
-        env_sid = ctx.env.get("CLAUDE_CODE_SESSION_ID", "")
-        sid = session_id or env_sid
-        path = ""
-        if transcript:
-            p = Path(transcript)
-            if not sid and p.suffix == ".jsonl":
-                sid = p.stem
-            path = str(p)
-        if not sid and not path:
-            return
-        if not env_sid and agent != "claude":
-            # Without explicit Claude markers, only accept transcripts inside Claude's projects folder.
-            try:
-                if not path or not Path(path).resolve().is_relative_to(ctx.agents.claude_projects.resolve()):
-                    return
-            except (OSError, ValueError):
-                return
-        wanted = {"kind": "claude"}
-        if sid:
-            wanted["id"] = sid
-        if path:
-            wanted["path"] = path
-    if rec.get("agent_session") == wanted:
-        return
-
-    slug = registration_slug(rec) or project_slug(repo)
-    rotation = Rotation(ctx, slug, repo)
-
-    def _set_pm_session(cur: dict[str, Any] | None) -> dict[str, Any] | None:
-        if cur is None or cur.get("pane") != rec.get("pane") or cur.get("agent_session") == wanted:
-            return None
-        if (rotation.exists() or cur.get("epoch") != rec.get("epoch") or cur.get("agent") != agent):
-            return None  # A hook may have read the outgoing engine before the successor was published.
-        if sid and sid in (cur.get("retired_sessions") or []):
-            return None  # async Stop hook from a rotated-out session in the same seat terminal
-        cur["agent_session"] = wanted
-        return cur
-
-    ctx.store.change_registration(slug, _set_pm_session)
 
 
 def clear_task_session_for(ctx: Context, task: Any, *, started_at: float | None = None) -> None:
@@ -168,8 +109,10 @@ def pm_session_info_for(ctx: Context, rec: dict[str, Any]) -> dict[str, Any] | N
     """Session descriptor for a PM registration, read-only and O(1) (no transcript crawling)."""
     if rec.get("archived"):
         return None
-    agent = rec.get("agent") or ""
-    if agent and agent not in ("claude", "codex"):
+    agent = str(rec.get("agent") or "").strip().lower()
+    if agent in ("agy", "antigravity"):
+        agent = "agy"
+    if agent and agent not in ("claude", "codex", "agy"):
         return None
     repo = rec.get("repo") or ""
     pslug = registration_slug(rec) or (ctx.store.folder_project_slug(repo) if repo else "")
@@ -178,8 +121,15 @@ def pm_session_info_for(ctx: Context, rec: dict[str, Any]) -> dict[str, Any] | N
         recorded = rec.get("agent_session")
         if isinstance(recorded, dict) and recorded.get("kind"):
             return {**recorded, "hints": hints}
+        if agent == "agy":
+            fb = agy_transcript_fallback_session(ctx, rec)
+            if fb is not None:
+                return {**fb, "hints": hints}
         # Explicitly cleared (start / rotate / external claim / archive): do not fall back to stale taken-in.json.
         return None
+    if agent == "agy":
+        fb = agy_transcript_fallback_session(ctx, rec)
+        return ({**fb, "hints": hints} if fb is not None else None)
     if agent == "codex":
         return None
     # Legacy fallback for already-running PMs before agent_session existed: taken-in.json tracks the latest transcript.

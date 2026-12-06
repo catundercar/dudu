@@ -4,6 +4,8 @@ from __future__ import annotations
 from contextlib import closing, contextmanager, suppress
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -282,20 +284,39 @@ def legacy_seat_files(ctx, slug, reg, *, require_lock: bool = False):
     if not repo:
         return None
     seen = {eff_slug} if eff_slug else set()
+    # Fast-path: legacy_seat_files can only match an existing seat.json with terminal == expected_term.
+    # Avoid spawning `git` on every poll when no other project directory holds a matching seat.json.
+    matching_slugs: set[str] = set()
+    projects_root = ctx.home.projects
+    if projects_root.is_dir():
+        try:
+            with os.scandir(projects_root) as it:
+                for entry in it:
+                    if not entry.is_dir() or entry.name in seen:
+                        continue
+                    data = _read_seat_json(Path(entry.path) / "seat.json")
+                    if data.get("terminal") == expected_term:
+                        matching_slugs.add(entry.name)
+        except OSError:
+            matching_slugs = set()
+    if not matching_slugs:
+        return None
     candidates = []
     repo_slug = project_slug(repo)
     if repo_slug and repo_slug not in seen:
         seen.add(repo_slug)
-        candidates.append(ctx.home.project(repo_slug))
+        if repo_slug in matching_slugs:
+            candidates.append(ctx.home.project(repo_slug))
     git = getattr(ctx, "git", None)
-    if git is not None:
+    if git is not None and (matching_slugs - seen):
         with suppress(Exception):
             git_root = git.project_root(repo)
             if git_root:
                 git_slug = project_slug(git_root)
                 if git_slug and git_slug not in seen:
                     seen.add(git_slug)
-                    candidates.append(ctx.home.project(git_slug))
+                    if git_slug in matching_slugs:
+                        candidates.append(ctx.home.project(git_slug))
     for cand in candidates:
         if require_lock and not _seat_lock_held(cand.seat_lock):
             continue

@@ -1,5 +1,6 @@
 """System tools that know nothing of the ledger: the platform, command lines, process groups, small text helpers.
 Standard library only (layer 0)."""
+from collections.abc import Mapping
 import contextlib
 import ntpath
 import os
@@ -281,3 +282,43 @@ class Options:
     def __repr__(self):
         shown = ", ".join(f"{n}={getattr(self, n, None)!r}" for n in sorted(self._names()))
         return f"{type(self).__name__}({shown})"
+
+
+def workspace_trust_allowed(cfg, *, section="worker", default=True):
+    """Single source of truth for whether automatic workspace trust is enabled by `config.json`.
+
+    For `section == "pm"`: checks `pm.recovery.allow_trust` -> `pm.recovery_allow_trust` -> `pm.turn.recovery_allow_trust`
+    (or top-level equivalents when `cfg` has no `pm` section).
+    For `section != "pm"` (e.g. `"worker"`): checks `<section>.recovery.allow_trust` -> `<section>.recovery_allow_trust`
+    -> `<section>.turn.recovery_allow_trust`, then falls back to the `pm` chain.
+    """
+    if not isinstance(cfg, Mapping):
+        return bool(default)
+    if section == "pm":
+        sec = cfg["pm"] if isinstance(cfg.get("pm"), Mapping) else cfg
+    elif isinstance(cfg.get(section), Mapping):
+        sec = cfg[section]
+    elif "pm" in cfg or "turn" in cfg or "recovery" in cfg:
+        sec = {}
+    else:
+        sec = cfg
+    rec = sec.get("recovery") if isinstance(sec.get("recovery"), Mapping) else {}
+    turn = sec.get("turn") if isinstance(sec.get("turn"), Mapping) else sec
+    raw = None
+    if "allow_trust" in rec:
+        raw = rec["allow_trust"]
+    elif "recovery_allow_trust" in sec:
+        raw = sec["recovery_allow_trust"]
+    elif isinstance(turn, Mapping) and "recovery_allow_trust" in turn:
+        raw = turn["recovery_allow_trust"]
+    if raw is None and section != "pm" and isinstance(cfg.get("pm"), Mapping):
+        pm_sec = cfg["pm"]
+        pm_rec = pm_sec.get("recovery") if isinstance(pm_sec.get("recovery"), Mapping) else {}
+        pm_turn = pm_sec.get("turn") if isinstance(pm_sec.get("turn"), Mapping) else pm_sec
+        if "allow_trust" in pm_rec:
+            raw = pm_rec["allow_trust"]
+        elif "recovery_allow_trust" in pm_sec:
+            raw = pm_sec["recovery_allow_trust"]
+        elif isinstance(pm_turn, Mapping) and "recovery_allow_trust" in pm_turn:
+            raw = pm_turn["recovery_allow_trust"]
+    return bool(default) if raw is None else bool(raw)

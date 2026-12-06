@@ -21,6 +21,7 @@ from ..errors import Refused
 from ..ledger.ledger import slugify
 from ..osutil import clip
 from ..project.conversation import Conversation
+from ..secrets.scan import SECRET
 from ..store import HISTORY_FOLDER, MEMORY_TYPES, lock_file, unlock_file
 
 
@@ -57,8 +58,6 @@ MEMORY_KEYS = ("type", "topic", "modified", "by", "quote", "quote_checked", "ver
 BARE_KEYS = ("node_type", "type", "topic", "modified", "quote_checked", "checked", "expires")  # written without quotes
 INVISIBLE = re.compile("[­​-‏‪-‮⁠-⁤﻿]")
 HARNESS_TAG = re.compile(r"</?\s*(?:system-reminder|system|hc|task-notification|command-[a-z-]+)\b[^>]*>", re.I)
-SECRET = re.compile(r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}"
-                    r"|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 MEMORY_HISTORY_RE = re.compile(r"^(?P<name>.+)\.(?P<stamp>\d{8}-\d{6}(?:-\d+)?)\.(?P<why>replaced|forgotten|edited)\.md$")
 
 

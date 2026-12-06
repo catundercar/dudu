@@ -245,6 +245,7 @@ class SubfolderSeatResolveBySlugTest(unittest.TestCase):
         self.assertTrue(seat_alive(self.child_s, child_rec, ctx=ctx))
 
         # Child agent launched in child-proj cwd, not parent-repo.
+        self.assertTrue(_wait_until(lambda: child_log.exists() and child_log.read_bytes().endswith(b"\n")))
         child_entry = json.loads(child_log.read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(str(Path(child_entry["cwd"]).resolve()), self.child_s)
 

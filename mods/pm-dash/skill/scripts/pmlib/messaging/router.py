@@ -769,7 +769,14 @@ def pending_items(
             end = at
             break
         task = e.get("task") if e.get("type") in ("thread", "stall") else None
-        if task and e.get("type") == "thread" and e.get("by") in pms and not (
+        is_pm_event = e.get("by") in pms
+        is_active_auto_triage = (
+            e.get("auto_triage") is True
+            and task_of(task).get("status") != "review"
+        )
+        if task and e.get("type") == "thread" and (
+            is_pm_event or is_active_auto_triage
+        ) and not (
             e.get("wake") is True and e.get("source") == "harness"
         ):
             old = latest.get(task)

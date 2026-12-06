@@ -22,6 +22,11 @@ _READ = frozenset("""
 """.split())
 _GIT_READ = frozenset("status diff log show rev-parse ls-files ls-tree cat-file diff-tree "
                       "diff-index merge-base describe for-each-ref show-ref shortlog".split())
+_AGY_SEARCH_TOOLS = frozenset({"grep", "egrep", "fgrep", "rg", "find", "diff"})
+_AGY_REMOTE_TOOLS = frozenset({"ssh", "scp", "rsync", "sshpass", "curl", "wget"})
+_AGY_GIT_COORD = frozenset({"status", "rev-parse"})
+_GIT_DIFF_STAT_FLAGS = frozenset({"--stat", "--shortstat", "--name-only", "--name-status", "--numstat"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SERVICE_READ = {
     "monit": {"status", "summary", "report"},
     "systemctl": {"status", "show", "is-active", "is-enabled", "list-units", "list-unit-files"},
@@ -61,12 +66,23 @@ def _is_brief_resend(command, sent_dir):
     return path.parent == sent_dir and path.suffix == ".md" and file_text(path) == match[1]
 
 
-def _shell_words_reason(words, *, nested=False, background=False):
+def _shell_words_reason(words, *, nested=False, background=False, strict_investigation=False):
     if not words:
         return None
     while words and (words[0] in {"command", "exec", "env"} or words[0].startswith("PM_HOME=")):
         words = words[1:]
     if not words:
+        return "execution"
+    if strict_investigation and _ENV_ASSIGN_RE.match(words[0]):
+        # Classify env-prefixed remote/search commands (e.g. SSHPASS=... sshpass -e ssh ...) clearly as investigate,
+        # while still denying any other env-prefixed command as execution.
+        rest = list(words)
+        while rest and (_ENV_ASSIGN_RE.match(rest[0]) or rest[0] in {"command", "exec", "env"}):
+            rest = rest[1:]
+        if rest:
+            rname = _program_name(rest[0])
+            if rname in _AGY_REMOTE_TOOLS or rname in _AGY_SEARCH_TOOLS:
+                return "investigate"
         return "execution"
     head, *args = words
     name = _program_name(head)
@@ -109,14 +125,37 @@ def _shell_words_reason(words, *, nested=False, background=False):
     ):
         return "wait"
     if name == "ssh":
+        if strict_investigation:
+            return "investigate"
         # A remote command is interpreted by a second shell, even if locally quoted.
         # Accept a simple inspection, leaving connection setup and interactive shells to workers.
         if not nested and len(args) >= 2 and not args[0].startswith("-"):
             return shell_reason(" ".join(args[1:]), nested=True) or "ssh_read"
         return "execution"
+    if strict_investigation and name in _AGY_REMOTE_TOOLS:
+        return "investigate"
     if name == "git":
         while args and args[0] in {"-C", "--no-pager"}:
             args = args[2:] if args[0] == "-C" else args[1:]
+        if strict_investigation:
+            if args and args[0] in _AGY_GIT_COORD and not any(
+                a.startswith(("--output=", "--ext-diff", "--textconv", "--filters")) or a == "--output" for a in args
+            ):
+                return None
+            if args in (["branch"], ["branch", "--list"], ["branch", "--show-current"], ["worktree", "list"],
+                        ["worktree", "list", "--porcelain"], ["remote", "-v"]):
+                return None
+            if (args and args[0] == "diff"
+                    and any(a in _GIT_DIFF_STAT_FLAGS for a in args[1:])
+                    and not any(
+                        a in {"-p", "--patch", "--output"}
+                        or a.startswith(("--output=", "--ext-diff", "--textconv", "--filters"))
+                        for a in args[1:]
+                    )):
+                return None
+            if args and args[0] in (_GIT_READ | {"grep", "blame"}):
+                return "investigate"
+            return "execution"
         if args and args[0] in _GIT_READ and not any(
             a.startswith(("--output=", "--ext-diff", "--textconv", "--filters")) or a == "--output" for a in args
         ):
@@ -125,6 +164,8 @@ def _shell_words_reason(words, *, nested=False, background=False):
                     ["worktree", "list", "--porcelain"], ["remote", "-v"]):
             return None
         return "execution"
+    if strict_investigation and name in _AGY_SEARCH_TOOLS:
+        return "investigate"
     if name == "service":
         return None if len(args) == 2 and args[-1] == "status" else "execution"
     if name in _SERVICE_READ:
@@ -164,14 +205,80 @@ def _shell_words_reason(words, *, nested=False, background=False):
     return "execution"
 
 
-def shell_reason(command, *, nested=False, background=False, sent_dir=None):
+def _words_is_coordination(words) -> bool:
+    """Return True when a single command segment is `pm.py`, `hc`, or a leading `cd`."""
+    if not words:
+        return False
+    cur = list(words)
+    while cur and (cur[0] in {"command", "exec", "env"} or cur[0].startswith("PM_HOME=")):
+        cur = cur[1:]
+    if not cur:
+        return False
+    head, *args = cur
+    name = _program_name(head)
+    if name in {"python", "python3", "python.exe", "py"}:
+        script = args[1:] if args[:1] in (["-3"], ["-B"]) else args
+        if script and _program_name(script[0]) == "pm.py":
+            return True
+        return False
+    return name in {"pm.py", "hc"}
+
+
+def is_pm_coordination_command(command, *, sent_dir=None) -> bool:
+    """Return True when `command` consists solely of allowed PM coordination commands (`pm.py` / `hc`, optional `cd`)."""
+    if isinstance(command, list) and command and all(isinstance(arg, str) for arg in command):
+        if _program_name(command[0]) in {"sh", "bash", "zsh", "dash"} and len(command) == 3 and (
+            command[1] in {"-c", "-lc"}
+        ):
+            return is_pm_coordination_command(command[2], sent_dir=sent_dir)
+        return _shell_words_reason(command) is None and _words_is_coordination(command)
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if sent_dir is not None and _is_brief_resend(command.strip(), sent_dir):
+        return True
+    if shell_reason(command, sent_dir=sent_dir) is not None:
+        return False
+    cleaned = re.sub(r"\$\(git[ \t]+rev-parse[ \t]+(?:--short[ \t]+)?HEAD\)", "revision", command)
+    segments = []
+    words = []
+    for match in _PART.finditer(cleaned):
+        kind, value = match.lastgroup, match.group()
+        if kind == "word":
+            word, = shlex.split(value)
+            if value.startswith("~/"):
+                word = Path.home().as_posix() + word[1:]
+            words.append(word)
+        elif kind == "separator":
+            if words:
+                segments.append(words)
+                words = []
+        elif kind == "other":
+            return False
+    if words:
+        segments.append(words)
+    if not segments:
+        return False
+    has_coord = False
+    for seg in segments:
+        if _words_is_coordination(seg):
+            has_coord = True
+        elif seg[0] == "cd":
+            continue
+        else:
+            return False
+    return has_coord
+
+
+def shell_reason(command, *, nested=False, background=False, sent_dir=None, strict_investigation=False):
     """Inspect commands independently across pipelines and lists. Unknown execution goes to a worker."""
     if isinstance(command, list) and command and all(isinstance(arg, str) for arg in command):
         if _program_name(command[0]) in {"sh", "bash", "zsh", "dash"} and len(command) == 3 and (
             command[1] in {"-c", "-lc"}
         ):
-            return shell_reason(command[2], background=background, sent_dir=sent_dir)
-        return _shell_words_reason(command, background=background)
+            return shell_reason(
+                command[2], background=background, sent_dir=sent_dir, strict_investigation=strict_investigation
+            )
+        return _shell_words_reason(command, background=background, strict_investigation=strict_investigation)
     if not isinstance(command, str) or not command.strip():
         return "execution"
     if sent_dir is not None and _is_brief_resend(command.strip(), sent_dir):
@@ -193,7 +300,9 @@ def shell_reason(command, *, nested=False, background=False, sent_dir=None):
                 word = Path.home().as_posix() + word[1:]
             words.append(word)
         elif kind == "separator":
-            reason = _shell_words_reason(words, nested=nested, background=background)
+            reason = _shell_words_reason(
+                words, nested=nested, background=background, strict_investigation=strict_investigation
+            )
             if reason in {"pm_land", "ssh_read"}:
                 advisory = reason
             elif reason:
@@ -201,4 +310,6 @@ def shell_reason(command, *, nested=False, background=False, sent_dir=None):
             words = []
         elif kind == "other":
             return "background" if value == "&" else "execution"
-    return _shell_words_reason(words, nested=nested, background=background) or advisory
+    return _shell_words_reason(
+        words, nested=nested, background=background, strict_investigation=strict_investigation
+    ) or advisory

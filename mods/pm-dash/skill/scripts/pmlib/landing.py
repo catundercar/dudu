@@ -41,6 +41,7 @@ from .review.land import (
     verify_commands_for,
 )
 from .store import LockTimeoutError, file_lock, lock_file, unlock_file
+from .agents.trust import safe_workspace_dir, same_workspace_dir, task_workspace_dir
 from .terminals.screen import agy_confirmation_menu, agy_workspace_dialog, known_prompt_action
 from .workers.lifecycle import close_later_for
 from .workers.self_hosted import (
@@ -78,6 +79,9 @@ class ApproveRequest(Options):
     codex_profile: str | None = None
     confirmed: bool = False
     revoke: bool = False
+    auto_triage: bool = False
+    expected_status: str | None = None
+    expected_commit: str | None = None
 
     @classmethod
     def from_args(cls, a: Any) -> ApproveRequest:
@@ -403,6 +407,8 @@ class Landing:
         recorded_commit = explicit_commit or task.get("last_reviewed_commit") or task.get("auto_reviewed_commit") or task.get("commit") or ""
         if recorded_commit:
             resolved_rec = git.run(repo, "rev-parse", "--verify", "--quiet", f"{recorded_commit}^{{commit}}") or ""
+            if req.auto_triage and not resolved_rec:
+                raise self._refuse("auto_triage_unresolvable_commit")
             if resolved_rec and branch_head and not branch_matches_approved_commit_for(ctx, repo, branch, base, resolved_rec):
                 raise self._refuse(tr(
                     f"{tid}: branch {branch} HEAD ({branch_head[:7]}) has commits beyond the reported/reviewed "
@@ -430,6 +436,9 @@ class Landing:
                 f"{tid}: the worker runs on {where}; its merge runs here: "
                 f"`pm.py approve {tid}` (or `--via helper`)",
                 f"{tid}：worker 在 {where} 上；合并在本机做：`pm.py approve {tid}`（或 `--via helper`）"))
+        pm_target = self.ctx.store.task_project_slug(task) or repo
+        has_app_pm = ctx.pane.startswith("hc:") if principal is None else bool(
+            (self._projects.app_pm(pm_target) or {}).get("terminal"))
         if via == "worker":
             if not worker_live:
                 raise self._refuse(tr(
@@ -441,9 +450,6 @@ class Landing:
         elif via == "helper":
             # The helper starts beside the project's desktop-app PM: the caller's terminal, or (the supervisor)
             # the PM's registered one.
-            pm_target = self.ctx.store.task_project_slug(task) or repo
-            has_app_pm = ctx.pane.startswith("hc:") if principal is None else bool(
-                (self._projects.app_pm(pm_target) or {}).get("terminal"))
             if not has_app_pm:
                 raise self._refuse(tr("--via helper requires a desktop-app PM ($HC_TERMINAL_ID)",
                                       "--via helper 需要桌面版 PM（$HC_TERMINAL_ID）"))
@@ -451,10 +457,12 @@ class Landing:
         else:
             if worker_live:
                 executor = "worker"
-            elif ctx.pane.startswith("hc:"):
+            elif has_app_pm:
                 executor = "helper"
             else:
                 executor = "manual"
+        if req.auto_triage and (tui_worker or executor == "manual"):
+            raise self._refuse("auto_triage_manual_or_tui_unsupported")
 
         approved = {
             "by": principal.actor_id if principal is not None else (ctx.pane or "cli"),
@@ -470,6 +478,7 @@ class Landing:
             "executor_pane": task["pane"] if tui_worker else f"hc:{term}" if executor == "worker" else "",
             "helper_name": "",
             "note": (req.note or "").strip(),
+            **({"auto_approved": True} if req.auto_triage else {}),
         }
         if tui_worker:
             approved.update(executor_session=tui_reg["session"], executor_workspace=task["workspace"])
@@ -479,6 +488,20 @@ class Landing:
         prior = {}
 
         def before_grant(cur):
+            if req.auto_triage:
+                if req.expected_status and cur.get("status") != req.expected_status:
+                    raise self._refuse("auto_triage_stale_state")
+                if cur.get("land_approved") or cur.get("landed") or cur.get("review_of"):
+                    raise self._refuse("auto_triage_stale_state")
+                if req.expected_commit:
+                    cur_commit = str(cur.get("commit") or "")
+                    if cur_commit:
+                        resolved_cur = git.run(repo, "rev-parse", "--verify", "--quiet", f"{cur_commit}^{{commit}}") or ""
+                        if not resolved_cur or resolved_cur != req.expected_commit:
+                            raise self._refuse("auto_triage_stale_commit")
+                    live_head = git.run(repo, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}") or ""
+                    if not live_head or live_head != req.expected_commit:
+                        raise self._refuse("auto_triage_stale_commit")
             if checkpoint:
                 checkpoint(False)
             if executor == "helper" or checkpoint:
@@ -514,9 +537,10 @@ class Landing:
                 for f in (*QUESTION_FIELDS, "paused_from", "auto_review"):
                     cur.pop(f, None)
                 sync_plan_on_approve(cur)
-                ch.note_on(cur, tr(f"PM approved merge ({short_sha} -> {base}); delegating to exec helper {hname}",
-                                   f"PM 批准合并（{short_sha} -> {base}）；交给执行 helper {hname}"),
-                           source="pm", **({"handled_by": "pm"} if was_blocked else {}))
+                if not req.auto_triage:
+                    ch.note_on(cur, tr(f"PM approved merge ({short_sha} -> {base}); delegating to exec helper {hname}",
+                                       f"PM 批准合并（{short_sha} -> {base}）；交给执行 helper {hname}"),
+                               source="pm", **({"handled_by": "pm"} if was_blocked else {}))
 
             task = self._change(tid, _record_approve_helper)
             try:
@@ -528,10 +552,14 @@ class Landing:
                 if isinstance(exc, CapacityFull) and operation_id:
                     exc.payload = {"branch": branch, "base": base, "commit": commit_sha}
                 raise
-            if hterm:
-                def _bind_helper_pane(cur: dict[str, Any], _ch: Change) -> None:
-                    if cur.get("land_approved") == approved:
+            if hterm or req.auto_triage:
+                def _bind_helper_pane(cur: dict[str, Any], ch: Change) -> None:
+                    if hterm and cur.get("land_approved") == approved:
                         cur["land_approved"]["executor_pane"] = f"hc:{hterm}"
+                    if req.auto_triage:
+                        ch.note_on(cur, tr(f"auto-triage approved merge ({short_sha} -> {base}); delegating to exec helper {hname}",
+                                           f"规则自动分流批准合并（{short_sha} -> {base}）；交给执行 helper {hname}"),
+                                   source="harness", wake=False, auto_triage=True)
                 self._change(tid, _bind_helper_pane, board=False)
             if remote_task:
                 self._notify_remote_worker(workers, task, approved, hname)
@@ -556,9 +584,14 @@ class Landing:
             if executor == "worker" and not tui_worker:
                 stalls.round_starts(cur, term, turn=worker_info.get("turn") or 0)
             who = approved["executor_pane"] if executor == "worker" else "manual"
-            ch.note_on(cur, tr(f"PM approved merge ({short_sha} -> {base}); delegated to {who}",
-                               f"PM 批准合并（{short_sha} -> {base}）；已交给 {who}"),
-                       source="pm", **({"handled_by": "pm"} if was_blocked else {}))
+            if req.auto_triage:
+                ch.note_on(cur, tr(f"auto-triage approved merge ({short_sha} -> {base}); delegated to {who}",
+                                   f"规则自动分流批准合并（{short_sha} -> {base}）；已交给 {who}"),
+                           source="harness", wake=False, auto_triage=True)
+            else:
+                ch.note_on(cur, tr(f"PM approved merge ({short_sha} -> {base}); delegated to {who}",
+                                   f"PM 批准合并（{short_sha} -> {base}）；已交给 {who}"),
+                           source="pm", **({"handled_by": "pm"} if was_blocked else {}))
 
         if tui_worker:
             published = False
@@ -668,12 +701,13 @@ class Landing:
                              f"{tid}：worker 终端 hc:{term} 未在运行（{info.get('state') or 'gone'}）；请改用 `pm.py reattach {tid}`"))
         repo = task["repo"]
         worktree = task.get("worktree") or ""
+        task_dir = safe_workspace_dir(task_workspace_dir(task, store=ctx.store))
         done = Landed(task_id=tid)
         screen = ctx.hc.read(term)
         dialog = agy_workspace_dialog(screen)
-        kind = (task.get("worker") or {}).get("kind")
+        kind = (task.get("worker") or {}).get("kind") or task.get("kind") or ""
         if agy_confirmation_menu(screen, agent_kind=kind) and not known_prompt_action(screen, agent_kind=kind)[1] and not (
-            dialog and ctx.git.is_owned_worktree(worktree) and dialog[0] == worktree
+            dialog and task_dir and same_workspace_dir(dialog[0], task_dir)
         ):
             workers = Workers(ctx)
             message = workers.agy_startup_message(term, "trust" if dialog else "approval")
@@ -865,16 +899,22 @@ class Landing:
         wake_pm = bool(self._projects.app_pm(self.ctx.store.task_project_slug(task) or repo))
 
         def _land_done_delegated(cur: dict[str, Any], ch: Change) -> None:
+            was_auto = isinstance(cur.get("land_approved"), dict) and bool(cur["land_approved"].get("auto_approved"))
             cur["status"] = "merged"
             cur["commit"] = sha
-            cur["landed"] = {"commit": sha, "base": base, "branch": branch, "at": ctx.clock.now(), "by": caller_role}
+            cur["landed"] = {
+                "commit": sha, "base": base, "branch": branch, "at": ctx.clock.now(), "by": caller_role,
+                **({"auto_approved": True} if was_auto else {}),
+            }
             cur.pop("land_approved", None)
             for f in (*QUESTION_FIELDS, "paused_from", "escalating", "adopting", "auto_review"):
                 cur.pop(f, None)
             sync_plan_on_merge(cur, advance_next=False)
             msg = tr(f"status=merged, commit={sha}; landed ({caller_role}): {len(checks)} checks passed",
                      f"status=merged, commit={sha}；已由 {caller_role} 合并：{len(checks)} 条检查通过")
-            ch.note_on(cur, msg, source=caller_role, **({"wake": True} if wake_pm else {}))
+            ch.note_on(cur, msg, source=caller_role,
+                       **({"wake": True} if wake_pm else {}),
+                       **({"auto_approved": True} if was_auto else {}))
 
         task = self._change(tid, _land_done_delegated)
         workers = Workers(ctx)

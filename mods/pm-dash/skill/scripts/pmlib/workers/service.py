@@ -36,10 +36,11 @@ from ..messaging.typist import DRAIN_WAIT_S, drain_endpoint
 from ..osutil import file_text, shell_join, slugify, stale_lock
 from ..project.conversation import Conversation
 from ..project.project import ProjectRegistry
-from ..store import project_folders, registration_slug, valid_slug
+from ..secrets.perms import ensure_private_dir
+from ..store import project_folders, registration_slug, valid_slug, write_atomic
 from ..terminals.screen import classify_stuck_screen, is_hook_review_dialog
 from ..terminals.tabs import TERM_HEAD, bug_of, hc_name, not_renamed, tab_short, tab_title, task_bug
-from .brief import keep_sent_for, report_section_for, sent_repo_for, task_query
+from .brief import assert_brief_clean_for, keep_sent_for, preview_rendered_brief_for, report_section_for, sent_repo_for, task_query
 from . import codex_pool as _codex_pool_mod
 from .codex_pool import (
     apply_codex_pool_for,
@@ -1184,6 +1185,8 @@ class Workers:
         started_at = self.ctx.clock.time()
         if checkpoint:
             checkpoint()
+        if not resume_terminal:
+            self.ctx.agents.ensure_workspace_trusted(spec.kind, path, repo=repo or None)
         made = resume_terminal or self.ctx.hc.start_terminal(
             spec.name,
             path,
@@ -1374,7 +1377,7 @@ class Workers:
         local_cmd = self.ctx.procs.pm_command()
         remote_text = sent.read_text(encoding="utf-8").replace(local_cmd, profile.pm_command)
         remote_sent = sent.with_name(sent.stem + ".remote" + sent.suffix)
-        remote_sent.write_text(remote_text, encoding="utf-8")
+        write_atomic(remote_sent, remote_text.encode("utf-8"), mode=0o600)
         self.send_ready_later(
             address, remote_sent, kind=spec.kind, trust=prep.worktree,
             strict=spec.kind in ("claude", "codex"), stop_on_exit=bool(spec.advisor), task_id=task_id, repo=repo,
@@ -1602,8 +1605,6 @@ class Workers:
                 mode=req.mode or "code",
                 no_review=req.no_review,
             )
-            if not req.dry_run:
-                req.brief = str(write_thin_brief_for(self.ctx, req.label, brief))
         else:
             brief = Path(req.brief or "").read_text(encoding="utf-8")
             if req.mode:  # a written brief keeps its words; the mode's rules and red lines come after, and win
@@ -1611,6 +1612,17 @@ class Workers:
                     f"(dispatch --mode {req.mode}: these rules replace any red lines above that conflict with them.)",
                     f"（dispatch --mode {req.mode}：以下规则与上文红线冲突时以下文为准。）",
                 ) + "\n" + brief_rules_for(self.ctx, mode=req.mode, here=req.here, no_review=req.no_review) + "\n"
+        brief_scope = f"project:{pslug}" if valid_slug(pslug) else "global"
+        rendered_preview = preview_rendered_brief_for(
+            self.ctx,
+            brief,
+            title=req.title or "",
+            repo=repo or target_cwd,
+            pslug=pslug,
+        )
+        assert_brief_clean_for(self.ctx, rendered_preview, scope=brief_scope)
+        if ask_text and not req.dry_run:
+            req.brief = str(write_thin_brief_for(self.ctx, req.label, brief))
         spec = self.ctx.agents.resolve_worker(WorkerSpec(
             profile=req.profile or "",
             kind=req.kind or "",
@@ -1761,6 +1773,7 @@ class Workers:
             seed = {"diff_epoch": (held or {}).get("diff_epoch", 0) + 1}
             repo_snapshot = dispatch_snapshot(seed, proj_rec, path_str, grant_kind, req.repo_entry)
             argv = self.worker_argv(spec, tui_reads, repo, slug=pslug or None, local_cwd=path_str)
+            self.ctx.agents.ensure_workspace_trusted(spec.kind, path_str, repo=repo or None)
             started_at = self.ctx.clock.time()
             if not self.ctx.tui.agent_start(spec.name, kind=spec.kind, pane=pane, argv=argv[1:]):
                 raise Refused(f"agent start failed in {pane}")
@@ -2246,9 +2259,11 @@ class Workers:
             text = escalation_brief_for(self.ctx, task, spec, worktree, why)
             if mem_target and not has_memory_block(text):  # the quoted brief already carries one
                 text += MemoryLayer(self.ctx, mem_target).memory_part(task_query(task))
+            esc_scope = f"project:{t_pslug}" if valid_slug(t_pslug) else "global"
+            assert_brief_clean_for(self.ctx, text, scope=esc_scope)
             sent_path = self.ctx.home.sent_dir / f"{tid}.escalated.md"
-            sent_path.parent.mkdir(parents=True, exist_ok=True)
-            sent_path.write_text(text)
+            ensure_private_dir(sent_path.parent, within=self.ctx.home.root)
+            write_atomic(sent_path, text.encode("utf-8"), mode=0o600)
             updated_sw = self._ledger.change(tid, lambda cur, _ch: {**cur.raw, "switching": self.ctx.clock.now()})
             assert updated_sw is not None
             task = updated_sw.raw
@@ -2455,7 +2470,7 @@ class Workers:
                 self.send_when_ready(
                     made, plan["prompt"], tries=30, pause=2,
                     strict=plan["kind"] in ("claude", "codex"),
-                    trust=plan["cwd"], kind=plan["kind"], seen=seen,
+                    trust=plan["cwd"], kind=plan["kind"], seen=seen, task_id=tid,
                 ),
                 seen,
             )

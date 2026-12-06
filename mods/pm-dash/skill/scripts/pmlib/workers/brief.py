@@ -9,19 +9,24 @@ import re
 
 from ..agents.reads import HERDR_DOCS, docs_line, outside_reads, read_settings, wide_folder
 from ..context import Context
+from ..errors import SecretDetected
 from ..home import project_slug
 from ..ledger.ledger import Ledger
 from ..memory.layer import MemoryLayer
 from ..procs import skill_dir
-from ..store import project_folders, valid_slug, valid_task_id
+from ..secrets.perms import ensure_private_dir
+from ..secrets.scan import scan_text
+from ..store import project_folders, valid_slug, valid_task_id, write_atomic
 from .dispatch import _THIN_FALLBACK_EN, _THIN_FALLBACK_ZH
 
 __all__ = [
     "HERDR_DOCS",
+    "assert_brief_clean_for",
     "docs_line",
     "keep_sent",
     "keep_sent_for",
     "outside_reads",
+    "preview_rendered_brief_for",
     "read_settings",
     "report_section",
     "report_section_for",
@@ -170,19 +175,30 @@ def node_memories(ctx: Context, task: dict, *, personal: bool | list = True) -> 
     return rows
 
 
-def keep_sent_for(ctx: Context, task_id: str, brief: str) -> Path:
-    """The brief as the worker gets it, report section included, kept as sent/<id>.md for a resend."""
-    path = ctx.home.sent_dir / f"{task_id}.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    task = ctx.store.task(task_id) if valid_task_id(task_id) else None
-    repo = str((task or {}).get("repo") or "") or (sent_repo_for(ctx, task_id) or "")
-    pslug = str((task or {}).get("project_slug") or "").strip()
+def assert_brief_clean_for(ctx: Context, text: str, *, scope: str = "global") -> None:
+    """Reject a rendered brief containing any suspected secret before terminals/tasks/sent files are created."""
+    findings = scan_text(text, scope=scope)
+    if findings:
+        refs = ", ".join(dict.fromkeys(str(f["suggested_ref"]) for f in findings))
+        raise SecretDetected(
+            findings,
+            ctx.config.tr(
+                f"refused dispatch: suspected secret detected in brief ({len(findings)} match(es); "
+                f"suggested handle: {refs}). Store it with `pm.py secret set` and use a `secret://` handle instead.",
+                f"已拒绝派活：任务书检测到疑似密钥（{len(findings)} 处；建议句柄：{refs}）。"
+                "请先用 `pm.py secret set` 保存并在任务书中改用 `secret://` 句柄。",
+            ),
+        )
+
+
+def _brief_extras_for(ctx: Context, brief: str, *, title: str = "", repo: str = "", pslug: str = "") -> tuple[str, str]:
+    """Build `(siblings_block, mem)` for a brief, shared between pre-dispatch scan and `keep_sent_for`."""
     mem_ref = (
         repo
         if (repo and (not pslug or project_slug(repo) == pslug))
         else (str(ctx.home.project(pslug).root) if valid_slug(pslug) else repo)
     )
-    query = brief_query(str((task or {}).get("title") or ""), brief)
+    query = brief_query(title, brief)
     mem = MemoryLayer(ctx, mem_ref).memory_part(query) if mem_ref else ""
     siblings_block = ""
     if pslug and valid_slug(pslug):
@@ -198,7 +214,36 @@ def keep_sent_for(ctx: Context, task_id: str, brief: str) -> Path:
                 siblings_block = "\n" + header + "\n" + "\n".join(
                     f"- {f['alias']}: {f['path']}" for f in siblings
                 ) + "\n"
-    path.write_text(brief + siblings_block + report_section_for(ctx, task_id) + mem + ctx.agents.docs_line())
+    return siblings_block, mem
+
+
+def preview_rendered_brief_for(
+    ctx: Context,
+    brief: str,
+    *,
+    title: str = "",
+    repo: str = "",
+    pslug: str = "",
+) -> str:
+    """Render the full brief content (including memory and sibling folder block) for pre-dispatch secret scanning."""
+    siblings_block, mem = _brief_extras_for(ctx, brief, title=title, repo=repo, pslug=pslug)
+    return brief + siblings_block + mem + ctx.agents.docs_line()
+
+
+def keep_sent_for(ctx: Context, task_id: str, brief: str) -> Path:
+    """The brief as the worker gets it, report section included, kept as sent/<id>.md for a resend."""
+    task = ctx.store.task(task_id) if valid_task_id(task_id) else None
+    repo = str((task or {}).get("repo") or "") or (sent_repo_for(ctx, task_id) or "")
+    pslug = str((task or {}).get("project_slug") or "").strip()
+    scope = f"project:{pslug}" if valid_slug(pslug) else "global"
+    siblings_block, mem = _brief_extras_for(
+        ctx, brief, title=str((task or {}).get("title") or ""), repo=repo, pslug=pslug,
+    )
+    full_text = brief + siblings_block + report_section_for(ctx, task_id) + mem + ctx.agents.docs_line()
+    assert_brief_clean_for(ctx, full_text, scope=scope)
+    path = ctx.home.sent_dir / f"{task_id}.md"
+    ensure_private_dir(path.parent, within=ctx.home.root)
+    write_atomic(path, full_text.encode("utf-8"), mode=0o600)
     return path
 
 

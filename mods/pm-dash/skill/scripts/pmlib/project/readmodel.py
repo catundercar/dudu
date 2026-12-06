@@ -74,6 +74,65 @@ def _extract_live(live) -> tuple[frozenset[str] | set[str] | None, frozenset[str
     return getattr(live, "hc_live", None), getattr(live, "tui_panes", None)
 
 
+class OwnerIndex:
+    """Pre-indexed PM ownership lookup matching `owner_of(task, pms)` without repeated `Path.resolve()` calls."""
+
+    def __init__(self, pms: list[dict] | None) -> None:
+        self._pms: list[dict] = list(pms or ())
+        self._resolve_cache: dict[str, str] = {}
+        self._by_slug: dict[str, dict] = {}
+        self._exact_folder: dict[str, dict] = {}
+        self._nested_folders: list[tuple[dict, tuple[str, ...]]] = []
+        self._by_name: dict[str, dict] = {}
+        for p in self._pms:
+            pslug = _pm_slug(p)
+            if pslug and pslug not in self._by_slug:
+                self._by_slug[pslug] = p
+            resolved_folders: list[str] = []
+            for f in project_folders(p):
+                prepo_raw = f.get("path") or ""
+                if not prepo_raw:
+                    continue
+                prepo = self._resolve_path(prepo_raw)
+                if prepo:
+                    resolved_folders.append(prepo)
+                    if prepo not in self._exact_folder:
+                        self._exact_folder[prepo] = p
+            if resolved_folders:
+                self._nested_folders.append((p, tuple(dict.fromkeys(resolved_folders))))
+            pproj = str(p.get("project") or "").lower()
+            if pproj and pproj not in self._by_name:
+                self._by_name[pproj] = p
+
+    def _resolve_path(self, raw_path: str) -> str:
+        hit = self._resolve_cache.get(raw_path)
+        if hit is None:
+            hit = str(Path(raw_path).resolve())
+            self._resolve_cache[raw_path] = hit
+        return hit
+
+    def owner_of(self, task: Mapping) -> dict | None:
+        pslug = str(task.get("project_slug") or "").strip()
+        if pslug and valid_slug(pslug):
+            hit = self._by_slug.get(pslug)
+            if hit is not None:
+                return hit
+        raw_repo = task.get("repo") or ""
+        repo = self._resolve_path(str(raw_repo)) if raw_repo else ""
+        if repo:
+            exact = self._exact_folder.get(repo)
+            if exact is not None:
+                return exact
+            for p, folders in self._nested_folders:
+                for prepo in folders:
+                    if repo.startswith(prepo + "/") or repo.startswith(prepo + os.sep):
+                        return p
+        tproj = str(task.get("project") or "").lower()
+        if tproj:
+            return self._by_name.get(tproj)
+        return None
+
+
 def owner_of(task: dict, pms: list[dict]) -> dict | None:
     """The PM a task belongs to, as the board counts it: `project_slug` first, else the PM of any of its
     folders, else a folder that holds it (a project inside another, such as issues/site-a), else of a project
@@ -185,6 +244,7 @@ def project_lost(
     ended=None,
     repo_exists: bool | None = None,
     reattaching: set[str] | frozenset[str] = frozenset(),
+    owner_index: OwnerIndex | None = None,
 ) -> dict | None:
     """Agents of one non-archived project whose local herdr-core terminals disappeared without being closed on purpose.
 
@@ -217,9 +277,12 @@ def project_lost(
                 lost_pm = {"address": pm_addr, "how": how, **({"at": at} if at else {})}
 
     all_pms = pms if pms is not None else [reg]
+    idx = owner_index if owner_index is not None else OwnerIndex(all_pms)
     lost_threads: list[dict] = []
     for t in tasks or []:
         if not isinstance(t, Mapping):
+            continue
+        if not task_lost(t, hc_live, tui_panes, ended):
             continue
         tid = t.get("id") or ""
         pane = t.get("pane") or ""
@@ -229,10 +292,8 @@ def project_lost(
         # that was merely parked on the PM's own terminal (`cmd_new` without `--pane ""`).
         if not pane.startswith("hc:") or "/" in pane or pane in (pm_pane, prev_pm_pane):
             continue
-        owner = owner_of(t, all_pms)
+        owner = idx.owner_of(t)
         if not owner or (owner.get("name") or "") != pm_name:
-            continue
-        if not task_lost(t, hc_live, tui_panes, ended):
             continue
         addr = pane[3:]
         ended_row = (ended or {}).get(addr)
@@ -395,6 +456,7 @@ def compute_counts(
     tui_panes=None,
     today: str = "",
     shown: set[str] | frozenset[str] | None = None,
+    owner_index: OwnerIndex | None = None,
 ) -> dict:
     """Compute canonical per-PM counts and overview totals using pm.py's unified rules.
 
@@ -410,6 +472,7 @@ def compute_counts(
             by_pm[name] = _empty_pm_counts()
 
     reviews = review_map(tasks, shown=shown)
+    idx = owner_index if owner_index is not None else OwnerIndex(pms)
     unclaimed_blocked = 0
 
     for t in tasks:
@@ -417,7 +480,7 @@ def compute_counts(
             continue
         if reviews.get(t.get("review_of")) is t:
             continue
-        owner = owner_of(t, pms)
+        owner = idx.owner_of(t)
         pm_name = owner["name"] if owner else ""
         status, is_answered = folded_status(t, reviews, answered)
         counts = by_pm.get(pm_name)
@@ -558,13 +621,14 @@ class Projects:
             return True
         return bool(self.store.tasks(slug))
 
-    def _answered_for(self, pms: list[dict], tasks: list[dict]) -> set[str]:
+    def _answered_for(self, pms: list[dict], tasks: list[dict], *, owner_index: OwnerIndex | None = None) -> set[str]:
+        idx = owner_index if owner_index is not None else OwnerIndex(pms)
         blocked: dict[str, dict[str, str]] = {}
         asked: dict[str, str] = {}
         for t in tasks:
             if not isinstance(t, Mapping) or t.get("status") != "blocked" or not t.get("id"):
                 continue
-            owner = owner_of(t, pms)
+            owner = idx.owner_of(t)
             pm_name = owner["name"] if owner else ""
             blocked.setdefault(pm_name, {})[t["id"]] = t.get("title") or ""
             asked[t["id"]] = asked_at(t)
@@ -589,11 +653,13 @@ class Projects:
         tasks: list[dict] | None = None,
         answered: set[str] | frozenset[str] | None = None,
         shown: set[str] | frozenset[str] | None = None,
+        owner_index: OwnerIndex | None = None,
     ) -> dict:
         """Return `{"by_pm": {pm_name: {...}}, "totals": {...}}` using the unified count rules."""
         regs = self.store.registrations() if pms is None else pms
         every = self.store.tasks() if tasks is None else tasks
-        ans = self._answered_for(regs, every) if answered is None else answered
+        idx = owner_index if owner_index is not None else OwnerIndex(regs)
+        ans = self._answered_for(regs, every, owner_index=idx) if answered is None else answered
         day = datetime.datetime.now().strftime("%Y-%m-%d") if today is None else today
         hc_live, tui_panes = _extract_live(self.live if live is None else live)
         return compute_counts(
@@ -604,6 +670,7 @@ class Projects:
             tui_panes=tui_panes,
             today=day,
             shown=shown,
+            owner_index=idx,
         )
 
     def list(self, *, live=None, today: str | None = None) -> list[dict]:

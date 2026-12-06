@@ -208,6 +208,9 @@ class Events(unittest.TestCase):
         self.pane = "hc:t20"
         self.extra_env: dict[str, str] = {}
         self.holds: tuple = ()
+        cfg_path = make_ctx(self.base).home.config
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps({"delivery": {"coalesce_seconds": 0, "passive_confirmations": False}}), encoding="utf-8")
         self.register()
         self.be("hc:t20")
 
@@ -1443,7 +1446,7 @@ class TaskDependencies(unittest.TestCase):
             clock=self.clock,
         )
         c = self._make_ctx(hc=hc)
-        Deliverer(c, self.repo, settle=0).look(FakeChangeWaiter(), {})
+        Deliverer(c, self.repo, settle=0, coalesce_seconds=0).look(FakeChangeWaiter(), {})
 
         self.assertEqual(len(hc.sent), 1)
         self.assertIn("[deps pm.py]", hc.sent[0][1])

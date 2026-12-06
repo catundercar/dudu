@@ -18,6 +18,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
@@ -25,8 +26,9 @@ LINE_MAX = 16 << 20        # 16 MiB bound on one JSONL line; longer lines are sk
 BLOCK_SIZE = 64 << 10      # 64 KiB read chunk for forward and reverse line scans
 
 from . import context, home as home_mod  # noqa: E402 - after LINE_MAX/BLOCK_SIZE so transcripts can import them during cycles
-from .errors import StoreError, VersionConflict
+from .errors import SecretDetected, StoreError, VersionConflict
 from .home import project_slug
+from .secrets.scan import scan_text
 from .terminals.events import replace_task_file
 
 try:
@@ -108,6 +110,7 @@ INTERNAL_PROJECT_FILES = frozenset({
     "schedules.json", "dudu-attachments.json", LIBRARY_STATE_FILE, RESEARCH_SOURCES_FILE,
     TASK_SEQ_FILE, "seat.json", "seat.lock", "next-session.json", "agy-transcript.json",
     "pm-turn.json", "pm-turn.lock", "pm-turn-journal.jsonl", "pm-turn-journal.1.jsonl", "pm-turn.beat",
+    "pm-tool-turn.json",
     "applied-reports.json", "applied-reports.lock", "applied-reports.jsonl", "applied-reports.0001.jsonl",
     "mailboxes",
 })
@@ -244,7 +247,7 @@ def _sync_dir(folder: Path) -> None:
         os.close(dfd)
 
 
-def write_atomic(path: Path, data: bytes, *, replace_fn=None) -> None:
+def write_atomic(path: Path, data: bytes, *, replace_fn=None, mode: int | None = None) -> None:
     """Write `data` to a unique per-process hidden temp file in `path.parent`, fsync, and replace `path`."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -262,12 +265,15 @@ def write_atomic(path: Path, data: bytes, *, replace_fn=None) -> None:
             f.flush()
             os.fsync(f.fileno())
         if os.name != "nt":
-            try:
-                mode = stat.S_IMODE(os.stat(path).st_mode)
-            except OSError:
-                mode = 0o644
+            if mode is not None:
+                target_mode = mode
+            else:
+                try:
+                    target_mode = stat.S_IMODE(os.stat(path).st_mode)
+                except OSError:
+                    target_mode = 0o644
             with contextlib.suppress(OSError):
-                os.chmod(tmp_path, mode)
+                os.chmod(tmp_path, target_mode)
         (replace_fn or _replace_file)(tmp_path, path)
         tmp_path = None
     finally:
@@ -275,6 +281,7 @@ def write_atomic(path: Path, data: bytes, *, replace_fn=None) -> None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
     _sync_dir(path.parent)
+    _invalidate_path_caches(path)
 
 
 def valid_slug(slug: object) -> bool:
@@ -486,6 +493,69 @@ def _task_created_sort_key(task: dict, path: Path | None = None) -> str:
     return ""
 
 
+_CACHE_LOCK = threading.RLock()
+_JSON_DIR_CACHE_MAX = 64
+_JSON_FILE_CACHE_MAX = 4096
+_HEAD_META_CACHE_MAX = 4096
+_JSONL_EVENTS_CACHE_MAX = 64
+
+# {dir_str: {"entries": {name: (sig, dict)}, "sorted_by_name": [(stem, dict)], "sorted_by_updated": [dict]}}
+_JSON_DIR_CACHE: dict[str, dict[str, Any]] = {}
+# {path_str: (sig, dict)}
+_JSON_FILE_CACHE: dict[str, tuple[tuple[int, int, int, int], dict]] = {}
+# {(kind, path_str): (sig, value)}
+_HEAD_META_CACHE: dict[tuple[str, str], tuple[tuple[int, int, int, int], Any]] = {}
+# {path_str: (ino, size, mtime_ns, ctime_ns, is_clean, events)}
+_JSONL_EVENTS_CACHE: dict[str, tuple[int, int, int, int, bool, list[dict]]] = {}
+_RACY_STAT_WINDOW_NS = 50_000_000  # 50 ms classic racy-git safety margin for sub-second filesystems
+_RACY_STAT_WINDOW_SEC_NS = 1_050_000_000  # 1.05 s margin for whole-second timestamps (e.g. HFS+)
+
+
+def _racy_stat_window_ns(mtime_ns: int, ctime_ns: int) -> int:
+    """Return racy-git safety window adapted to observable timestamp granularity."""
+    if max(mtime_ns, ctime_ns) % 1_000_000_000 == 0:
+        return _RACY_STAT_WINDOW_SEC_NS
+    return _RACY_STAT_WINDOW_NS
+
+
+def _clone_json(obj: Any) -> Any:
+    """Fast deep copy for parsed JSON values (dicts, lists, and immutable primitives)."""
+    if isinstance(obj, dict):
+        return {k: (_clone_json(v) if isinstance(v, (dict, list)) else v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [(_clone_json(v) if isinstance(v, (dict, list)) else v) for v in obj]
+    return obj
+
+
+def _stat_sig(st: os.stat_result) -> tuple[int, int, int, int]:
+    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _invalidate_path_caches(path: Path) -> None:
+    p_str = str(path)
+    parent_str = str(path.parent)
+    name = path.name
+    with _CACHE_LOCK:
+        _JSON_FILE_CACHE.pop(p_str, None)
+        _HEAD_META_CACHE.pop(("mem", p_str), None)
+        _HEAD_META_CACHE.pop(("doc", p_str), None)
+        _JSONL_EVENTS_CACHE.pop(p_str, None)
+        bucket = _JSON_DIR_CACHE.get(parent_str)
+        if bucket is not None:
+            bucket["entries"].pop(name, None)
+            bucket["sorted_by_name"] = None
+            bucket["sorted_by_updated"] = None
+
+
+def clear_read_caches() -> None:
+    """Drop all in-process stat-keyed store caches (useful in tests or explicit cache resets)."""
+    with _CACHE_LOCK:
+        _JSON_DIR_CACHE.clear()
+        _JSON_FILE_CACHE.clear()
+        _HEAD_META_CACHE.clear()
+        _JSONL_EVENTS_CACHE.clear()
+
+
 def _read_json_dict(path: Path) -> dict | None:
     try:
         with open(path, "rb") as f:
@@ -502,6 +572,121 @@ def _read_json_dict(path: Path) -> dict | None:
     except (UnicodeDecodeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _read_json_dict_cached(path: Path, *, copy: bool = True) -> dict | None:
+    p_str = str(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        with _CACHE_LOCK:
+            _JSON_FILE_CACHE.pop(p_str, None)
+        return None
+    if st.st_size > JSON_FILE_MAX:
+        with _CACHE_LOCK:
+            _JSON_FILE_CACHE.pop(p_str, None)
+        return None
+    sig = _stat_sig(st)
+    with _CACHE_LOCK:
+        hit = _JSON_FILE_CACHE.get(p_str)
+        if hit is not None and hit[0] == sig:
+            return _clone_json(hit[1]) if copy else hit[1]
+    val = _read_json_dict(path)
+    if val is None:
+        with _CACHE_LOCK:
+            _JSON_FILE_CACHE.pop(p_str, None)
+        return None
+    with _CACHE_LOCK:
+        if len(_JSON_FILE_CACHE) >= _JSON_FILE_CACHE_MAX:
+            _JSON_FILE_CACHE.pop(next(iter(_JSON_FILE_CACHE)))
+        _JSON_FILE_CACHE[p_str] = (sig, val)
+    return _clone_json(val) if copy else val
+
+
+def _read_json_dir_cached(
+    folder: Path,
+    *,
+    sort_by: str = "name",
+) -> list[Any]:
+    """Stat-validated incremental reader for a directory of `.json` dicts.
+
+    Only opens and parses files whose `(ino, mtime_ns, ctime_ns, size)` changed since the last scan.
+    Returns cached read-only tuples `(stem, dict)` when `sort_by == "name"` or `list[dict]` sorted by
+    `updated` descending when `sort_by == "updated"`. Callers returning external dicts must clone them.
+    """
+    dir_key = str(folder)
+    try:
+        with os.scandir(folder) as it:
+            scanned: list[tuple[str, str, tuple[int, int, int, int]]] = []
+            for e in it:
+                name = e.name
+                if name.startswith(".") or not name.endswith(".json"):
+                    continue
+                try:
+                    if not e.is_file():
+                        continue
+                    st = e.stat()
+                except OSError:
+                    continue
+                if st.st_size > JSON_FILE_MAX:
+                    continue
+                scanned.append((name, e.path, _stat_sig(st)))
+    except OSError:
+        with _CACHE_LOCK:
+            _JSON_DIR_CACHE.pop(dir_key, None)
+        return []
+
+    with _CACHE_LOCK:
+        bucket = _JSON_DIR_CACHE.get(dir_key)
+        prev_entries: dict[str, tuple[tuple[int, int, int, int], dict]] = (
+            dict(bucket["entries"]) if bucket is not None else {}
+        )
+
+    dirty = bucket is None
+    new_entries: dict[str, tuple[tuple[int, int, int, int], dict]] = {}
+    for name, path_str, sig in scanned:
+        prev = prev_entries.get(name)
+        if prev is not None and prev[0] == sig:
+            new_entries[name] = prev
+            continue
+        dirty = True
+        parsed = _read_json_dict(Path(path_str))
+        if parsed is not None:
+            new_entries[name] = (sig, parsed)
+
+    if not dirty and len(new_entries) != len(prev_entries):
+        dirty = True
+
+    with _CACHE_LOCK:
+        if dirty or dir_key not in _JSON_DIR_CACHE:
+            if dir_key not in _JSON_DIR_CACHE and len(_JSON_DIR_CACHE) >= _JSON_DIR_CACHE_MAX:
+                _JSON_DIR_CACHE.pop(next(iter(_JSON_DIR_CACHE)))
+            bucket = {
+                "entries": new_entries,
+                "sorted_by_name": None,
+                "sorted_by_updated": None,
+            }
+            _JSON_DIR_CACHE[dir_key] = bucket
+        else:
+            bucket = _JSON_DIR_CACHE[dir_key]
+
+        if sort_by == "updated":
+            cached_list = bucket.get("sorted_by_updated")
+            if cached_list is None:
+                items = [v[1] for _, v in sorted(bucket["entries"].items(), key=lambda kv: kv[0])]
+                items.sort(key=lambda t: str(t.get("updated") or ""), reverse=True)
+                bucket["sorted_by_updated"] = items
+                cached_list = items
+            return cached_list
+
+        cached_named = bucket.get("sorted_by_name")
+        if cached_named is None:
+            cached_named = [
+                (name[:-5], v[1])
+                for name, v in sorted(bucket["entries"].items(), key=lambda kv: kv[0])
+            ]
+            bucket["sorted_by_name"] = cached_named
+        return cached_named
 
 
 def _read_json_strict(path: Path) -> dict | None:
@@ -691,6 +876,23 @@ def _memory_from_bytes(data: bytes) -> dict | None:
 
 
 def _read_memory_head(path: Path) -> dict | None:
+    p_str = str(path)
+    try:
+        lst = os.lstat(path)
+    except OSError:
+        with _CACHE_LOCK:
+            _HEAD_META_CACHE.pop(("mem", p_str), None)
+        return None
+    if not stat.S_ISREG(lst.st_mode):
+        with _CACHE_LOCK:
+            _HEAD_META_CACHE.pop(("mem", p_str), None)
+        return None
+    sig = _stat_sig(lst)
+    cache_key = ("mem", p_str)
+    with _CACHE_LOCK:
+        hit = _HEAD_META_CACHE.get(cache_key)
+        if hit is not None and hit[0] == sig:
+            return dict(hit[1]) if isinstance(hit[1], dict) else hit[1]
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -703,7 +905,12 @@ def _read_memory_head(path: Path) -> dict | None:
             data = f.read(MEMORY_HEAD_MAX)
     except OSError:
         return None
-    return _memory_from_bytes(data)
+    parsed = _memory_from_bytes(data)
+    with _CACHE_LOCK:
+        if len(_HEAD_META_CACHE) >= _HEAD_META_CACHE_MAX:
+            _HEAD_META_CACHE.pop(next(iter(_HEAD_META_CACHE)))
+        _HEAD_META_CACHE[cache_key] = (sig, parsed)
+    return dict(parsed) if isinstance(parsed, dict) else parsed
 
 
 def _research_heading_from_bytes(data: bytes) -> str:
@@ -760,7 +967,29 @@ def _read_head(path: Path) -> bytes:
 
 
 def _read_doc_meta(path: Path) -> dict:
-    return _doc_meta_from_bytes(_read_head(path))
+    p_str = str(path)
+    try:
+        lst = os.lstat(path)
+    except OSError:
+        with _CACHE_LOCK:
+            _HEAD_META_CACHE.pop(("doc", p_str), None)
+        return {}
+    if not stat.S_ISREG(lst.st_mode):
+        with _CACHE_LOCK:
+            _HEAD_META_CACHE.pop(("doc", p_str), None)
+        return {}
+    sig = _stat_sig(lst)
+    cache_key = ("doc", p_str)
+    with _CACHE_LOCK:
+        hit = _HEAD_META_CACHE.get(cache_key)
+        if hit is not None and hit[0] == sig:
+            return dict(hit[1])
+    parsed = _doc_meta_from_bytes(_read_head(path))
+    with _CACHE_LOCK:
+        if len(_HEAD_META_CACHE) >= _HEAD_META_CACHE_MAX:
+            _HEAD_META_CACHE.pop(next(iter(_HEAD_META_CACHE)))
+        _HEAD_META_CACHE[cache_key] = (sig, parsed)
+    return dict(parsed)
 
 
 _LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
@@ -1049,14 +1278,12 @@ class FileStore:
         state, _, _, _ = self._dirs()
         return state / "locks"
 
-    def _registrations_with_stem(self) -> list[tuple[str, dict]]:
+    def _registrations_with_stem(self, *, copy: bool = True) -> list[tuple[str, dict]]:
         _, pms_dir, _, _ = self._dirs()
-        out: list[tuple[str, dict]] = []
-        for path in _matching_json_files(pms_dir):
-            rec = _read_json_dict(path)
-            if rec is not None:
-                out.append((path.stem, rec))
-        return out
+        rows = _read_json_dir_cached(pms_dir, sort_by="name")
+        if copy:
+            return [(stem, _clone_json(rec)) for stem, rec in rows]
+        return list(rows)
 
     def _registration_path(self, slug: str) -> tuple[str, Path]:
         """Resolve `(stem, path)` for `slug`, matching `pms/<slug>.json` first or a legacy file by repo/name."""
@@ -1069,7 +1296,7 @@ class FileStore:
             pass
         except OSError:
             return slug, direct
-        for stem, rec in self._registrations_with_stem():
+        for stem, rec in self._registrations_with_stem(copy=False):
             repo = rec.get("repo")
             if (stem == slug or rec.get("slug") == slug or rec.get("name") == f"pm-{slug}"
                     or (isinstance(repo, str) and repo and project_slug(repo) == slug)):
@@ -1083,7 +1310,7 @@ class FileStore:
         if not valid_slug(slug):
             return None
         _, path = self._registration_path(slug)
-        return _read_json_dict(path)
+        return _read_json_dict_cached(path, copy=True)
 
     def change_registration(
         self,
@@ -1130,7 +1357,7 @@ class FileStore:
             return None
         _, _, tasks_dir, _ = self._dirs()
         path = tasks_dir / f"{task_id}.json"
-        return _read_json_strict(path) if strict else _read_json_dict(path)
+        return _read_json_strict(path) if strict else _read_json_dict_cached(path, copy=True)
 
     def change_task(
         self,
@@ -1258,6 +1485,20 @@ class FileStore:
             raise ValueError(f"invalid project slug: {slug!r}")
         if not isinstance(event, dict):
             raise TypeError(f"event must be a dict, got {type(event).__name__}")
+        enrich_chat = event.get("type") in ("user", "pm", "agent")
+        if not lookup_only and enrich_chat:
+            scope = f"project:{slug}"
+            findings = scan_text(str(event.get("text") or ""), scope=scope)
+            if not findings and event.get("question"):
+                findings = scan_text(str(event.get("question") or ""), scope=scope)
+            if findings:
+                refs = ", ".join(dict.fromkeys(str(f["suggested_ref"]) for f in findings))
+                raise SecretDetected(
+                    findings,
+                    f"suspected secret detected ({len(findings)} match(es); suggested: {refs}). "
+                    "Use `pm.py secret set` or the app secret form instead.",
+                    stream="stdout",
+                )
         state_dir, _, _, projects_dir = self._dirs()
         folder = projects_dir / slug
         folder.mkdir(parents=True, exist_ok=True)
@@ -1265,13 +1506,17 @@ class FileStore:
         lock_path = state_dir / "locks" / f"events-{slug}.lock"
         wait = self.lock_timeout if timeout is None else timeout
         flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
-        enrich_chat = event.get("type") in ("user", "pm", "agent")
         now_ms = self._now_ms() if enrich_chat else 0
         tz_str = local_tz_offset(self._now_dt()) if enrich_chat else ""
         with file_lock(lock_path, wait, lock_fn=self._lock_fn, unlock_fn=self._unlock_fn):
             if lookup_only and not log_path.exists():
                 return 0, {}
-            with os.fdopen(os.open(log_path, flags, 0o644), "r+b") as log:
+            created_log = not log_path.exists()
+            fd = os.open(log_path, flags, 0o600)
+            if created_log and os.name != "nt":
+                with contextlib.suppress(OSError):
+                    os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "r+b") as log:
                 end = self._prepare_event_tail(log)
                 if dedup_since is not None:
                     key = event[dedup_field]
@@ -1323,13 +1568,43 @@ class FileStore:
             return []
         _, _, _, projects_dir = self._dirs()
         log_path = projects_dir / slug / "conversation.jsonl"
+        p_str = str(log_path)
         try:
-            # Split on "\n" only: user words may hold U+2028/U+2029 which splitlines() would split on.
-            lines = log_path.read_text(encoding="utf-8", errors="replace").split("\n")
+            st = os.stat(log_path)
+        except OSError:
+            with _CACHE_LOCK:
+                _JSONL_EVENTS_CACHE.pop(p_str, None)
+            return []
+
+        with _CACHE_LOCK:
+            cached = _JSONL_EVENTS_CACHE.get(p_str)
+
+        # Classic racy-git cache validation: only serve without re-reading when the stat tuple matches
+        # AND the entry was already strictly outside the timestamp-granularity race window
+        # (50ms for sub-second timestamps; 1.05s when max(mtime_ns, ctime_ns) has whole-second precision)
+        # at the time it was cached (so no same-tick overwrite could have occurred after that read).
+        if (
+            cached is not None
+            and cached[4]
+            and cached[0] == st.st_ino
+            and cached[1] == st.st_size
+            and cached[2] == st.st_mtime_ns
+            and cached[3] == st.st_ctime_ns
+        ):
+            return [_clone_json(e) for e in cached[5]]
+
+        read_started_ns = time.time_ns()
+        try:
+            with open(log_path, "rb") as f:
+                st_before = os.fstat(f.fileno())
+                raw = f.read()
+                st_after = os.fstat(f.fileno())
         except OSError:
             return []
+
         events: list[dict] = []
-        for line in lines:
+        # Split on "\n" only: user words may hold U+2028/U+2029 which splitlines() would split on.
+        for line in raw.decode("utf-8", errors="replace").split("\n"):
             if not line:
                 continue
             try:
@@ -1338,7 +1613,30 @@ class FileStore:
                 continue
             if isinstance(event, dict):
                 events.append(event)
-        return events
+
+        stable = (
+            st_before.st_ino == st_after.st_ino
+            and st_before.st_size == st_after.st_size
+            and st_before.st_mtime_ns == st_after.st_mtime_ns
+            and st_before.st_ctime_ns == st_after.st_ctime_ns
+            and len(raw) == st_after.st_size
+        )
+        latest_stat_ns = max(st_after.st_mtime_ns, st_after.st_ctime_ns)
+        racy_window_ns = _racy_stat_window_ns(st_after.st_mtime_ns, st_after.st_ctime_ns)
+        is_clean = stable and (read_started_ns - latest_stat_ns >= racy_window_ns)
+
+        with _CACHE_LOCK:
+            if p_str not in _JSONL_EVENTS_CACHE and len(_JSONL_EVENTS_CACHE) >= _JSONL_EVENTS_CACHE_MAX:
+                _JSONL_EVENTS_CACHE.pop(next(iter(_JSONL_EVENTS_CACHE)))
+            _JSONL_EVENTS_CACHE[p_str] = (
+                st_after.st_ino,
+                st_after.st_size,
+                st_after.st_mtime_ns,
+                st_after.st_ctime_ns,
+                is_clean,
+                events,
+            )
+        return [_clone_json(e) for e in events]
 
     def receipts(self, slug: str) -> list[dict]:
         """Recent PM user-message receipts in projects/<slug>/receipts.json, oldest first."""
@@ -1355,47 +1653,63 @@ class FileStore:
             return []
         return [r for r in items if isinstance(r, dict) and r.get("at") and (r.get("text") or r.get("digest"))]
 
-    def tasks(self, slug: str | None = None) -> list[dict]:
+    def _tasks_impl(self, slug: str | None = None, *, copy: bool = True) -> list[dict]:
         if slug is not None and not valid_slug(slug):
             raise ValueError(f"invalid project slug: {slug!r}")
         _, _, tasks_dir, _ = self._dirs()
-        every: list[dict] = []
-        for path in _matching_json_files(tasks_dir):
-            item = _read_json_dict(path)
-            if item is not None:
-                every.append(item)
-        every.sort(key=lambda t: str(t.get("updated") or ""), reverse=True)
+        every: list[dict] = _read_json_dir_cached(tasks_dir, sort_by="updated")
         if slug is None:
-            return every
+            return [_clone_json(t) for t in every] if copy else list(every)
 
         # Follow pm.py's owner_of rule (project_slug, exact folder, nested folder, then project name),
         # falling back to project_slug(repo) when no registration matches.
         f_regs = self._reg_folder_index()
+        resolve_cache: dict[str, str] = {}
+
+        def _resolve_cached(raw_repo: str) -> str:
+            hit = resolve_cache.get(raw_repo)
+            if hit is None:
+                hit = str(Path(raw_repo).resolve())
+                resolve_cache[raw_repo] = hit
+            return hit
 
         def belongs(task: dict) -> bool:
             pslug = task.get("project_slug")
-            if valid_slug(pslug):
+            if isinstance(pslug, str) and pslug and SLUG_RE.match(pslug):
                 return pslug == slug
             raw_repo = str(task.get("repo") or "")
-            trepo = str(Path(raw_repo).resolve()) if raw_repo else ""
+            trepo = _resolve_cached(raw_repo) if raw_repo else ""
             tproj = str(task.get("project") or "").lower()
             if f_regs:
-                exact = [r for r in f_regs if trepo and any(trepo == fp for fp in r[2])]
-                nested = [
-                    r for r in f_regs
-                    if trepo and any(trepo.startswith(fp + "/") or trepo.startswith(fp + os.sep) for fp in r[2])
-                ]
-                named = [r for r in f_regs if r[3] and r[3] == tproj]
-                hit = (exact or nested or named or [None])[0]
+                nested_hit = None
+                named_hit = None
+                for r in f_regs:
+                    if trepo:
+                        for fp in r[2]:
+                            if trepo == fp:
+                                return slug in (r[0], r[1])
+                            if nested_hit is None and (trepo.startswith(fp + "/") or trepo.startswith(fp + os.sep)):
+                                nested_hit = r
+                    if named_hit is None and r[3] and r[3] == tproj:
+                        named_hit = r
+                hit = nested_hit if nested_hit is not None else named_hit
                 if hit is not None:
                     return slug in (hit[0], hit[1])
             return bool(raw_repo) and project_slug(raw_repo) == slug
 
-        return [t for t in every if belongs(t)]
+        matched = [t for t in every if belongs(t)]
+        return [_clone_json(t) for t in matched] if copy else matched
+
+    def tasks(self, slug: str | None = None) -> list[dict]:
+        return self._tasks_impl(slug, copy=True)
+
+    def tasks_readonly(self, slug: str | None = None) -> list[dict]:
+        """Stat-validated read-only view of tasks without per-task deep cloning (callers must not mutate)."""
+        return self._tasks_impl(slug, copy=False)
 
     def _reg_index(self) -> list[tuple[str, str, str, str]]:
         regs = []
-        for stem, rec in self._registrations_with_stem():
+        for stem, rec in self._registrations_with_stem(copy=False):
             raw_repo = str(rec.get("repo") or "")
             resolved = str(Path(raw_repo).resolve()) if raw_repo else ""
             rslug = registration_slug(rec, stem)
@@ -1405,7 +1719,7 @@ class FileStore:
 
     def _reg_folder_index(self) -> list[tuple[str, str, tuple[str, ...], str]]:
         regs: list[tuple[str, str, tuple[str, ...], str]] = []
-        for stem, rec in self._registrations_with_stem():
+        for stem, rec in self._registrations_with_stem(copy=False):
             rslug = registration_slug(rec, stem)
             resolved_list: list[str] = []
             for f in project_folders(rec):
@@ -1415,30 +1729,53 @@ class FileStore:
             regs.append((stem, rslug, tuple(dict.fromkeys(resolved_list)), proj))
         return regs
 
-    def _task_slug(self, task: dict, regs: list[tuple[str, str, Any, str]] | None = None) -> str:
+    def _task_slug(
+        self,
+        task: dict,
+        regs: list[tuple[str, str, Any, str]] | None = None,
+        *,
+        _resolve_cache: dict[str, str] | None = None,
+    ) -> str:
         """Canonical project slug for a task: `project_slug` -> folder/repo ownership -> project_slug(repo)."""
         pslug = task.get("project_slug")
-        if valid_slug(pslug):
-            return str(pslug)
+        if isinstance(pslug, str) and pslug and SLUG_RE.match(pslug):
+            return pslug
         reg_list: list[tuple[str, str, Any, str]] = self._reg_folder_index() if regs is None else regs
         raw_repo = str(task.get("repo") or "")
-        trepo = str(Path(raw_repo).resolve()) if raw_repo else ""
+        if raw_repo:
+            if _resolve_cache is not None:
+                trepo = _resolve_cache.get(raw_repo)
+                if trepo is None:
+                    trepo = str(Path(raw_repo).resolve())
+                    _resolve_cache[raw_repo] = trepo
+            else:
+                trepo = str(Path(raw_repo).resolve())
+        else:
+            trepo = ""
         tproj = str(task.get("project") or "").lower()
         if reg_list:
-            def _paths_of(val: Any) -> tuple[str, ...]:
-                if isinstance(val, (tuple, list)):
-                    return tuple(str(x) for x in val if x)
-                return (str(val),) if val else ()
-
-            exact = [r for r in reg_list if trepo and any(trepo == fp for fp in _paths_of(r[2]))]
-            nested = [
-                r for r in reg_list
-                if trepo and any(trepo.startswith(fp + "/") or trepo.startswith(fp + os.sep) for fp in _paths_of(r[2]))
-            ]
-            named = [r for r in reg_list if r[3] and r[3] == tproj]
-            hit = (exact or nested or named or [None])[0]
-            if hit is not None:
-                return hit[1]
+            nested_hit = None
+            named_hit = None
+            for r in reg_list:
+                if trepo:
+                    paths_val = r[2]
+                    if isinstance(paths_val, tuple):
+                        fps = paths_val
+                    elif isinstance(paths_val, list):
+                        fps = tuple(str(x) for x in paths_val if x)
+                    else:
+                        fps = (str(paths_val),) if paths_val else ()
+                    for fp in fps:
+                        if trepo == fp:
+                            return r[1]
+                        if nested_hit is None and (trepo.startswith(fp + "/") or trepo.startswith(fp + os.sep)):
+                            nested_hit = r[1]
+                if named_hit is None and r[3] and r[3] == tproj:
+                    named_hit = r[1]
+            if nested_hit is not None:
+                return nested_hit
+            if named_hit is not None:
+                return named_hit
         if raw_repo:
             return project_slug(raw_repo)
         if tproj:

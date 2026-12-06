@@ -19,6 +19,7 @@ from .errors import Refused
 from .ledger.ledger import Ledger
 from .ledger.task import ACTIVE
 from .project.project import ProjectRegistry, pm_name
+from .secrets.scan import DISCORD_BLOCKED_PLACEHOLDER, has_secret
 
 DISCORD_HOME = Path(os.environ.get("DISCORD_HOME", Path.home() / ".claude" / "channels" / "discord"))
 DISCORD_TOKEN_FILE = DISCORD_HOME / "pm-token.env"
@@ -316,6 +317,8 @@ class DiscordMirror:
         channel = ((rec or {}).get("discord") or {}).get("channel_id")
         if not channel or not text or self.ctx.env.get("PM_NO_DISCORD") or not self.is_on():
             return
+        if has_secret(text):
+            text = DISCORD_BLOCKED_PLACEHOLDER
         for part in chunks(text):
             if not self.api("POST", f"/channels/{channel}/messages", {"content": part, "flags": 4}):  # 4: no embeds
                 self.log(f"mirror: post failed ({len(part)} chars)")

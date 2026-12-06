@@ -102,7 +102,8 @@ class CliSurfaceTest(unittest.TestCase):
     def test_golden_lists_every_command(self):
         # The contract names 71 commands; a golden file written from a broken parser would not.
         tree = json.loads(GOLDEN.read_text(encoding="utf-8"))
-        self.assertEqual(len(tree["subcommands"]), 76)  # +tokens, +remote-sync (P6a), +worker/mailbox-sync/worker-hub/worker-agent (P6b), +quick (#413), +advise (#460), +service (#637), +timer (#641), +outbox (#647), +approval (#648), +dormancy (#649)
+        self.assertEqual(len(tree["subcommands"]), 77)  # +tokens, +remote-sync (P6a), +worker/mailbox-sync/worker-hub/worker-agent (P6b), +quick (#413), +advise (#460), +service (#637), +timer (#641), +outbox (#647), +approval (#648), +dormancy (#649), +secret (#714)
+        self.assertEqual(sorted(tree["subcommands"]["secret"]["subcommands"]), ["check", "doctor", "scrub"])
         self.assertEqual(sorted(tree["subcommands"]["task"]["subcommands"]), ["archive", "config", "restore", "sweep"])
         self.assertEqual(len(tree["subcommands"]["project"]["subcommands"]), 27)
         self.assertEqual(
