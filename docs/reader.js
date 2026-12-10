@@ -7,7 +7,7 @@ fitChapters();
 narrow.addEventListener("change", fitChapters);
 
 // Resolve author links against the Markdown file's location in the repository.
-const repository = "https://github.com/catundercar/dudu/blob/main/";
+const repository = "https://github.com/catundercar/dudu-mod/blob/main/";
 const sources = new Map([...chapters.querySelectorAll("a[data-source]")].map(
   link => [new URL(link.dataset.source, repository).pathname, link.href]
 ));

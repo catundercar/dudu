@@ -3,7 +3,7 @@
 # dudu docs
 
 - [guide.md](guide.md): user guide (install, first project, everyday use).
-- [Browse the documentation](https://catundercar.github.io/dudu/guide.html) on GitHub Pages.
+- [Browse the documentation](https://catundercar.github.io/dudu-mod/guide.html) on GitHub Pages.
 
 GitHub Pages automatically builds the published branch’s `/docs` directory with Jekyll. The [catalog](_data/chapters.yml) groups the repository’s documents and interactive prototype. Only registered paths are published. Review the text, links and figures for private identifiers when adding or editing a chapter. Run `ruby scripts/sync_pages.rb` from the repository root after editing the catalog or an out-of-tree source to refresh the path filter and publication copies. Pull requests check the catalog against Git, compare the copies, scan the built site and open every chapter in Chromium. Mermaid uses a version-pinned CDN with an integrity check.
 
