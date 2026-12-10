@@ -4,7 +4,7 @@ All notable changes to dudu. Dates are UTC.
 
 ## v0.4.1 (2026-12-06)
 
-Full bilingual release notes: [v0.4.1](https://github.com/catundercar/dudu-mod/releases/tag/v0.4.1)
+Full bilingual release notes: [v0.4.1](https://github.com/catundercar/dudu/releases/tag/v0.4.1)
 
 - **99.2% Idle CPU Reduction on PM `deliver` / `pmlib rpc` Hot Paths:** Validated `store.py` `all_events` caching with an adaptive racy-git window (including whole-second timestamp filesystems), deduplicated process probes, and lower-churn `deliverer` / `readmodel` / `turn_state` / `tokens` hot paths (`245.2 → 1.87 ms/s` idle CPU).
 - **Codex `Hooks need review` Root Fix:** Injects Codex hook trust across all launch paths (PM, workers, advisors, QuickSessions), handles startup/hooks records cleanly, and fixes legacy helper delivery, advisor hook cleanup, and QuickSession blocked turns.
@@ -14,7 +14,7 @@ Full bilingual release notes: [v0.4.1](https://github.com/catundercar/dudu-mod/r
 
 ## v0.4.0 (2026-12-05)
 
-Full bilingual release notes: [v0.4.0](https://github.com/catundercar/dudu-mod/releases/tag/v0.4.0)
+Full bilingual release notes: [v0.4.0](https://github.com/catundercar/dudu/releases/tag/v0.4.0)
 
 - **Always-On PM (P0–P4):** Detached project services (`pm.py service`), durable project timers (`pm.py timer`), paced user outbox with zero-token 24h stale reminders (`pm.py outbox`), deferred approvals for high-risk actions (`pm.py approval`), and idle PM dormancy with cold native resume (`pm.py dormancy`, on by default after ~55 minutes of inactivity).
 - **Project-Linked Temporary Sessions (QuickSession):** Launch sandboxed no-workspace chats, optionally link/unlink to a registered project (`--project`, `quick link`/`unlink`), hand off summaries to the project PM or Library (`quick handoff`), give PMs zero-token read-only awareness (`quick ls --project`, `quick summary`), and include linked sessions in 24h Outbox stale reminders.
@@ -47,7 +47,7 @@ Full bilingual release notes: [v0.4.0](https://github.com/catundercar/dudu-mod/r
 - The skill's main file is less than half its size: the details moved to files the manager reads when they apply.
 - Installing over a skill copy that was edited by hand backs the edits up first and says so.
 - The README is short and points to [the guide](docs/guide.md) for the details.
-- A home page on GitHub Pages: https://catundercar.github.io/dudu-mod/
+- A home page on GitHub Pages: https://catundercar.github.io/dudu/
 - A project on a remote machine opens in the project view, like a local one, instead of in its manager's terminal.
 - In a remote project's conversation you can paste, drop or pick files: they are copied to that machine when the message is sent, and a file that could not be copied says so under the message.
 - A remote project's attachments: a file with a Chinese (or other non-ASCII) name arrives under a readable name such as `image-20261116-221514-1-v2.png` instead of `____v2.png`; a pasted screenshot is no longer kept here once its message went, and leftovers older than a week are cleared; sending again after a file failed does not copy the files that already went a second time.
@@ -57,7 +57,7 @@ Full bilingual release notes: [v0.4.0](https://github.com/catundercar/dudu-mod/r
 
 ## v0.1.0 (2026-11-15)
 
-First tagged release. [Release notes](https://github.com/catundercar/dudu-mod/releases/tag/v0.1.0)
+First tagged release. [Release notes](https://github.com/catundercar/dudu/releases/tag/v0.1.0)
 
 - **Projects** in the sidebar: create, archive and restore projects; each opens as a conversation with its manager or as its own board.
 - Question cards can be answered in your own words; waiting items without a card can be answered from the thread.
