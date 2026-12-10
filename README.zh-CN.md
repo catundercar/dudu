@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-[![Release](https://img.shields.io/badge/release-v0.4.1-blue)](https://github.com/catundercar/dudu/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Website](https://img.shields.io/badge/website-catundercar.github.io%2Fdudu-black)](https://catundercar.github.io/dudu/)
+[![Release](https://img.shields.io/badge/release-v0.4.1-blue)](https://github.com/catundercar/dudu-mod/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Website](https://img.shields.io/badge/website-catundercar.github.io%2Fdudu-black)](https://catundercar.github.io/dudu-mod/)
 
 **每个项目一位持久的项目经理（Manager Agent），替你编排所有编程智能体。**
 
