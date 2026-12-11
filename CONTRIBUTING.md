@@ -28,7 +28,7 @@ These do not replace trying the change in the desktop app: say in the pull reque
 
 ## What we will not merge
 
-- Changes that tie dudu to one coding agent. The manager and the workers must keep working with any agent.
+- Changes that tie dudu to one coding agent. The orchestrator and the workers must keep working with any agent.
 - Writes outside dudu's own files, or changes to a user's settings, without the installer saying so.
 - New runtime dependencies for the installer or the scripts: they use Python's standard library only.
 - Telemetry or network calls that send a user's data anywhere.
