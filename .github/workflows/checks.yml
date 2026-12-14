@@ -39,22 +39,6 @@ jobs:
       - name: Installer tests, skill front matter, node model tests and the shared-code sync check
         run: python tests/run_checks.py --only "unittest tests/" --only "node --test" --only sync_shared
 
-  # The pmlib unit suite (mods/pm-dash/skill/scripts/tests). It runs and reports here, but does not block yet:
-  # a few of its tests still depend on the machine they were written on (a 5 s wall-clock limit, a
-  # macOS-only /private/tmp path, the time zone, process groups on hosted macOS). Remove
-  # `continue-on-error` once they pass on these runners.
-  pmlib-suite:
-    name: pmlib suite, not blocking (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python tests/run_checks.py --only "scripts/tests"
+  # The unit suite of the bundled skill (mods/pm-dash/skill/scripts/tests) does not run here: in this copy a
+  # few tests depend on the machine they were written on. The core is developed in
+  # https://github.com/catundercar/pmlib, and that repository's checks run its suite on these three runners.

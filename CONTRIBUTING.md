@@ -19,7 +19,7 @@ python3 tests/run_checks.py --only "unittest tests/" --only "node --test" --only
 bash -n install.sh
 ```
 
-The pmlib unit suite (`python3 tests/run_checks.py --only "scripts/tests"`) also runs on pull requests, but does not block them yet: a few of its tests still depend on the machine they were written on.
+The unit suite of the bundled skill (`python3 tests/run_checks.py --only "scripts/tests"`) does not run on pull requests here: in this copy a few of its tests depend on the machine they were written on. The core is developed in [pmlib](https://github.com/catundercar/pmlib), and that repository's checks run its suite on Linux and macOS; send changes to the core there.
 
 These do not replace trying the change in the desktop app: say in the pull request what you clicked and saw. [RECIPE.md](RECIPE.md) lists the behavior each mod must keep.
 
