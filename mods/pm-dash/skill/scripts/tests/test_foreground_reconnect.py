@@ -52,6 +52,7 @@ class ReconnectTests(unittest.TestCase):
                     "discord": {"channel_id": "101", "users": ["201"]}}
         self.ctx.store.change_registration("project-a", lambda _: self.reg)
 
+    @unittest.skipUnless(shutil.which("claude"), "claude CLI unavailable")
     def test_requested_session_reaches_native_model_with_empty_tool_table(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), ChannelModel) as server:
             server.inputs = []

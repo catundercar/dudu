@@ -1,0 +1,44 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # The same runner the merge gate uses (tests/run_checks.py), without the checks that need the Herdr
+  # desktop app (`herdr-app check`, the render check) or a real ledger (`pm.py state`).
+  tests:
+    name: tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.12'
+          # 3.9 is the oldest Python dudu supports; the newest Ubuntu image has no build of it.
+          - os: ubuntu-24.04
+            python: '3.9'
+          - os: macos-latest
+            python: '3.12'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bash -n install.sh
+      - name: Installer tests, skill front matter, node model tests and the shared-code sync check
+        run: python tests/run_checks.py --only "unittest tests/" --only "node --test" --only sync_shared
+
+  # The unit suite of the bundled skill (mods/pm-dash/skill/scripts/tests) does not run here: in this copy a
+  # few tests depend on the machine they were written on. The core is developed in
+  # https://github.com/catundercar/pmlib, and that repository's checks run its suite on these three runners.

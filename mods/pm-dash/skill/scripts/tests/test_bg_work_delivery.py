@@ -607,8 +607,10 @@ class DelivererBackgroundShellAndBoundariesTests(unittest.TestCase):
 
     def test_no_status_and_no_turn_record_uses_bounded_wait_and_respects_blocking_dialog(self):
         clk = FakeClock("2026-11-26 09:00:00", mono=0.0)
+        # A real folder-trust menu: classify_stuck_screen needs the menu, not just the question text.
+        trust_screen = "Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n  2. No, exit\n"
         hc = FakeHc(
-            terminals={"t3": {"state": "live", "status": None, "reported": False, "turn": 0, "screen": "Do you trust the files in this folder?"}},
+            terminals={"t3": {"state": "live", "status": None, "reported": False, "turn": 0, "screen": trust_screen}},
             clock=clk,
         )
         ctx = make_ctx(self.tmp.name, hc=hc, clock=clk)

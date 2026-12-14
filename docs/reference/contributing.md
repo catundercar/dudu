@@ -4,18 +4,22 @@ Bug reports, ideas and pull requests are welcome. For anything larger than a fix
 
 ## Run the checks
 
-From the repository root, with the Herdr desktop app's `herdr-app` on your PATH:
+From the repository root:
 
 ```bash
-herdr-app check mods/pm-dash
-herdr-app check mods/pm-nav
-herdr-app check mods/pm-list
-herdr-app check mods/pm-toast
-herdr-app check mods/pm-project
-node --test mods/pm-dash/model.test.mjs mods/pm-list/model.test.mjs mods/pm-project/model.test.mjs
-python3 -m unittest mods/pm-dash/skill/scripts/test_pm.py mods/pm-dash/skill/scripts/test_pm_events.py tests/test_install.py
+python3 tests/run_checks.py
+```
+
+It runs every check in parallel and prints one line per check: `herdr-app check` for each mod, the node model tests, every Python unittest file, and `pm.py state`. Each unittest shard gets its own empty `HOME`, ledger and temporary folder, so the tests never touch your real ledger. It needs the Herdr desktop app's `herdr-app` on your PATH, Node, and Python 3.9 or later. `--list` prints the checks, and `--only TEXT` runs the ones whose label contains the text.
+
+Without the desktop app you can still run what every pull request must pass on Linux and macOS:
+
+```bash
+python3 tests/run_checks.py --only "unittest tests/" --only "node --test" --only sync_shared
 bash -n install.sh
 ```
+
+The unit suite of the bundled skill (`python3 tests/run_checks.py --only "scripts/tests"`) does not run on pull requests here: in this copy a few of its tests depend on the machine they were written on. The core is developed in [pmlib](https://github.com/catundercar/pmlib), and that repository's checks run its suite on Linux and macOS; send changes to the core there.
 
 These do not replace trying the change in the desktop app: say in the pull request what you clicked and saw. [RECIPE.md](RECIPE.md) lists the behavior each mod must keep.
 
