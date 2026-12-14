@@ -609,6 +609,8 @@ def checks(root, render_check="never", target=None):
         found.append(files("tests/test_export_pmlib.py", "tests/test_export_pmlib.py"))
     if (root / "tests/test_sync_shared.py").is_file():
         found.append(files("tests/test_sync_shared.py", "tests/test_sync_shared.py"))
+    if (root / "tests/test_skill_frontmatter.py").is_file():
+        found.append(files("tests/test_skill_frontmatter.py", "tests/test_skill_frontmatter.py"))
     if (root / SAFETY_NET).is_dir():
         found.append(TestGroup("unittest scripts/tests (discover)",
                                {"kind": "discover", "start": SAFETY_NET, "pattern": "test_*.py"}))

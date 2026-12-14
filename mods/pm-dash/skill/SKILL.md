@@ -1,6 +1,6 @@
 ---
 name: pm
-description: PM (project coordinator) skill: coordinate coding agents across projects in the Herdr desktop app and keep the task ledger. PM（项目协调者）技能。Use when the user asks you to act as PM/协调者, to 派活/安排 agent/交给 codex, "你来管 <pane>", "看下状态/进展", to review and merge another session's handoff branch, or /pm. ALSO use it in any Herdr session that is about to implement a discussed change ("实现吧", "开始做", "动手") — check whether a PM exists, then register the task in the ledger or hand it to the PM.
+description: 'PM (project coordinator) skill: coordinate coding agents across projects in the Herdr desktop app and keep the task ledger. PM（项目协调者）技能。Use when the user asks you to act as PM/协调者, to 派活/安排 agent/交给 codex, "你来管 <pane>", "看下状态/进展", to review and merge another session''s handoff branch, or /pm. ALSO use it in any Herdr session that is about to implement a discussed change ("实现吧", "开始做", "动手") — check whether a PM exists, then register the task in the ledger or hand it to the PM.'
 ---
 
 # PM
