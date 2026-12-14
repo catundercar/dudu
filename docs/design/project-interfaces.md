@@ -1,7 +1,7 @@
 # Core Project Interfaces: Bringing Project Capabilities into Mods
 
 > **Background**: On an unpublished prototype branch, dudu explored a standalone Go service paired with web and desktop frontends for its "Project" view. This design note works out how to bring the parts that can be computed purely by reading the ledger back onto `main` as plain Python modules invoked as subprocesses by Herdr mods, defining four clean interfaces along the way. Written in November 2026.
-> **Status: Partially implemented.** `mods/pm-dash/skill/scripts/` now contains `pm_store.py` (`Store` / `FileStore`, with locked read-modify-write and atomic file replacement), `pm_project.py` (`Projects` read model, with review folding and status counts extracted out of `pm.py`), and `pm_sessions.py` (Claude Code session transcripts), along with `pm.py project events/log/session/context/file`; `load` / `save` / `mutate_task` in `pm.py` now delegate to `Store`. The branch diff view (`project change`) and a dedicated `Terminals` module are not yet implemented.
+> **Status: Implemented.** All four interfaces now live in the `pmlib` package (`Store`/`FileStore` in `store.py`, `Projects` in `project/readmodel.py`, `Sessions` in `agents/transcripts.py`, and `HcHost`/`TuiHost` in `terminals/`), and `pm.py project change` with the thread Changes view has shipped. The flat `pm_store.py`, `pm_project.py` and `pm_sessions.py` files are now compatibility re-exports.
 
 ## Direction
 

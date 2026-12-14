@@ -1,6 +1,6 @@
 # 根治协调者「卡住干活」：取证复盘与根因架构设计
 
-> **状态：设计稿，待拍板（未改任何生产代码）。** 撰写于 2026 年 11 月 25 日。
+> **状态：已实现。** 撰写于 2026 年 11 月 25 日。第 0–6 期已在 2026 年 11 月下旬陆续实现：轮次归约器与监督器、占用治理、消息路由与汇报、恢复阶梯、清理与 worker 监督、跨机传输。其中第 6 期的跨机 worker 需要打开 `experimental.remote_workers`，默认关闭。
 > **前情**：`docs/design/pm-turn-and-delivery-reliability.md`（下称「上一版方案」，任务 `#301`，提交 `a70d24b`）已实现 `pm-turn.json`、`pm.py project send/interrupt`、UTC `at_ms`/`seq`、活动行、90 秒 / 300 秒卡死检测与 `AsyncGate`。上线一天后用户仍然报告协调者「卡住干活」。
 > **用词**：文中「协调者」在代码标识符、文件路径与 CLI 子命令里对应 `pm`。时间一律写 UTC；台账里的 `at` 是宿主机本地时间（UTC-5）。路径里的 `<ledger_home>` 指台账根目录，`pmlib/` 指 `mods/pm-dash/skill/scripts/pmlib/`。
 > **取证方式**：只读。读了现场截图、`<ledger_home>/projects/<slug>/` 下的 `pm-turn.json`、`agy-transcript.json`、`conversation.jsonl`、`delivered.json`、`seat.json`，协调者当前会话的转写（1244 行、162 轮），以及 `hc`（herdr-core 0.1.22）的帮助、接口定义和只读命令实测。

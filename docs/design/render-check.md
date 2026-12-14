@@ -1,6 +1,7 @@
 # Render Check: Rendering Every UI Mod Inside an Isolated Private Herdr Before Merge
 
 > **Background**: `herdr-app check` loads and describes each mod once without laying out the page a second time, so a mod that throws only on re-render passes `herdr-app check` cleanly. This document describes the design of `tests/render_check.py`, which launches a fully isolated private Herdr instance, renders every UI mod across multiple real frames, and judges pass/fail from runtime errors thrown by the mods. Written in November 2026; **implemented** and wired into pre-merge verification (gating merges whenever UI mods are touched).
+> **Status: Implemented.** `tests/render_check.py` landed on 2026-11-15 and runs from `tests/run_checks.py` whenever a merge touches UI mods; a Windows variant, `tests/render_check_win.py`, also exists.
 
 ## How to Run
 

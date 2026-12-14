@@ -1,7 +1,7 @@
 # Project 模型与交互升级设计：Remote Machine 创建、Space 一对一与平权多文件夹关联
 
 > **关联任务**：`#375 dudu-project-remote-machine-space`  
-> **状态**：**最终定稿（Final Approved Spec）** —— 用户已确认 D1–D4 全部按方案 A 锁定，并拍板定稿「平权关联文件夹（取消 Primary 概念，支持 0/1/N 个）」、「Library 与代码仓彻底解耦」及「全量升级 1.5px Linear/Lucide 极简文件夹图标」，可直接进入实施。
+> **状态**：**已实现。** 三个阶段已于 2026-11-28 实现：在远程机器上创建项目、Project 与 Space 一对一、关联 0/1/N 个平级文件夹（没有 Primary）；dudu-app 同样支持。
 
 ---
 

@@ -1,7 +1,7 @@
 # 右侧边栏升级：Claude Desktop 风格的丝滑分栏设计方案
 
 > **背景**：`pm-project` 项目页当前的右侧栏（`Threads / Library / Memory` 列表、文档阅读与编辑器、线程详情与会话、分支改动 Diff）在功能上已承载完整的项目上下文与工作台能力，但在空间分配、展开/拖拽帧率、顶栏层级和阅读体验上仍停留在“固定 360px 工具侧栏”形态。本文从第一性原理出发，结合公开可见的 Claude Desktop 右侧分栏（Artifacts / Project Knowledge）交互范式与 Herdr GPUI（`gpui-kit` / `gpui-base`）的真实渲染机制，给出可直接落地的改造方案。撰写于 2026-11-24。
-> **状态：设计定稿，待实现。** 范围涵盖 `mods/pm-project/model.js`、`mods/pm-project/main.js`、`mods/pm-project/change_view.js` 与 `layouts/pm.json`。
+> **状态：已实现（2026-11-24）。** 之后的多标签页见 [`sidebar-multi-tabs.md`](sidebar-multi-tabs.md)。 范围涵盖 `mods/pm-project/model.js`、`mods/pm-project/main.js`、`mods/pm-project/change_view.js` 与 `layouts/pm.json`。
 
 ---
 
