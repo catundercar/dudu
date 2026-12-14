@@ -1,7 +1,7 @@
 # Sub-agents: Presentation and Lifecycle of Thread Workers and Temporary Helpers in Herdr
 
 > **Background**: This report examines how dudu's two kinds of sub-agents — thread workers that return commits, and temporary helpers that return written findings — are displayed, parented, and lifecycle-managed inside Herdr, as well as why workers "disappear" from Herdr's Agents list after a manager session rotates. Written in November 2026.
-> **Status**: Research and design proposal. Commands such as `pm.py seat` and `pm.py helper` described below were proposed here and not yet implemented at the time of writing; the mechanism analysis is backed by controlled experiments.
+> **Status**: **Implemented.** The helper commands (`pm.py helper start|done|wait`) and the orchestrator seat (`pm.py seat`), which keeps workers and helpers attached to their parent across rotations, were built after this report. The evidence and analysis below are as written at the time.
 > Any coding agent (Claude Code, Codex, pi, agy, …) can serve as the manager, a worker, or a helper; specific agents are named below only when discussing agent-specific behavior.
 
 ## Summary

@@ -1,6 +1,6 @@
 # PM 消息调度、路由与跨机传输架构设计
 
-> **状态：设计稿，待拍板（未改任何生产代码与测试）。** 撰写于 2026 年 11 月 25 日。
+> **状态：已实现，跨机 worker 为实验功能。** 撰写于 2026 年 11 月 25 日。信封、邮箱、路由器、唯一打字者和汇报收口已在 2026 年 11 月底实现并默认启用；跨机器和自托管 worker 的传输也已实现，但需要在配置里打开 `experimental.remote_workers`，默认关闭。
 > **前情**：本文扩展 `docs/design/pm-stuck-root-fix.md`（任务 `#328`，下称「根因设计稿」），并对照 `docs/design/pm-turn-and-delivery-reliability.md`（任务 `#301`）与当前主线代码（`4c5507c`）给出可直接按稿实现的模块化设计。
 > **路径约定**：文中未带前缀的 Python 模块路径均位于 `mods/pm-dash/skill/scripts/pmlib/` 下；`<ledger_home>` 表示协调者所在机器的台账根目录（如 `~/.dudu`）；`<worker_state>` 表示远端或自托管 worker 本地的轻量状态目录；Herdr 宿主接口文档只读引自 `~/.config/herdr-app/AGENTS.md` 与 `herdr.d.ts`，`hc` 行为引自 `hc --help` 各子命令与 `hc schema`（`herdr-core 0.1.22`）。
 

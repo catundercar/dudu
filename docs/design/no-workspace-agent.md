@@ -1,7 +1,7 @@
 # 无工作区直开 Agent（No Workspace / Quick Agents）架构与交互设计
 
 > **关联任务**：`#413 dudu-agent-no-workspace-cursor-no-repo`  
-> **状态**：**待拍板评审（Draft for Decision）** —— 见文末 [§5 待拍板决策清单（D1–D3）](#5-待拍板决策清单供用户确认)  
+> **状态**：**已实现。** `pm.py quick` 全套命令、空闲 12 小时自动关闭终端、`__no_workspace__` 的 Token 归属已于 2026-11-29 实现；Herdr 和 dudu-app 中的入口叫「临时会话 / Temp Sessions」。  
 > **适用范围**：`dudu`（Layer 0 `pmlib` + Herdr GPUI mods）、独立镜像包 `pmlib`、`dudu-app`（iOS 收件箱 + Desktop 客户端 + `dudu-daemon`）  
 > **配套 2× 高清视觉稿（`3160 × 3980`）**：[`./no-workspace-agent-mock.png`](./no-workspace-agent-mock.png)（已同步至项目 Library `docs/`，点击下图可全屏放大查阅）
 

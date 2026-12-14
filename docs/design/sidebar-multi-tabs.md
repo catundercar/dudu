@@ -1,7 +1,7 @@
 # 右侧边栏多标签页架构设计方案
 
 > **背景**：在 `#320`（commit `1966cb0`）落地 Claude Desktop 风格的圆角分栏卡片、双模态自适应宽度（`compact` / `split`）与双保留 `Entity` 渲染隔离之后，右侧边栏的阅读舒适度与拖拽帧率已达到预期，但当前仍为**单文档/单详情槽位**（`activeDoc` 与 `detail` 互斥，打开第二个文档或查看线程会直接覆盖当前页面）。用户提出需要支持**多标签页设计**，以便在与 PM 对话的同时并行对照多份文档、代码文件与线程详情。撰写于 2026-11-25。
-> **状态：设计定稿，待评审后分阶段实现。** 范围涵盖 `mods/pm-project/model.js`、`mods/pm-project/main.js`、`mods/pm-project/change_view.js`、`mods/pm-project/model.test.mjs` 与 `tests/render_check.py`。
+> **状态：已实现，第一、二阶段均于 2026-11-25 完成。** 范围涵盖 `mods/pm-project/model.js`、`mods/pm-project/main.js`、`mods/pm-project/change_view.js`、`mods/pm-project/model.test.mjs` 与 `tests/render_check.py`。
 
 ---
 

@@ -1,7 +1,7 @@
 # Project Library and Memory Design: Lessons from Cursor Projects and Claude Projects
 
 > **Background**: This report examines what belongs — and what does not belong — inside dudu's project `Library`, and how the separate `Memory` view should be structured, drawing on Cursor Projects and Claude Code Projects (beta). Written in November 2026.
-> **Status**: Decided and adopted so far: `Library` holds only project documents and research reports, while memories live on a separate `Memory` page; research reports are read-only, whereas project documents and memories can be edited directly in the panel. The memory topic grouping, `pitfall` type, and existing-memory cleanup plan in Section 4 are design proposals.
+> **Status**: **Implemented.** `Library` holds only project documents and research reports, and memories live on a separate `Memory` page; research reports are read-only, while project documents and memories can be edited in the panel. Section 4 was built too: memories are grouped by topic, `pitfall` is a memory type, and existing memories are tidied by background consolidation ([`auto-dream.md`](../design/auto-dream.md)).
 > Descriptions of both third-party products cover only publicly observable behavior in released versions, grounded primarily in their official documentation and engineering blog posts (listed in Section 6).
 
 ---

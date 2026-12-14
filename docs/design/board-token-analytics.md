@@ -1,5 +1,7 @@
 # Board Token Analytics: Multi-Runtime Schema, Incremental Rollups & Flat-Fill UI
 
+> **Status: Implemented.** `pm.py tokens` reads the transcripts of all four runtimes incrementally into an SQLite rollup cache, and the Board shows the pulse pill and the analytics shelf (November 2026). dudu-app has the same shelf on desktop and mobile.
+
 ## Goal
 
 Surface multi-dimensional token analytics directly inside dudu's **Board** (`mods/pm-dash`) across supported coding agent runtimes (`Claude Code`, `agy`, `Codex`, `pi`), without slowing down `pm.py state` refreshes or shrinking the live PM-to-Task topology graph (`fitBoard`).

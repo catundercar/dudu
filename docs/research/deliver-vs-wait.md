@@ -1,7 +1,7 @@
 # Delivering Worker Reports to the Manager: Push (`deliver`) vs. Wait (`wait` / `watch`)
 
 > **Background**: Once a worker logs a report — or stalls or exits — dudu needs to bring that update to the project manager's attention. Two mechanisms exist in the codebase: manager-driven waiting (`wait` / `watch`) and background push delivery (`deliver`). This note compares their reliability, token cost, and runtime trade-offs, and records the resulting recommendation. Written in November 2026.
-> **Status: Recommendation partially implemented.** In `mods/pm-dash/skill/scripts/pm.py`, managers running inside the Herdr desktop app now use `deliver` (`pm.py wait` prints a hint that explicit waiting is unnecessary there); `deliver_batches` stays alive until the manager exits and wakes via `ChangeWaiter` on conversation log, registration, task file, and terminal state changes. Section 3 below preserves the recommendation as written at the time.
+> **Status: Implemented in the desktop app.** In `mods/pm-dash/skill/scripts/pm.py`, managers running inside the Herdr desktop app now use `deliver` (`pm.py wait` prints a hint that explicit waiting is unnecessary there); `deliver_batches` stays alive until the manager exits and wakes via `ChangeWaiter` on conversation log, registration, task file, and terminal state changes. Section 3 below preserves the recommendation as written at the time.
 
 ## 1. Two Mechanisms
 

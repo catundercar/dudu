@@ -1,7 +1,7 @@
 # Library 纳入仓库设计稿与项目文档的统一机制
 
 > **背景**：Fable 定稿提交进代码仓库的 `docs/design/auto-dream.md` 没有出现在 `pm-project` 右侧的 **Library** 面板里，面板中反而只看得到早期放进台账 `<PM_HOME>/projects/<slug>/docs/` 的旧草稿 `auto-dream-draft.md`。本文从第一性原理审视 Library 的信息架构，回答“台账文档与仓库设计稿是否两边都要、如何避免双份过时、如何跨项目无噪发现仓库文档、以及如何与现有分组/搜索/`@`/跨机查看无缝衔接”。撰写于 2026-11-24。
-> **状态：设计方案，待拍板。** 按第 5 节分三步落地，每步附明确改动清单与验收标准。
+> **状态：已实现。** 第 5 节的三步已于 2026-11-24 实现：Library 新增只读的「仓库文档」分组，已定稿的台账草稿会淡显并指向定稿，`pm.py project repo-docs` 可以配置扫描范围；dudu-app 的 Library 也有这个分组。
 > 文中“协调者”在代码标识符、路径与 CLI 中对应 `pm`。任何编码 agent（Claude Code、Codex、pi、agy……）都可以担任协调者或 worker。
 
 ---
