@@ -7,7 +7,7 @@ All notable changes to dudu. Dates are UTC.
 Full bilingual release notes: [v0.4.2](https://github.com/catundercar/dudu/releases/tag/v0.4.2)
 
 - **`pm` Skill Front Matter Fix ([#19](https://github.com/catundercar/dudu/issues/19)):** `SKILL.md` shipped with an unquoted `description` containing `: `, which is not valid YAML; agents that parse skill front matter strictly skipped the skill. The value is now quoted, and `tests/test_skill_frontmatter.py` checks every bundled `SKILL.md` as part of `tests/run_checks.py`.
-- **Checks on Pull Requests:** a `Checks` workflow runs the unit tests, node model tests and shared-code sync check on Linux and macOS (Python 3.9 and 3.12); CONTRIBUTING now lists the commands that exist. Two tests that failed on the published tree (a stale folder-trust fixture, a missing skip when the `claude` CLI is absent) are fixed.
+- **Checks on Pull Requests:** a `Checks` workflow runs the installer tests, the front matter test, node model tests and shared-code sync check on Linux and macOS (Python 3.9 and 3.12); the pmlib unit suite runs there too without blocking yet, because a few of its tests still depend on the author's machine. CONTRIBUTING now lists the commands that exist. Two tests that failed on the published tree (a stale folder-trust fixture, a missing skip when the `claude` CLI is absent) are fixed.
 
 ## v0.4.1 (2026-12-06)
 

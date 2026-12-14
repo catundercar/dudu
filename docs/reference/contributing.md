@@ -12,12 +12,14 @@ python3 tests/run_checks.py
 
 It runs every check in parallel and prints one line per check: `herdr-app check` for each mod, the node model tests, every Python unittest file, and `pm.py state`. Each unittest shard gets its own empty `HOME`, ledger and temporary folder, so the tests never touch your real ledger. It needs the Herdr desktop app's `herdr-app` on your PATH, Node, and Python 3.9 or later. `--list` prints the checks, and `--only TEXT` runs the ones whose label contains the text.
 
-Without the desktop app you can still run what every pull request is checked with on Linux and macOS:
+Without the desktop app you can still run what every pull request must pass on Linux and macOS:
 
 ```bash
-python3 tests/run_checks.py --only unittest --only "node --test" --only sync_shared
+python3 tests/run_checks.py --only "unittest tests/" --only "node --test" --only sync_shared
 bash -n install.sh
 ```
+
+The pmlib unit suite (`python3 tests/run_checks.py --only "scripts/tests"`) also runs on pull requests, but does not block them yet: a few of its tests still depend on the machine they were written on.
 
 These do not replace trying the change in the desktop app: say in the pull request what you clicked and saw. [RECIPE.md](RECIPE.md) lists the behavior each mod must keep.
 

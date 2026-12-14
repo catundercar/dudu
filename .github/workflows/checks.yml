@@ -10,10 +10,12 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # The same runner the merge gate uses (tests/run_checks.py), without the checks that need the Herdr
+  # desktop app (`herdr-app check`, the render check) or a real ledger (`pm.py state`).
   tests:
     name: tests (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +36,25 @@ jobs:
         with:
           node-version: 22
       - run: bash -n install.sh
-      # The same runner the merge gate uses, without the checks that need the Herdr desktop app
-      # (`herdr-app check`, the render check) or a real ledger (`pm.py state`).
-      - name: Unit tests, node model tests and the shared-code sync check
-        run: python tests/run_checks.py --only unittest --only "node --test" --only sync_shared
+      - name: Installer tests, skill front matter, node model tests and the shared-code sync check
+        run: python tests/run_checks.py --only "unittest tests/" --only "node --test" --only sync_shared
+
+  # The pmlib unit suite (mods/pm-dash/skill/scripts/tests). It runs and reports here, but does not block yet:
+  # a few of its tests still depend on the machine they were written on (a 5 s wall-clock limit, a
+  # macOS-only /private/tmp path, the time zone, process groups on hosted macOS). Remove
+  # `continue-on-error` once they pass on these runners.
+  pmlib-suite:
+    name: pmlib suite, not blocking (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tests/run_checks.py --only "scripts/tests"
