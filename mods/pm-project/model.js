@@ -207,6 +207,10 @@ export const THREAD_STRINGS = {
     agentWindowOffline: 'Agent terminal is offline',
     substepsFoldTip: (done, total) => `${done}/${total} sub-steps`,
     detailOpenWindow: 'Toggle worker window',
+    openThreadWindow: 'Open thread window',
+    closeThreadWindow: 'Close thread window',
+    dockThreadWindow: 'Show in side panel',
+    threadWindowMissing: 'This thread is no longer in the project.',
     detailReviewStepTip: 'Click to toggle review window',
     agentSessionFallback: 'Session transcript unavailable; switch to live terminal.',
     windowSizeTip: (cur, next) => `Window size: ${cur} (click for ${next})`,
@@ -264,6 +268,10 @@ export const THREAD_STRINGS = {
     agentWindowOffline: 'agent 终端已离线',
     substepsFoldTip: (done, total) => `${done}/${total} 个子步骤`,
     detailOpenWindow: '开关 worker 小窗',
+    openThreadWindow: '独立打开线程小窗',
+    closeThreadWindow: '关闭线程小窗',
+    dockThreadWindow: '在侧栏中显示',
+    threadWindowMissing: '这个线程已不在当前项目里。',
     detailReviewStepTip: '点击开关审查小窗',
     agentSessionFallback: '暂无可解析会话，可切到原生终端查看。',
     windowSizeTip: (cur, next) => `窗口尺寸：${cur}（点击切到 ${next}）`,
@@ -941,6 +949,7 @@ export const STRINGS = {
     sideTabLimitDirty: 'All 12 open tabs have unsaved edits; save or close one first.',
     sideTabOpened: 'Open',
     sideTabCopyPath: 'Copy path',
+    sideTabOpenWindow: 'Open in window',
     sideTabMissing: 'No longer exists',
     switchToBoard: 'Switch to Board',
     renameProject: 'Rename project',
@@ -1472,6 +1481,7 @@ export const STRINGS = {
     sideTabLimitDirty: '已打开的 12 个标签页均含未保存修改，请先保存或关闭一个。',
     sideTabOpened: '已打开',
     sideTabCopyPath: '复制路径',
+    sideTabOpenWindow: '独立打开小窗',
     sideTabMissing: '文件已不存在',
     switchToBoard: '切换到看板',
     renameProject: '重命名项目',
@@ -11867,6 +11877,110 @@ export function reconcileAgentWindows(windows, liveAddresses) {
     else kept.push(w);
   }
   return { windows: closed.length ? kept : list, closed };
+}
+
+// ---- Thread detail small windows (pop a thread out of the side panel) -------------------
+
+export const THREAD_WINDOW_MAX = 2;
+export const THREAD_WINDOW_SIZE_ORDER = ['s', 'm', 'l'];
+export const THREAD_WINDOW_DEFAULT_SIZE = 'm';
+export const THREAD_WINDOW_SIZES = {
+  s: { width: 440, height: 520 },
+  m: { width: 500, height: 640 },
+  l: { width: 640, height: 760 },
+};
+
+export function normalizeThreadWindowSize(size) {
+  const key = String(size || '').toLowerCase();
+  return THREAD_WINDOW_SIZE_ORDER.includes(key) ? key : THREAD_WINDOW_DEFAULT_SIZE;
+}
+
+export function nextThreadWindowSize(size) {
+  const cur = normalizeThreadWindowSize(size);
+  const idx = THREAD_WINDOW_SIZE_ORDER.indexOf(cur);
+  return THREAD_WINDOW_SIZE_ORDER[(idx + 1) % THREAD_WINDOW_SIZE_ORDER.length];
+}
+
+export function threadWindowDimensions(size = THREAD_WINDOW_DEFAULT_SIZE, { maxWidth = 0, maxHeight = 0 } = {}) {
+  const base = THREAD_WINDOW_SIZES[normalizeThreadWindowSize(size)];
+  const width = maxWidth > 0 ? Math.min(base.width, Math.max(360, Math.floor(maxWidth))) : base.width;
+  const height = maxHeight > 0 ? Math.min(base.height, Math.max(320, Math.floor(maxHeight))) : base.height;
+  return { width, height };
+}
+
+export function threadWindowKey(pm, machine, taskId) {
+  const id = String(taskId || '').trim();
+  const name = String(pm || '').trim();
+  if (!id || !name) return '';
+  const host = String(machine || '').trim();
+  return host ? `${host}/${name}:${id}` : `${name}:${id}`;
+}
+
+export function threadWindowOpen(windows, key) {
+  return Boolean(key) && Array.isArray(windows) && windows.some(w => w?.key === key);
+}
+
+export function toggleThreadWindow(windows, spec, { max = THREAD_WINDOW_MAX } = {}) {
+  const list = Array.isArray(windows) ? windows : [];
+  const key = String(spec?.key || threadWindowKey(spec?.pm, spec?.machine, spec?.taskId) || '');
+  if (!key) return { windows: list, action: 'none', closed: null, opened: null, evicted: null };
+  const idx = list.findIndex(w => w?.key === key);
+  if (idx >= 0) {
+    const closed = list[idx];
+    return { windows: [...list.slice(0, idx), ...list.slice(idx + 1)], action: 'close', closed, opened: null, evicted: null };
+  }
+  const capCount = Math.max(1, Number(max) || THREAD_WINDOW_MAX);
+  const evicted = list.length >= capCount ? list[0] : null;
+  const kept = evicted ? list.slice(list.length - capCount + 1) : list;
+  const entry = {
+    key,
+    overlayId: String(spec.overlayId || ''),
+    pm: String(spec.pm || ''),
+    machine: String(spec.machine || ''),
+    taskId: String(spec.taskId || ''),
+    title: String(spec.title || spec.taskId || ''),
+    size: normalizeThreadWindowSize(spec.size),
+    lang: spec.lang === 'zh' ? 'zh' : 'en',
+  };
+  return { windows: [...kept, entry], action: 'open', closed: null, opened: entry, evicted };
+}
+
+export function focusThreadWindow(windows, key) {
+  const list = Array.isArray(windows) ? windows : [];
+  if (!key) return list;
+  const idx = list.findIndex(w => w?.key === key);
+  if (idx < 0 || idx === list.length - 1) return list;
+  return [...list.slice(0, idx), ...list.slice(idx + 1), list[idx]];
+}
+
+export function closeThreadWindow(windows, key = '') {
+  const list = Array.isArray(windows) ? windows : [];
+  if (!list.length) return { windows: list, closed: null };
+  if (!key) return { windows: list.slice(0, -1), closed: list[list.length - 1] };
+  const idx = list.findIndex(w => w?.key === key);
+  if (idx < 0) return { windows: list, closed: null };
+  return { windows: [...list.slice(0, idx), ...list.slice(idx + 1)], closed: list[idx] };
+}
+
+export function setThreadWindowOverlay(windows, key, overlayId) {
+  const list = Array.isArray(windows) ? windows : [];
+  const idx = list.findIndex(w => w?.key === key);
+  if (idx < 0) return list;
+  const nextId = String(overlayId || '');
+  if (list[idx].overlayId === nextId) return list;
+  return list.map((w, i) => (i === idx ? { ...w, overlayId: nextId } : w));
+}
+
+export function setThreadWindowSize(windows, key, nextSize = '') {
+  const list = Array.isArray(windows) ? windows : [];
+  const idx = list.findIndex(w => w?.key === key);
+  if (idx < 0) return { windows: list, changed: false, window: null };
+  const cur = list[idx];
+  const curSize = normalizeThreadWindowSize(cur.size);
+  const want = nextSize ? normalizeThreadWindowSize(nextSize) : nextThreadWindowSize(curSize);
+  if (curSize === want && cur.size === want) return { windows: list, changed: false, window: cur };
+  const updated = { ...cur, size: want };
+  return { windows: list.map((w, i) => (i === idx ? updated : w)), changed: true, window: updated };
 }
 
 // ---- Thread Change View (Interface H: commits -> files -> single-file diff) -------------

@@ -60,6 +60,7 @@ Everything around the orchestrator loop is built to keep multi-agent work legibl
 - **Board Token Analytics:** Incremental byte-offset rollups across local Claude Code, Codex, `agy`, and `pi` transcripts, showing tokens, estimated API-equivalent cost, prompt-cache savings, and breakdowns by model, agent, or thread without slowing down the board.
 - **Multi-Quote Remarks & Image Lightbox:** Highlight multiple passages across conversation turns into a Claude-style **"With reply"** chip stack and send one focused response; click any inline or document image for full-window zoom and pan inspection.
 - **Cross-Machine Projects & Experimental Remote Workers:** Create, open, and drive projects hosted on another connected Herdr machine right from your desktop (including transparent file and screenshot attachments). Dispatching workers onto a different machine from their orchestrator or onto self-hosted worker nodes is also available behind `"experimental": {"remote_workers": true}`.
+- **Thread windows:** Open a thread in its own floating window from the thread header or a thread tab, so the side panel can show another thread, a document, or the list while that thread stays in view.
 - **Global Search (`⌘K` / `Ctrl+K`):** One unified search bar across project conversations, threads, Library documents, and Memories.
 - **Cross-Platform:** Supports macOS, Linux, and Windows with a pure Python 3.9+ standard-library installer (no Bash required on Windows).
 

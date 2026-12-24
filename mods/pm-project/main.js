@@ -15,6 +15,7 @@ import {
   engineLabel, engineTip, engineChip, wasEscalated, endedEngine, escapeStep, searchShortcutLabel,
   subThreads, parentThread, foldParts, PARTS_LIMIT, foldReviews, threadFor,
   taskTree, taskSteps, taskDependencies, resolveDepEntry, formatDepRef, threadAgents, threadAgentLayout, inlineAgentBadgeParts, inlineAgentBadgeText, agentActionLabel, resolveAgentProgram, AGENT_WINDOW_MAX, normalizeAgentWindowSize, nextAgentWindowSize, agentWindowDimensions, agentWindowTerminalAddresses, agentWindowOpen, toggleAgentWindow, focusAgentWindow, closeAgentWindow, setAgentWindowOverlay, toggleAgentWindowMode, setAgentWindowSize, reconcileAgentWindows, resolveHelperResultPath,
+  THREAD_WINDOW_MAX, normalizeThreadWindowSize, nextThreadWindowSize, threadWindowDimensions, threadWindowKey, threadWindowOpen, toggleThreadWindow, focusThreadWindow, closeThreadWindow, setThreadWindowOverlay, setThreadWindowSize,
   age, eventTime, workingTasks, reviewWorking, taskNumber, formatTaskNumber, threadLink, resolveThreadRef, buildThreadLinkIndex, threadLinkIndexSteps, decorateThreadLinks, logText, compactLogLine, draftKey, draftText, readDrafts, keepDraft,
   validInputTokens, draftTokens, projectFilesArgv, parseRefLink, normalizeRepoDocTarget, parseMentionSpans, splitMentionSegments,
   projectFoldersLsArgv, projectFoldersAddArgv, projectFoldersRemoveArgv, projectFoldersRenameAliasArgv, projectSetSpaceArgv,
@@ -231,6 +232,8 @@ export default class PmProject extends View {
     if (p?.imageLightbox) { this.initImageLightbox(p, cx); return; }
     if (p?.agentWindow === 'titlebar' || p?.agentWindow === 'chat') { this.initAgentWindow(p, cx); return; }
     if (p?.header) { this.initHeaderOnly(cx); return; }
+    this.threadWindow = Boolean(p?.threadWindow);
+    this.threadWinProps = this.threadWindow ? p : null;
     this.bodyOnly = Boolean(p?.body);
     this.lastHeaderState = '';
     this.lastHeaderActionSeq = 0;
@@ -267,6 +270,9 @@ export default class PmProject extends View {
     this.pendingScrollThread = '';
     this.lastJumpSeq = 0;
     this.agentWindows = [];
+    this.threadWindows = [];
+    this.threadWindowSlot = 0;
+    this.lastThreadWinEventSeq = 0;
     this.winSession = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     this.lastWinEventSeq = 0;
     this.agentWindowSlot = 0;
@@ -347,7 +353,7 @@ export default class PmProject extends View {
     PANE_OWNERS.set(this._paneOwnerId, this);
     this._convEntity = null;
     this._sideEntity = null;
-    if (canUseChildEntity(cx) === true) {
+    if (!this.threadWindow && canUseChildEntity(cx) === true) {
       try {
         const conv = cx.new(ConversationPaneView, { ownerId: this._paneOwnerId });
         const side = cx.new(SideSplitPaneView, { ownerId: this._paneOwnerId });
@@ -797,6 +803,7 @@ export default class PmProject extends View {
       } catch (_) { /* Keep the default. */ }
       if (!this.ledgerHome) this.setLedgerHome(fallback, cx);
     });
+    if (this.threadWindow) this.pinThreadWindow(cx);
     this.refresh(cx);
     cx.timer.every(10000, cx => this.refresh(cx));
     cx.timer.every(SESSION_POLL_LOCAL_MS, cx => {
@@ -806,7 +813,7 @@ export default class PmProject extends View {
         if (this.quickFilesOpen) this.readQuickFiles(cx);
       }
     });
-    if (!this.__renderCheckOwnsCommands && typeof nextCommand === 'function' && typeof cx?.spawn === 'function') {
+    if (!this.threadWindow && !this.__renderCheckOwnsCommands && typeof nextCommand === 'function' && typeof cx?.spawn === 'function') {
       cx.spawn(async cmdCx => {
         for (;;) {
           let command;
@@ -1572,7 +1579,7 @@ export default class PmProject extends View {
   shouldPollThreadSession() {
     // Fast 4-second tail polling is local-only; remote sessions follow a slower cadence on `refresh`
     // (at most every `SESSION_POLL_REMOTE_MS`) so remote `exec` never runs faster than the main refresh.
-    if (!this.onStage || !this.detail || !this.thread || this.machine) return false;
+    if ((!this.onStage && !this.threadWindow) || !this.detail || !this.thread || this.machine) return false;
     const { stateTask, task } = this.currentThreadPair();
     if (this.activeThreadTab(stateTask, task) !== 'session') return false;
     if (this.threadSessionTask === this.thread && this.threadSessionState === 'unavailable') return false;
@@ -4525,6 +4532,10 @@ export default class PmProject extends View {
     try { hostCx?.notify?.(); } catch (_) { cx?.notify?.(); }
   }
   notifyPanes(cx, { shell = true, conv = false, side = false } = {}) {
+    if (this.threadWindow) {
+      (cx || this._shellCx)?.notify?.();
+      return;
+    }
     const hostCx = this._shellCx || cx;
     if (shell) {
       this._shellOnlyRender = true;
@@ -6674,6 +6685,24 @@ export default class PmProject extends View {
   }
   listResting() { return this.listShown ?? this.wide; }
   openThread(id, cx, { forceOpen = false, insertAdjacent = false } = {}) {
+    if (this.threadWindow) {
+      if (!this.pm()?.archived_tasks?.some(t => t.id === id)) id = resolveThreadRef(this.projectTasks(), id, this.state.task_numbers, {
+        retiredParts: this.state.retired_parts, events: this.events,
+      });
+      if (!id) return;
+      this.thread = id;
+      this.detail = true;
+      this.threadTask = null;
+      this.threadLog = null;
+      this.threadLogKept = [];
+      this.threadLogExpanded = false;
+      this.resetThreadSession();
+      this.resetThreadChange();
+      this.showThreadDraft(id);
+      this.readThread(cx);
+      cx?.notify?.();
+      return;
+    }
     // A review thread is shown in the task it reviews (foldReviews), and `#42` resolves in project scope.
     if (!this.pm()?.archived_tasks?.some(t => t.id === id)) id = resolveThreadRef(this.projectTasks(), id, this.state.task_numbers, {
       retiredParts: this.state.retired_parts, events: this.events,
@@ -7008,6 +7037,7 @@ export default class PmProject extends View {
   }
 
   handleKeyDown(e, cx) {
+    if (this.threadWindow) { this.escapeThreadWindow(e, cx); return; }
     if (this.imageLightbox && this.handleLightboxKeyDown(e, cx)) return;
     if (this.quickMode) {
       this.escape(e, cx);
@@ -8060,12 +8090,16 @@ export default class PmProject extends View {
       const hasRight = fullIdx >= 0 && fullIdx < tabs.length - 1;
       const hasOthers = tabs.length > 1;
       const ctxPopup = ctxOpen ? Popup.new(`tab-ctx-menu-${tab.id}`, div().w(0).h(0)).anchor('top_left')
-        .content(keepPress(v_flex().id('tab-ctx-menu').w(188).p(4).gap(2).rounded(9)
+        .content(keepPress(v_flex().id('tab-ctx-menu').w(210).p(4).gap(2).rounded(9)
           .bg(menuBg).border_1().border_color(t.border).shadow_lg(), this.keyFocus)
           .child(menuRow('tab-ctx-close', word(lang, 'sideTabClose'), cCx => this.closeTab(tab.id, cCx)))
           .child(menuRow('tab-ctx-others', word(lang, 'sideTabCloseOthers'), cCx => this.closeOtherTabs(tab.id, cCx), { disabled: !hasOthers }))
           .child(menuRow('tab-ctx-right', word(lang, 'sideTabCloseRight'), cCx => this.closeRightTabs(tab.id, cCx), { disabled: !hasRight }))
           .child(menuRow('tab-ctx-all', word(lang, 'sideTabCloseAll'), cCx => this.closeAllTabs(cCx), { danger: true }))
+          .when(tab.kind === 'thread' && Boolean(tab.taskId), el => el
+            .child(div().w_full().h(1).my(2).bg(t.border))
+            .child(menuRow('tab-ctx-window', word(lang, threadWindowOpen(this.threadWindows, threadWindowKey(this.pmName, this.machine, tab.taskId)) ? 'closeThreadWindow' : 'sideTabOpenWindow'),
+              cCx => this.toggleThreadSmallWindow(tab.taskId, cCx, { title: tab.title || '' }))))
           .when(tab.kind === 'doc' && Boolean(tab.path), el => el
             .child(div().w_full().h(1).my(2).bg(t.border))
             .child(menuRow('tab-ctx-copy', word(lang, 'sideTabCopyPath'), cCx => {
@@ -12157,6 +12191,255 @@ export default class PmProject extends View {
     this.closeOverlayIds(ids, cx, { defer, onAfter: had ? () => this.syncAgentWindowTerminals() : null });
   }
 
+  // ---- Thread detail small windows -------------------------------------------------------
+
+  pinThreadWindow(cx) {
+    const p = this.threadWinProps || {};
+    this.pmName = String(p.pm || '');
+    this.machine = String(p.machine || '');
+    this.lang = p.lang === 'zh' ? 'zh' : (this.lang || 'en');
+    this.thread = String(p.taskId || '');
+    this.detail = Boolean(this.thread);
+    this.listShown = true;
+    this.onStage = true;
+    this.wide = true;
+    if (this.thread) this.showThreadDraft(this.thread);
+    if (cx && this.thread) this.readThread(cx);
+  }
+
+  rememberedThreadWindowSize() {
+    return normalizeThreadWindowSize(typeof shared === 'function' ? shared('pm-project-thread-window-size') : '');
+  }
+
+  threadWindowSlotPos(slot, width = 500) {
+    const wide = this.viewWidth || 1280;
+    const lay = this.currentSplitLayout();
+    const panelW = (this.isPanelOpen() && lay.layoutKind === 'inline') ? lay.slotWidth : 0;
+    const stageW = Math.max(540, wide - panelW);
+    const w = Number(width) || 500;
+    const baseX = Math.max(40, Math.round(stageW - w - 28));
+    const off = (slot % 2) * 28;
+    return { x: Math.max(24, baseX - off), y: 68 + off * 2 };
+  }
+
+  threadWindowOverlaySpec(entry, slot) {
+    const size = normalizeThreadWindowSize(entry.size || this.rememberedThreadWindowSize());
+    const dims = threadWindowDimensions(size, {
+      maxWidth: this.viewWidth ? Math.round(this.viewWidth * 0.92) : 0,
+    });
+    return {
+      mod: 'pm-project',
+      kind: 'window',
+      key: `pm-thread:${entry.key}`,
+      width: dims.width,
+      height: dims.height,
+      at: this.threadWindowSlotPos(slot, dims.width),
+      props: {
+        threadWindow: true,
+        key: entry.key,
+        pm: entry.pm,
+        machine: entry.machine || '',
+        taskId: entry.taskId,
+        title: entry.title || '',
+        size,
+        lang: entry.lang || this.lang || 'en',
+        session: this.winSession,
+      },
+    };
+  }
+
+  openOrReplaceThreadOverlay(entry) {
+    if (typeof openOverlay !== 'function' || !entry?.key) return;
+    const slot = this.threadWindowSlot++;
+    const ovId = openOverlay(this.threadWindowOverlaySpec(entry, slot));
+    if (ovId) this.threadWindows = setThreadWindowOverlay(this.threadWindows, entry.key, ovId);
+  }
+
+  toggleThreadSmallWindow(taskId, cx, { title = '' } = {}) {
+    const id = String(taskId || '').trim();
+    if (!id || !this.pmName) return;
+    const key = threadWindowKey(this.pmName, this.machine, id);
+    const found = (this.tasks || this.state?.tasks || []).find(t => t.id === id)
+      || this.pm()?.archived_tasks?.find(t => t.id === id);
+    const sized = {
+      key,
+      pm: this.pmName,
+      machine: this.machine || '',
+      taskId: id,
+      title: title || found?.title || id,
+      size: this.rememberedThreadWindowSize(),
+      lang: this.lang || 'en',
+    };
+    const res = toggleThreadWindow(this.threadWindows, sized, { max: THREAD_WINDOW_MAX });
+    this.threadWindows = res.windows;
+    if (res.action === 'close') {
+      if (res.closed?.overlayId && typeof closeOverlay === 'function') closeOverlay(res.closed.overlayId);
+    } else if (res.action === 'open') {
+      if (res.evicted?.overlayId && typeof closeOverlay === 'function') closeOverlay(res.evicted.overlayId);
+      this.openOrReplaceThreadOverlay(res.opened);
+    }
+    this.tabMenu = null;
+    cx?.notify?.();
+    this.notifyPanes(cx, { shell: false, side: true });
+  }
+
+  rememberThreadWindowTask(key, taskId) {
+    const id = String(taskId || '').trim();
+    if (!key || !id) return;
+    this.threadWindows = (this.threadWindows || []).map(w => (w?.key === key && w.taskId !== id ? { ...w, taskId: id } : w));
+  }
+
+  handleThreadWinEvent(ev, cx) {
+    if (!ev || ev.session !== this.winSession) return;
+    if (ev.taskId) this.rememberThreadWindowTask(ev.key, ev.taskId);
+    if (ev.kind === 'focus') {
+      this.threadWindows = focusThreadWindow(this.threadWindows, ev.key);
+      cx.notify();
+    } else if (ev.kind === 'close') {
+      const res = closeThreadWindow(this.threadWindows, ev.key);
+      this.threadWindows = res.windows;
+      if (res.closed?.overlayId && typeof closeOverlay === 'function') closeOverlay(res.closed.overlayId);
+      cx.notify();
+      this.notifyPanes(cx, { shell: false, side: true });
+    } else if (ev.kind === 'size') {
+      const sw = setThreadWindowSize(this.threadWindows, ev.key, ev.size || '');
+      this.threadWindows = sw.windows;
+      if (sw.changed && sw.window) {
+        if (typeof setShared === 'function') setShared('pm-project-thread-window-size', sw.window.size);
+        this.openOrReplaceThreadOverlay(sw.window);
+      }
+      cx.notify();
+    } else if (ev.kind === 'dock' && ev.taskId) {
+      const res = closeThreadWindow(this.threadWindows, ev.key);
+      this.threadWindows = res.windows;
+      if (res.closed?.overlayId && typeof closeOverlay === 'function') closeOverlay(res.closed.overlayId);
+      const sameProject = String(ev.pm || '') === String(this.pmName || '') && String(ev.machine || '') === String(this.machine || '');
+      if (sameProject) this.openThread(ev.taskId, cx, { forceOpen: true });
+      else if (ev.pm) {
+        setShared(SHARED, {
+          pm: ev.pm,
+          ...(ev.machine ? { machine: ev.machine } : {}),
+          thread: ev.taskId,
+          jumpSeq: Date.now(),
+        });
+      }
+      cx.notify();
+      this.notifyPanes(cx, { shell: false, side: true });
+    }
+  }
+
+  syncThreadWinEvents(cx) {
+    this.threadWindows = this.threadWindows || [];
+    const ev = typeof shared === 'function' ? shared('pm-project-thread-win-event') : null;
+    if (ev && ev.session === this.winSession && ev.seq && ev.seq !== this.lastThreadWinEventSeq) {
+      this.lastThreadWinEventSeq = ev.seq;
+      cx.timer?.after?.(0, liveCx => this.handleThreadWinEvent(ev, liveCx));
+    }
+  }
+
+  emitThreadWinEvent(kind, extra = {}) {
+    const p = this.threadWinProps;
+    if (!p?.session || !p?.key) return;
+    setShared('pm-project-thread-win-event', {
+      session: p.session,
+      seq: Date.now() * 1000 + Math.floor(Math.random() * 1000),
+      kind,
+      key: p.key,
+      taskId: this.thread || p.taskId || '',
+      pm: p.pm || '',
+      machine: p.machine || '',
+      overlayId: (typeof props === 'function' ? props()?.overlay : '') || '',
+      ...extra,
+    });
+  }
+
+  closeThreadWindowSelf() {
+    this.closeAllAgentWindows(null, { defer: true });
+    this.emitThreadWinEvent('close');
+    const ov = (typeof props === 'function' ? props()?.overlay : '') || '';
+    if (ov && typeof closeOverlay === 'function') closeOverlay(ov);
+  }
+
+  escapeThreadWindow(e, cx) {
+    if (e?.keystroke !== 'escape') return;
+    cx.stop_propagation?.();
+    if (this.mention) {
+      this.mention = null;
+      cx.notify();
+      return;
+    }
+    if (this.agentWindows?.length) {
+      this.closeTopAgentWindow(cx);
+      return;
+    }
+    if (this.typing === 'thread' && String(this.threadInput?.value?.() || '').trim()) {
+      this.keyFocus?.focus?.();
+      return;
+    }
+    if (this.isThreadChangeOpen()) {
+      this.stepBackThreadChange(cx);
+      return;
+    }
+    this.closeThreadWindowSelf();
+  }
+
+  renderThreadWindow(cx) {
+    const t = theme();
+    if (this.state?.lang) this.lang = this.state.lang;
+    const lang = this.lang || 'en';
+    const p = this.threadWinProps || {};
+    this.onStage = true;
+    if (this.pmName !== String(p.pm || '') || this.machine !== String(p.machine || '')) this.pinThreadWindow(cx);
+    if (this.thread && !this.detail) {
+      this.detail = true;
+      this.readThread(cx);
+    }
+    const task = (this.tasks || this.state?.tasks || []).find(x => x.id === this.thread)
+      || this.pm()?.archived_tasks?.find(x => x.id === this.thread)
+      || this.threadTask
+      || null;
+    this.syncWinEvents(cx);
+    const title = task?.title || p.title || this.thread || '';
+    const num = formatTaskNumber(taskNumber(task) || this.taskNumberFor(this.thread));
+    const curSize = normalizeThreadWindowSize(p.size || this.rememberedThreadWindowSize());
+    const nextSize = nextThreadWindowSize(curSize);
+    const sizeTip = word(lang, 'windowSizeTip', curSize.toUpperCase(), nextSize.toUpperCase());
+    const width = this.viewWidth || threadWindowDimensions(curSize).width;
+    const today = iso(new Date());
+    const loaded = this.stateFor === this.machine;
+    const missing = Boolean(loaded && this.pm() && this.thread && !task && !this.threadTask);
+    const body = missing
+      ? v_flex().flex_1().min_h(0).items_center().justify_center().px(20)
+          .child(div().text_size(13).text_color(t.muted).child(word(lang, 'threadWindowMissing')))
+      : v_flex().flex_1().min_h(0).min_w(0).child(this.pm() && this.detail ? this.panel(t, today, width, cx) : div().flex_1());
+    return v_flex().id('pm-thread-window').size_full().min_w(0).min_h(0).overflow_hidden()
+      .bg(t.background).text_color(t.foreground)
+      .track_focus(this.keyFocus).on_key_down((e, keyCx) => this.handleKeyDown(e, keyCx))
+      .on_size_change((size, sizeCx) => {
+        const changed = size.width !== this.viewWidth || size.height !== this.viewHeight;
+        this.viewWidth = size.width;
+        this.viewHeight = size.height;
+        if (changed) sizeCx.notify();
+      })
+      .child(h_flex().id('thread-win-titlebar').w_full().h(36).flex_none().pl(12).pr(8).gap(8).items_center()
+        .bg(t.surface).border_b(1).border_color(t.border)
+        .on_mouse_down('left', () => this.emitThreadWinEvent('focus'))
+        .when(Boolean(num), el => el.child(div().flex_none().font_family('monospace').text_size(11).text_color(t.dim).child(num)))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().child(title))
+        .child(this.withTip('thread-win-size', h_flex().id('thread-win-size')
+          .h(24).min_w(24).px(5).flex_none().rounded(6).items_center().justify_center()
+          .text_color(t.muted).cursor_pointer()
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .accessibility_label(sizeTip)
+          .on_mouse_down('left', (_e, sizeCx) => sizeCx.stop_propagation())
+          .on_click((_e, sizeCx) => { sizeCx.stop_propagation(); this.emitThreadWinEvent('size', { size: nextSize }); })
+          .child(div().font_family('monospace').text_size(10.5).font_semibold().child(curSize.toUpperCase())),
+          sizeTip, t, { panel: true, placement: 'below-right' }))
+        .child(this.winIconBtn('thread-win-dock', 'panel', word(lang, 'dockThreadWindow'), () => this.emitThreadWinEvent('dock'), t, 13))
+        .child(this.winIconBtn('thread-win-close', 'close', word(lang, 'closeThreadWindow'), () => this.closeThreadWindowSelf(), t, 13)))
+      .child(body);
+  }
+
   handleWinEvent(ev, cx) {
     if (!ev || ev.session !== this.winSession) return;
     if (ev.kind === 'focus') {
@@ -14414,8 +14697,15 @@ export default class PmProject extends View {
               terminal ? () => this.focusTerminal(terminal.address) : null, t);
     const showWindowAction = does !== 'hidden' || Boolean(primaryAgent);
     const diffBtn = this.threadChangeButton(task, t);
-    const actions = (showWindowAction || Boolean(diffBtn))
+    const threadWinKey = threadWindowKey(this.pmName, this.machine, this.thread);
+    const threadWinOpen = threadWindowOpen(this.threadWindows, threadWinKey);
+    const popThreadBtn = this.threadWindow ? null : this.splitIconBtn(
+      'thread-popout', 'external-open',
+      threadWinOpen ? word(lang, 'closeThreadWindow') : word(lang, 'openThreadWindow'),
+      clickCx => this.toggleThreadSmallWindow(this.thread, clickCx, { title: task.title || this.thread }), t, 14, threadWinOpen);
+    const actions = (showWindowAction || Boolean(diffBtn) || Boolean(popThreadBtn))
       ? h_flex().gap(2).items_center().flex_none()
+          .when(Boolean(popThreadBtn), el => el.child(popThreadBtn))
           .when(showWindowAction, el => el.child(windowOrTerminalIcon))
           .when(Boolean(diffBtn), el => el.child(diffBtn))
       : null;
@@ -14424,7 +14714,7 @@ export default class PmProject extends View {
     const threadNum = formatTaskNumber(taskNumber(task) || taskNumber(stateTask) || this.taskNumberFor(this.thread));
     const fullTitle = task.title || this.thread;
     const titleTip = [threadNum ? `${threadNum} ${fullTitle}` : fullTitle, statusTip].filter(Boolean).join(' · ');
-    const inTabBar = this.hasSideTabs();
+    const inTabBar = this.hasSideTabs() || Boolean(this.threadWindow);
     const statusDotEl = this.withTip('thread-status', h_flex().id('thread-status').size(18).flex_none().items_center().justify_center()
       .accessibility_label(statusTip)
       .child(this.threadMark(markRow, t)), statusTip, t, { panel: true, placement: 'below-left' });
@@ -14493,10 +14783,11 @@ export default class PmProject extends View {
         .text_size(14.5).line_height('20px').font_semibold().text_color(t.foreground)
         .child(fullTitle);
       const titleNode = this.withTip('thread-title', titleEl, titleTip, t, { panel: true, placement: 'below-left', wrap: true, flex1: true });
-      headerBar = v_flex().id('thread-topbar').w_full().min_w(0).flex_none().px(16).pt(12).pb(4).gap(7)
+      headerBar = v_flex().id('thread-topbar').w_full().min_w(0).flex_none().px(16).pt(this.threadWindow ? 8 : 12).pb(4).gap(7)
         .child(h_flex().w_full().min_w(0).gap(8).items_start()
           .child(h_flex().h(20).flex_none().items_center().child(statusDotEl))
-          .child(titleNode)
+          .when(!this.threadWindow, el => el.child(titleNode))
+          .when(Boolean(this.threadWindow), el => el.child(div().flex_1()))
           .when(Boolean(actions), el => el.child(h_flex().h(20).flex_none().items_center().child(actions))))
         .when(Boolean(metaStrip || tabBar), el => el.child(v_flex().id('thread-subbar').w_full().min_w(0).pl(26).gap(6)
           .when(inlineTabInMeta, row => row.child(h_flex().w_full().min_w(0).gap(8).items_center().justify_between()
@@ -16252,6 +16543,7 @@ export default class PmProject extends View {
   render(cx) {
     if (this.lightboxOverlayMode) return this.renderImageLightbox(cx);
     if (this.agentWindow === 'titlebar' || this.agentWindow === 'chat') return this.withRenderSnapshot(() => this.renderAgentWindow(cx));
+    if (this.threadWindow) return this.withRenderSnapshot(() => this.renderThreadWindow(cx));
     if (this.headerOnly) return this.renderHeaderOnly(cx);
     const t = theme();
     this.lang = this.state.lang;
@@ -16273,6 +16565,7 @@ export default class PmProject extends View {
     }
     this.onStage = onStage;
     this.syncWinEvents(cx);
+    this.syncThreadWinEvents(cx);
     this.syncHeaderAction(cx);
     const root = h_flex().id('pm-project-root').relative().size_full().min_w(0).min_h(0).overflow_hidden()
       .bg(t.canvas).text_size(14).text_color(t.foreground)
