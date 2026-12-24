@@ -5683,6 +5683,59 @@ test('Threads 3: threadAgents, agentDefaultMode, floating small window toggle & 
   assert.equal(c.closed.key, a1.key);
   assert.equal(escapeStep({ agentWindows: c.windows, detail: true, listOpen: true }), 'detail');
   assert.equal(escapeStep({ agentWindows: c.windows, detail: false, listOpen: true }), 'list');
+});
+
+test('Thread windows: pop a thread out of the side panel, cap, size, and bilingual labels', () => {
+  const {
+    THREAD_WINDOW_MAX, normalizeThreadWindowSize, nextThreadWindowSize, threadWindowDimensions,
+    threadWindowKey, threadWindowOpen, toggleThreadWindow, focusThreadWindow, closeThreadWindow,
+    setThreadWindowOverlay, setThreadWindowSize, word,
+  } = model;
+
+  assert.equal(THREAD_WINDOW_MAX, 2);
+  assert.equal(normalizeThreadWindowSize(''), 'm');
+  assert.equal(normalizeThreadWindowSize('L'), 'l');
+  assert.equal(nextThreadWindowSize('s'), 'm');
+  assert.equal(nextThreadWindowSize('l'), 's');
+  assert.deepEqual(threadWindowDimensions('s'), { width: 440, height: 520 });
+  assert.deepEqual(threadWindowDimensions('m', { maxWidth: 420, maxHeight: 400 }), { width: 420, height: 400 });
+  assert.equal(threadWindowKey('PM-demo', '', 't1'), 'PM-demo:t1');
+  assert.equal(threadWindowKey('PM-demo', 'dev', 't1'), 'dev/PM-demo:t1');
+  assert.equal(threadWindowKey('', '', 't1'), '');
+
+  let wins = [];
+  let r = toggleThreadWindow(wins, { pm: 'PM-demo', taskId: 't1', title: 'One' });
+  assert.equal(r.action, 'open');
+  assert.equal(r.opened.key, 'PM-demo:t1');
+  wins = r.windows;
+  assert.equal(threadWindowOpen(wins, 'PM-demo:t1'), true);
+  r = toggleThreadWindow(wins, { pm: 'PM-demo', taskId: 't1' });
+  assert.equal(r.action, 'close');
+  assert.equal(r.closed.key, 'PM-demo:t1');
+
+  wins = toggleThreadWindow([], { pm: 'PM-demo', taskId: 't1' }).windows;
+  wins = toggleThreadWindow(wins, { pm: 'PM-demo', taskId: 't2' }).windows;
+  wins = focusThreadWindow(wins, 'PM-demo:t1');
+  assert.deepEqual(wins.map(w => w.key), ['PM-demo:t2', 'PM-demo:t1']);
+  r = toggleThreadWindow(wins, { pm: 'PM-demo', taskId: 't3' });
+  assert.equal(r.evicted.key, 'PM-demo:t2');
+  assert.deepEqual(r.windows.map(w => w.key), ['PM-demo:t1', 'PM-demo:t3']);
+
+  wins = setThreadWindowOverlay(r.windows, 'PM-demo:t1', 'ov-thread');
+  assert.equal(wins.find(w => w.key === 'PM-demo:t1').overlayId, 'ov-thread');
+  const sized = setThreadWindowSize(wins, 'PM-demo:t1', 'l');
+  assert.equal(sized.changed, true);
+  assert.equal(sized.window.size, 'l');
+  const closed = closeThreadWindow(sized.windows, 'PM-demo:t3');
+  assert.equal(closed.closed.key, 'PM-demo:t3');
+  assert.deepEqual(closed.windows.map(w => w.key), ['PM-demo:t1']);
+
+  for (const lang of ['en', 'zh']) {
+    for (const key of ['openThreadWindow', 'closeThreadWindow', 'dockThreadWindow', 'threadWindowMissing', 'sideTabOpenWindow']) {
+      const val = word(lang, key);
+      assert.ok(val && val !== key, `missing ${lang}.${key}`);
+    }
+  }
 
   // All centralized PLAN_STRINGS and THREAD_STRINGS keys present in both en and zh
   const centralizedKeys = [
